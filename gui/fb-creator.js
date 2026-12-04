@@ -1,0 +1,740 @@
+(() => {
+  const DEFAULT_PROXY = 'resi-ipv4-6.gw.tprx.io:8080:nwbjefc8qs4w-country-us-rotate:9lhdPEPQzc25uV6vMjrq';
+  const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbwaCloeyMElgtCUrSBlk3xLGCic7Ya2HPqu3UfDOi4hZ8xb8Tup7F83PlHBsrfn_nyE/exec';
+  const STORAGE_KEYS = {
+    proxyString: 'reels-fc-proxy-string',
+    proxyScheme: 'reels-fc-proxy-scheme',
+    platform: 'reels-fc-platform',
+    folder: 'reels-fc-folder',
+    alwaysRandomUa: 'reels-fc-always-random-ua',
+    autoFill: 'reels-fc-auto-fill',
+    warmupFirst: 'reels-fc-warmup-first',
+    password: 'reels-fc-password',
+    phoneOtpList: 'reels-fc-phone-otp-list',
+    autoPlus: 'reels-fc-auto-plus',
+    parallel: 'reels-fc-parallel',
+    auto2fa: 'reels-fc-auto-2fa',
+    sheetUrl: 'reels-fc-sheet-url'
+  };
+
+  async function apiGet(subPath) {
+    if (window.api) return window.api.get(subPath);
+    const r = await fetch(`/api${subPath}`);
+    return r.json();
+  }
+
+  async function apiPost(subPath, body = {}) {
+    if (window.api) return window.api.post(subPath, body);
+    const r = await fetch(`/api${subPath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return r.json();
+  }
+
+  let isInitialized = false;
+  let activeJobId = null;
+  let pollTimer = null;
+
+  function $(id) {
+    return document.getElementById(id);
+  }
+
+  function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;'
+    }[ch]));
+  }
+
+  function parseProxyPreview(rawInput, defaultScheme = 'http') {
+    const raw = String(rawInput || '').trim();
+    if (!raw) return { empty: true };
+
+    const allowed = ['http', 'https', 'socks5'];
+    let scheme = allowed.includes(defaultScheme) ? defaultScheme : 'http';
+    let body = raw;
+
+    const schemeMatch = /^([a-zA-Z0-9]+):\/\/(.+)$/.exec(raw);
+    if (schemeMatch) {
+      const found = schemeMatch[1].toLowerCase();
+      if (allowed.includes(found)) scheme = found;
+      body = schemeMatch[2].trim();
+    }
+
+    if (body.includes('@')) {
+      const atIdx = body.lastIndexOf('@');
+      const auth = body.slice(0, atIdx);
+      const hp = body.slice(atIdx + 1);
+      const cIdx = hp.lastIndexOf(':');
+      if (cIdx === -1) return { error: 'Missing port after host' };
+      const host = hp.slice(0, cIdx).trim();
+      const port = Number(hp.slice(cIdx + 1).trim());
+      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+        return { error: 'Invalid host or port (1-65535)' };
+      }
+      const ac = auth.indexOf(':');
+      const username = ac === -1 ? auth : auth.slice(0, ac);
+      const password = ac === -1 ? '' : auth.slice(ac + 1);
+      return { scheme, host, port, username, password };
+    }
+
+    const parts = body.split(':');
+    if (parts.length < 2) {
+      return { error: 'Use host:port or host:port:username:password' };
+    }
+    const host = parts[0].trim();
+    const port = Number(parts[1].trim());
+    if (!host || /[\s/@\\?#]/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+      return { error: 'Invalid proxy host or port (1-65535)' };
+    }
+    const username = parts.length >= 3 ? parts[2].trim() : '';
+    const password = parts.length >= 4 ? parts.slice(3).join(':').trim() : '';
+    return { scheme, host, port, username, password };
+  }
+
+  function parseSingleLine(line, autoPlus = true) {
+    const raw = String(line || '').trim();
+    if (!raw) return null;
+
+    let phoneRaw = '';
+    let otp = '';
+
+    if (/[|\t,:]/.test(raw)) {
+      const parts = raw.split(/[|\t,:]+/).map(s => s.trim()).filter(Boolean);
+      phoneRaw = parts[0] || '';
+      otp = parts[1] || '';
+    } else {
+      const tokens = raw.split(/\s+/).filter(Boolean);
+      if (tokens.length >= 2 && /^\d{4,8}$/.test(tokens[tokens.length - 1])) {
+        otp = tokens.pop();
+        phoneRaw = tokens.join('');
+      } else {
+        phoneRaw = tokens.join('');
+      }
+    }
+
+    let phone = phoneRaw.replace(/[^\d+]/g, '');
+    if (autoPlus && phone && !phone.startsWith('+') && phone.length >= 11) {
+      phone = '+' + phone;
+    }
+
+    if (!phone && !otp) return null;
+    return { phone, otp };
+  }
+
+  function parseBulkAccounts(rawText, autoPlus = true) {
+    const lines = String(rawText || '').split(/\r?\n/);
+    const accounts = [];
+    for (const line of lines) {
+      const parsed = parseSingleLine(line, autoPlus);
+      if (parsed) accounts.push(parsed);
+    }
+    return accounts;
+  }
+
+  function updateCredPreview() {
+    const previewEl = $('fc-cred-preview');
+    if (!previewEl) return;
+    const rawList = $('fc-phone-otp-list')?.value || '';
+    const autoPlus = $('fc-auto-plus')?.checked !== false;
+    const password = $('fc-password')?.value || '';
+
+    const auto2fa = $('fc-auto-2fa')?.checked !== false;
+    const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    const accounts = parseBulkAccounts(rawList, autoPlus);
+    const passText = password
+      ? `🔒 Password: <b style="color:#60a5fa;">Saved (${password.length} chars)</b>`
+      : '🔒 Password: <i>Not set</i>';
+
+    if (!accounts.length) {
+      previewEl.innerHTML = `📋 Accounts: <i>0 lines (will open 1 blank browser)</i> &nbsp;·&nbsp; ${passText}`;
+      return;
+    }
+
+    const first = accounts[0];
+    const otpCount = accounts.filter(a => a.otp).length;
+    previewEl.innerHTML = `📋 <b>${accounts.length}</b> account(s) queued (<b>${otpCount}</b> with OTP) · First: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}`;
+  }
+
+  function updateProxyPreview() {
+    const previewEl = $('fc-proxy-preview');
+    if (!previewEl) return;
+    const raw = $('fc-proxy-string')?.value || '';
+    const scheme = $('fc-proxy-scheme')?.value || 'http';
+    const res = parseProxyPreview(raw, scheme);
+
+    if (res.empty) {
+      previewEl.style.color = 'var(--muted)';
+      previewEl.style.borderColor = 'var(--line)';
+      previewEl.innerHTML = 'No proxy set — browser will launch using your direct network connection.';
+      return;
+    }
+    if (res.error) {
+      previewEl.style.color = '#f87171';
+      previewEl.style.borderColor = 'rgba(244,63,94,0.4)';
+      previewEl.innerHTML = `⚠️ ${escapeHtml(res.error)}`;
+      return;
+    }
+
+    previewEl.style.color = '#34d399';
+    previewEl.style.borderColor = 'rgba(16,185,129,0.35)';
+    const authLabel = res.username ? `User: <b>${escapeHtml(res.username)}</b> · Pass: <b>••••</b>` : 'No Auth';
+    const isRotating = /-rotate\b/i.test(res.username || raw);
+    const rotateWarn = isRotating
+      ? `<div style="margin-top:5px;color:#fbbf24;font-size:11px;">⚠️ Tip: <code>-rotate</code> প্রক্সিতে প্রতি কানেকশনে IP বদলায়। Checkpoint কমাতে সম্ভব হলে Sticky Session প্রক্সি ব্যবহার করুন।</div>`
+      : '';
+    previewEl.innerHTML = `✅ Valid ${escapeHtml(res.scheme.toUpperCase())} Proxy → Host: <b>${escapeHtml(res.host)}</b> · Port: <b>${escapeHtml(res.port)}</b> · ${authLabel}${rotateWarn}`;
+  }
+
+  function updateParallel(val) {
+    const input = $('fc-parallel');
+    if (!input) return;
+    const n = Math.min(10, Math.max(1, Math.round(Number(val) || 1)));
+    input.value = n;
+    if ($('fc-parallel-less')) $('fc-parallel-less').disabled = n <= 1;
+    if ($('fc-parallel-more')) $('fc-parallel-more').disabled = n >= 10;
+    try { localStorage.setItem(STORAGE_KEYS.parallel, String(n)); } catch {}
+  }
+
+  async function refreshRandomUa() {
+    const preview = $('fc-ua-preview');
+    if (!preview) return;
+    const platform = $('fc-platform')?.value || 'Windows';
+    try {
+      const res = window.api
+        ? await window.api.get(`/fb-creator/random-ua?platform=${encodeURIComponent(platform)}`)
+        : await fetch(`/api/fb-creator/random-ua?platform=${encodeURIComponent(platform)}`).then(r => r.json());
+      if (res && res.userAgent) {
+        preview.value = res.userAgent;
+        return;
+      }
+    } catch {}
+    const majors = ['128', '130', '131', '132', '134', '136', '138', '153'];
+    const m = majors[Math.floor(Math.random() * majors.length)];
+    const b = 6500 + Math.floor(Math.random() * 600);
+    const p = 40 + Math.floor(Math.random() * 160);
+    preview.value = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${m}.0.${b}.${p} Safari/537.36`;
+  }
+
+  function restoreSavedInputs() {
+    try {
+      const savedProxy = localStorage.getItem(STORAGE_KEYS.proxyString);
+      if ($('fc-proxy-string')) {
+        $('fc-proxy-string').value = savedProxy === null ? DEFAULT_PROXY : savedProxy;
+      }
+      const savedScheme = localStorage.getItem(STORAGE_KEYS.proxyScheme);
+      if ($('fc-proxy-scheme') && savedScheme) $('fc-proxy-scheme').value = savedScheme;
+
+      const savedPlatform = localStorage.getItem(STORAGE_KEYS.platform);
+      if ($('fc-platform') && savedPlatform) $('fc-platform').value = savedPlatform;
+
+      const savedFolder = localStorage.getItem(STORAGE_KEYS.folder);
+      if ($('fc-folder') && savedFolder) $('fc-folder').value = savedFolder;
+
+      const savedRandomUa = localStorage.getItem(STORAGE_KEYS.alwaysRandomUa);
+      if ($('fc-always-random-ua') && savedRandomUa !== null) {
+        $('fc-always-random-ua').checked = savedRandomUa === 'true';
+      }
+
+      const savedAutoFill = localStorage.getItem(STORAGE_KEYS.autoFill);
+      if ($('fc-auto-fill') && savedAutoFill !== null) {
+        $('fc-auto-fill').checked = savedAutoFill === 'true';
+      }
+
+      const savedWarmup = localStorage.getItem(STORAGE_KEYS.warmupFirst);
+      if ($('fc-warmup-first') && savedWarmup !== null) {
+        $('fc-warmup-first').checked = savedWarmup === 'true';
+      }
+
+      const savedPass = localStorage.getItem(STORAGE_KEYS.password);
+      if ($('fc-password') && savedPass !== null) {
+        $('fc-password').value = savedPass;
+      }
+
+      const savedAutoPlus = localStorage.getItem(STORAGE_KEYS.autoPlus);
+      if ($('fc-auto-plus') && savedAutoPlus !== null) {
+        $('fc-auto-plus').checked = savedAutoPlus === 'true';
+      }
+
+      const savedList = localStorage.getItem(STORAGE_KEYS.phoneOtpList);
+      if ($('fc-phone-otp-list') && savedList !== null) {
+        $('fc-phone-otp-list').value = savedList;
+      }
+
+      const savedParallel = localStorage.getItem(STORAGE_KEYS.parallel);
+      if ($('fc-parallel') && savedParallel !== null) {
+        updateParallel(savedParallel);
+      } else {
+        updateParallel(1);
+      }
+
+      const savedAuto2fa = localStorage.getItem(STORAGE_KEYS.auto2fa);
+      if ($('fc-auto-2fa') && savedAuto2fa !== null) {
+        $('fc-auto-2fa').checked = savedAuto2fa === 'true';
+      }
+
+      const savedSheetUrl = localStorage.getItem(STORAGE_KEYS.sheetUrl);
+      if ($('fc-sheet-url')) {
+        $('fc-sheet-url').value = (savedSheetUrl === null || !savedSheetUrl.trim())
+          ? DEFAULT_SHEET_URL
+          : savedSheetUrl;
+      }
+    } catch {}
+  }
+
+  function appendLog(msg) {
+    const box = $('fc-live-logs');
+    if (!box) return;
+    const row = document.createElement('div');
+    row.textContent = msg;
+    row.style.marginBottom = '3px';
+    if (msg.includes('✅') || msg.includes('Done!') || msg.includes('Batch finished')) row.style.color = '#4ade80';
+    else if (msg.includes('❌') || msg.includes('Error')) row.style.color = '#f87171';
+    else if (msg.includes('⏳') || msg.includes('⚠️')) row.style.color = '#fbbf24';
+    else if (msg.includes('Proxy') || msg.includes('User-Agent') || msg.includes('Typing') || msg.includes('OTP')) row.style.color = '#93c5fd';
+    box.appendChild(row);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function renderSessionInfo(job) {
+    const info = $('fc-session-info');
+    if (!info || !job) return;
+    const items = Array.isArray(job.items) ? job.items : [];
+    if (!items.length) {
+      info.innerHTML = '<div style="color:var(--muted);">Preparing browser session(s)...</div>';
+      return;
+    }
+
+    const header = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600;">
+      <span>📊 Progress: ${job.completed || 0} Done · ${job.failed || 0} Failed / ${job.total || items.length} Total</span>
+      <span style="color:#93c5fd;">Parallel: ${job.parallel || 1}</span>
+    </div>`;
+
+    const rows = items.map(it => {
+      const stateColor = it.state === 'completed' ? '#4ade80' : (it.state === 'failed' ? '#f87171' : (it.state === 'running' ? '#fbbf24' : '#94a3b8'));
+      const run2faBtn = it.profileName
+        ? `<button type="button" class="btn-secondary" data-run-2fa-profile="${escapeHtml(it.profileName)}" data-phone="${escapeHtml(it.phone || '')}" style="padding:2px 7px;font-size:10.5px;border-radius:5px;flex-shrink:0;" title="Run 2FA setup & sync to Live Sheet / CSV">🔐 2FA &amp; Sheet</button>`
+        : '';
+      return `<div style="padding:5px 7px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;">
+        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          <b>#${it.index}</b> ${it.femaleName ? `<span style="color:#e2e8f0;">${escapeHtml(it.femaleName)}</span>` : '<i>Pending</i>'}
+          ${it.phone ? ` · <span style="color:#34d399;">${escapeHtml(it.phone)}</span>` : ''}
+          ${it.otp ? ` · <span style="color:#fbbf24;">OTP:${escapeHtml(it.otp)}</span>` : ''}
+          ${it.uid ? ` · <span style="color:#60a5fa;">UID:${escapeHtml(it.uid)}</span>` : ''}
+          ${it.twoFactorSecret ? ` · <span style="color:#c084fc;">2FA:${escapeHtml(it.twoFactorSecret)}</span>` : ''}
+          ${it.sheetSynced ? ` · <span style="color:#4ade80;">Sheet ✓</span>` : ''}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          ${run2faBtn}
+          <span style="color:${stateColor};font-weight:600;text-transform:capitalize;">${escapeHtml(it.state)}</span>
+        </div>
+      </div>`;
+    }).join('');
+
+    info.innerHTML = header + `<div style="max-height:130px;overflow-y:auto;">${rows}</div>`;
+  }
+
+  function setStatusBadge(text, type = 'ready') {
+    const badge = $('fc-status-badge');
+    if (!badge) return;
+    badge.textContent = text;
+    if (type === 'running') {
+      badge.style.background = 'rgba(245,158,11,0.18)';
+      badge.style.color = '#fbbf24';
+    } else if (type === 'completed') {
+      badge.style.background = 'rgba(16,185,129,0.18)';
+      badge.style.color = '#34d399';
+    } else if (type === 'failed') {
+      badge.style.background = 'rgba(244,63,94,0.18)';
+      badge.style.color = '#f87171';
+    } else {
+      badge.style.background = 'rgba(59,130,246,0.15)';
+      badge.style.color = '#60a5fa';
+    }
+  }
+
+  async function startFbCreator() {
+    const proxyString = $('fc-proxy-string')?.value.trim() || '';
+    const proxyScheme = $('fc-proxy-scheme')?.value || 'http';
+    const platform = $('fc-platform')?.value || 'Windows';
+    const folder = $('fc-folder')?.value.trim() || 'General';
+    const alwaysRandomUa = $('fc-always-random-ua')?.checked !== false;
+    const autoFill = $('fc-auto-fill')?.checked !== false;
+    const warmupFirst = $('fc-warmup-first')?.checked !== false;
+    const password = $('fc-password')?.value || '';
+    const rawList = $('fc-phone-otp-list')?.value || '';
+    const autoPlus = $('fc-auto-plus')?.checked !== false;
+    const parallel = Math.min(10, Math.max(1, Math.round(Number($('fc-parallel')?.value) || 1)));
+
+    const auto2fa = $('fc-auto-2fa')?.checked !== false;
+    const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    const accounts = parseBulkAccounts(rawList, autoPlus);
+
+    if (proxyString) {
+      const check = parseProxyPreview(proxyString, proxyScheme);
+      if (check.error) {
+        if (window.toast) window.toast('Invalid proxy: ' + check.error, true);
+        $('fc-proxy-string')?.focus();
+        return;
+      }
+    }
+
+    const startBtn = $('btn-start-fb-creator');
+    const cancelBtn = $('btn-cancel-fb-creator');
+    if (startBtn) {
+      startBtn.disabled = true;
+      startBtn.textContent = `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
+    }
+    cancelBtn?.classList.remove('hidden');
+    if ($('fc-live-logs')) $('fc-live-logs').innerHTML = '';
+    setStatusBadge('Running', 'running');
+    appendLog(`[System] Starting FB Creator for ${accounts.length || 1} account(s) [Parallel: ${parallel}]...`);
+
+    try {
+      const payload = {
+        proxyString,
+        proxyScheme,
+        platform,
+        alwaysRandomUa,
+        customUserAgent: $('fc-ua-preview')?.value || '',
+        folder,
+        autoFill,
+        warmupFirst,
+        accounts: accounts.length ? accounts : [{ phone: '', otp: '' }],
+        parallel,
+        password,
+        auto2fa,
+        sheetUrl
+      };
+      const res = await apiPost('/fb-creator/start', payload);
+
+      if (!res.ok || !res.jobId) {
+        throw new Error(res.error || 'Failed to launch FB Creator');
+      }
+
+      activeJobId = res.jobId;
+      startPolling(activeJobId);
+    } catch (err) {
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+      }
+      cancelBtn?.classList.add('hidden');
+      setStatusBadge('Failed', 'failed');
+      appendLog('❌ ' + err.message);
+      if (window.toast) window.toast(err.message, true);
+    }
+  }
+
+  function startPolling(jobId) {
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(async () => {
+      try {
+        const res = window.api
+          ? await window.api.get(`/fb-creator/status?id=${encodeURIComponent(jobId)}`)
+          : await fetch(`/api/fb-creator/status?id=${encodeURIComponent(jobId)}`).then(r => r.json());
+        if (!res.ok || !res.job) return;
+        const job = res.job;
+
+        if ($('fc-live-logs') && Array.isArray(job.logs)) {
+          $('fc-live-logs').innerHTML = '';
+          job.logs.forEach(appendLog);
+        }
+        renderSessionInfo(job);
+
+        if (job.userAgent && $('fc-ua-preview')) {
+          $('fc-ua-preview').value = job.userAgent;
+        }
+
+        if (['completed', 'failed', 'cancelled'].includes(job.state)) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          activeJobId = null;
+
+          const startBtn = $('btn-start-fb-creator');
+          const cancelBtn = $('btn-cancel-fb-creator');
+          if (startBtn) {
+            startBtn.disabled = false;
+            startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+          }
+          cancelBtn?.classList.add('hidden');
+
+          if (job.state === 'completed') {
+            setStatusBadge('Completed', 'completed');
+            if (window.toast) window.toast(`FB Creator finished: ${job.completed}/${job.total} completed!`);
+          } else if (job.state === 'cancelled') {
+            setStatusBadge('Cancelled', 'failed');
+          } else {
+            setStatusBadge('Failed', 'failed');
+            if (window.toast) window.toast(job.error || 'Launch failed', true);
+          }
+
+          if (window.refreshProfiles) window.refreshProfiles().catch(() => {});
+        }
+      } catch {}
+    }, 1000);
+  }
+
+  async function cancelFbCreator() {
+    if (!activeJobId) return;
+    try {
+      if (window.api) await window.api.post('/fb-creator/cancel', { id: activeJobId });
+      else {
+        await fetch('/api/fb-creator/cancel', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: activeJobId })
+        });
+      }
+      appendLog('[System] Cancellation requested.');
+    } catch {}
+  }
+
+  function setSheetStatus(msg, isError = false, isSuccess = false) {
+    const el = $('fc-sheet-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.style.color = isError ? '#f87171' : (isSuccess ? '#4ade80' : 'var(--muted)');
+  }
+
+  async function showAppsScriptModal() {
+    const modal = $('apps-script-modal');
+    const codeBox = $('apps-script-code-box');
+    if (!modal || !codeBox) return;
+    try {
+      const res = await apiGet('/fb-creator/apps-script');
+      if (!res?.ok || !res.code) throw new Error(res?.error || 'Could not load Apps Script code');
+      codeBox.value = res.code;
+      modal.classList.remove('hidden');
+      if (res.csvPath) {
+        setSheetStatus(`Local CSV backup: ${res.csvPath}`);
+      }
+    } catch (err) {
+      setSheetStatus(`❌ ${err.message}`, true);
+      if (window.toast) window.toast(err.message, true);
+    }
+  }
+
+  async function testSheetConnection() {
+    const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    if (!sheetUrl) {
+      setSheetStatus('⚠️ আগে Google Apps Script Web App URL দিন।', true);
+      $('fc-sheet-url')?.focus();
+      return;
+    }
+    const btn = $('btn-test-sheet');
+    if (btn) btn.disabled = true;
+    setSheetStatus('⏳ Google Sheet সংযোগ টেস্ট করা হচ্ছে...');
+    try {
+      const res = await apiPost('/fb-creator/test-sheet', { sheetUrl });
+      if (!res?.ok) throw new Error(res?.error || 'Test failed');
+      setSheetStatus(`✅ ${res.status || 'Google Sheet সংযোগ সফল! Apps Script চালু আছে।'}`, false, true);
+      if (window.toast) window.toast('Google Sheet connected!');
+    } catch (err) {
+      setSheetStatus(`❌ ${err.message}`, true);
+      if (window.toast) window.toast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function syncSavedAccountsToSheet() {
+    const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    if (!sheetUrl) {
+      setSheetStatus('⚠️ আগে Google Apps Script Web App URL দিন।', true);
+      $('fc-sheet-url')?.focus();
+      return;
+    }
+    const btn = $('btn-sync-sheet');
+    if (btn) btn.disabled = true;
+    setSheetStatus('⏳ লোকাল অ্যাকাউন্টগুলো Google Sheet-এ পাঠানো হচ্ছে...');
+    try {
+      const res = await apiPost('/fb-creator/sync-sheet', { sheetUrl });
+      if (res?.error) throw new Error(res.error);
+      if (res?.failed > 0) {
+        setSheetStatus(`⚠️ Synced: ${res.synced}, Failed: ${res.failed} → ${res.lastError || 'Check Apps Script'}`, true);
+        if (window.toast) window.toast(res.lastError || 'Sync failed', true);
+      } else {
+        setSheetStatus(`✅ Google Sheet-এ ${res.synced}টি নতুন অ্যাকাউন্ট পাঠানো হয়েছে! (আগে থেকেই সিঙ্ক: ${res.skipped || 0})`, false, true);
+        if (window.toast) window.toast(`Synced ${res.synced} account(s) to Google Sheet!`);
+      }
+    } catch (err) {
+      setSheetStatus(`❌ ${err.message}`, true);
+      if (window.toast) window.toast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function runManual2faForItem(btn) {
+    const profileName = btn.getAttribute('data-run-2fa-profile');
+    if (!profileName) return;
+    const phone = btn.getAttribute('data-phone') || '';
+    const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    const password = $('fc-password')?.value || '';
+
+    const prevText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '⏳ Running 2FA...';
+    appendLog(`[${profileName}] 🔐 Manual 2FA & Live Sheet sync started...`);
+    try {
+      const res = await apiPost('/fb-creator/run-2fa', {
+        profileName,
+        sheetUrl,
+        password,
+        phone
+      });
+      if (Array.isArray(res?.logs)) {
+        res.logs.forEach(appendLog);
+      }
+      if (!res?.ok) throw new Error(res?.error || '2FA setup failed');
+      appendLog(`[${profileName}] ✅ UID: ${res.uid || 'N/A'} | 2FA: ${res.twoFactor || 'N/A'} | Sheet: ${res.sheetResult?.ok ? 'Synced' : 'Local CSV'}`);
+      if (window.toast) window.toast(`2FA & Export done for ${profileName}!`);
+      if (window.refreshProfiles) window.refreshProfiles().catch(() => {});
+    } catch (err) {
+      appendLog(`[${profileName}] ❌ 2FA Error: ${err.message}`);
+      if (window.toast) window.toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+
+  function initFbCreator() {
+    if (!isInitialized) {
+      isInitialized = true;
+      restoreSavedInputs();
+      updateProxyPreview();
+      updateCredPreview();
+      refreshRandomUa();
+
+      $('fc-proxy-string')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.proxyString, e.target.value); } catch {}
+        updateProxyPreview();
+      });
+
+      $('fc-proxy-scheme')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.proxyScheme, e.target.value); } catch {}
+        updateProxyPreview();
+      });
+
+      $('fc-proxy-clear')?.addEventListener('click', () => {
+        if ($('fc-proxy-string')) {
+          $('fc-proxy-string').value = '';
+          try { localStorage.setItem(STORAGE_KEYS.proxyString, ''); } catch {}
+          updateProxyPreview();
+          $('fc-proxy-string').focus();
+        }
+      });
+
+      $('fc-password')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.password, e.target.value); } catch {}
+        updateCredPreview();
+      });
+
+      $('fc-toggle-pass')?.addEventListener('click', () => {
+        const input = $('fc-password');
+        if (!input) return;
+        input.type = input.type === 'password' ? 'text' : 'password';
+      });
+
+      $('fc-phone-otp-list')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, e.target.value); } catch {}
+        updateCredPreview();
+      });
+
+      $('fc-phone-clear')?.addEventListener('click', () => {
+        if ($('fc-phone-otp-list')) {
+          $('fc-phone-otp-list').value = '';
+          try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, ''); } catch {}
+        }
+        updateCredPreview();
+        $('fc-phone-otp-list')?.focus();
+      });
+
+      $('fc-auto-plus')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.autoPlus, e.target.checked); } catch {}
+        updateCredPreview();
+      });
+
+      $('fc-parallel-less')?.addEventListener('click', () => updateParallel(Number($('fc-parallel')?.value || 1) - 1));
+      $('fc-parallel-more')?.addEventListener('click', () => updateParallel(Number($('fc-parallel')?.value || 1) + 1));
+      $('fc-parallel')?.addEventListener('change', (e) => updateParallel(e.target.value));
+
+      $('fc-platform')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.platform, e.target.value); } catch {}
+        refreshRandomUa();
+      });
+
+      $('fc-folder')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.folder, e.target.value); } catch {}
+      });
+
+      $('fc-always-random-ua')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.alwaysRandomUa, e.target.checked); } catch {}
+        if (e.target.checked) refreshRandomUa();
+      });
+
+      $('fc-auto-fill')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.autoFill, e.target.checked); } catch {}
+      });
+
+      $('fc-warmup-first')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.warmupFirst, e.target.checked); } catch {}
+      });
+
+      $('fc-auto-2fa')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.auto2fa, e.target.checked); } catch {}
+      });
+
+      $('fc-sheet-url')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.sheetUrl, e.target.value); } catch {}
+      });
+
+      $('btn-test-sheet')?.addEventListener('click', testSheetConnection);
+      $('btn-sync-sheet')?.addEventListener('click', syncSavedAccountsToSheet);
+      $('btn-show-sheet-script')?.addEventListener('click', showAppsScriptModal);
+
+      $('btn-copy-apps-script')?.addEventListener('click', async () => {
+        const code = $('apps-script-code-box')?.value || '';
+        if (!code) return;
+        try {
+          await navigator.clipboard.writeText(code);
+          if (window.toast) window.toast('Apps Script code copied!');
+        } catch {
+          $('apps-script-code-box')?.select();
+          document.execCommand('copy');
+          if (window.toast) window.toast('Apps Script code copied!');
+        }
+      });
+
+      $('apps-script-close')?.addEventListener('click', () => {
+        $('apps-script-modal')?.classList.add('hidden');
+      });
+
+      $('apps-script-modal')?.addEventListener('click', (e) => {
+        if (e.target === $('apps-script-modal')) {
+          $('apps-script-modal')?.classList.add('hidden');
+        }
+      });
+
+      $('fc-session-info')?.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-run-2fa-profile]');
+        if (btn) runManual2faForItem(btn);
+      });
+
+      $('fc-refresh-ua')?.addEventListener('click', refreshRandomUa);
+      $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
+      $('btn-cancel-fb-creator')?.addEventListener('click', cancelFbCreator);
+    } else if ($('fc-always-random-ua')?.checked !== false) {
+      refreshRandomUa();
+    }
+  }
+
+  window.initFbCreator = initFbCreator;
+})();

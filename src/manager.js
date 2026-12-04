@@ -26,10 +26,12 @@ async function startProfile(name, overrides = {}) {
       if (res.proc.exitCode !== null || res.proc.signalCode) throw new Error('Browser exited during startup');
       s.state = 'running';
       res.proc.once('exit', () => {
+        try { s.proxyBridge?.close?.(); } catch {}
         if (sessions.get(name) === s && s.state !== 'stopping') sessions.delete(name);
       });
       return { name, state: 'running', startedAt, pid: res.proc ? res.proc.pid : null };
     } catch (err) {
+      try { s.proxyBridge?.close?.(); } catch {}
       if (s.proc) { try { s.proc.kill(); } catch {} }
       if (sessions.get(name) === s && s.state !== 'stopping') sessions.delete(name);
       throw err;
@@ -93,6 +95,7 @@ async function stopProfile(name) {
       s.stopPromise = null;
       throw new Error('Browser is still open. Close it to release the profile.');
     }
+    try { s.proxyBridge?.close?.(); } catch {}
     if (sessions.get(name) === s) sessions.delete(name);
     return { name, state: 'stopped' };
   })();

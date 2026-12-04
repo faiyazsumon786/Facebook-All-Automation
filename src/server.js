@@ -4,7 +4,7 @@ const http = require('http');
 const { loadProfile, listProfiles } = require('./index');
 const { startProfile, stopProfile, stopAll, listSessions } = require('./manager');
 const { LIB, listDevices } = require('./presets');
-const { generateRandomProfile } = require('./random');
+const { generateRandomProfile, generateRandomUserAgent } = require('./random');
 const { startUpload, cancelUpload, jobStatus, allJobs } = require('./uploader');
 const {
   startScheduler,
@@ -37,6 +37,15 @@ const {
   getPageCreationJob,
   cancelPageCreationJob
 } = require('./page-creator');
+const {
+  startFbCreatorJob,
+  getFbCreatorJob,
+  cancelFbCreatorJob,
+  setFbCreatorOtp,
+  run2faAndExportForProfile,
+  parseProxyInput
+} = require('./fb-creator');
+const { GOOGLE_APPS_SCRIPT_CODE, LOCAL_CSV, testSheetWebhook, syncLocalAccountsToSheet } = require('./sheet-sync');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
@@ -492,6 +501,110 @@ async function handleApi(req, res, url) {
     if (url.pathname === '/api/pages/create/cancel' && req.method === 'POST') {
       const body = await readBody(req);
       const ok = cancelPageCreationJob(body.id);
+      return send(res, 200, { ok });
+    }
+
+    // 6. FB Account Creator (Dynamic Proxy + Random UA + Auto-Fill Female Name)
+    if (url.pathname === '/api/fb-creator/random-ua' && req.method === 'GET') {
+      const platform = url.searchParams.get('platform') || 'Windows';
+      const userAgent = generateRandomUserAgent(platform);
+      return send(res, 200, { ok: true, userAgent });
+    }
+
+    if (url.pathname === '/api/fb-creator/parse-proxy' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const parsed = parseProxyInput(body.proxyString || '', body.proxyScheme || 'http');
+        return send(res, 200, { ok: true, proxy: parsed });
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/apps-script' && req.method === 'GET') {
+      return send(res, 200, { ok: true, code: GOOGLE_APPS_SCRIPT_CODE, csvPath: LOCAL_CSV });
+    }
+
+    if (url.pathname === '/api/fb-creator/test-sheet' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const result = await testSheetWebhook(body.sheetUrl || '');
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/sync-sheet' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const result = await syncLocalAccountsToSheet(body.sheetUrl || '');
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/run-2fa' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        if (!body.profileName) return send(res, 400, { error: 'profileName is required' });
+        const result = await run2faAndExportForProfile(body.profileName, {
+          sheetUrl: body.sheetUrl || '',
+          password: body.password || '',
+          phone: body.phone || ''
+        });
+        return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/start' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const jobId = startFbCreatorJob({
+          proxyString: body.proxyString || '',
+          proxyScheme: body.proxyScheme || 'http',
+          platform: body.platform || 'Windows',
+          alwaysRandomUa: body.alwaysRandomUa !== false,
+          customUserAgent: body.customUserAgent || '',
+          folder: body.folder || 'General',
+          autoFill: body.autoFill !== false,
+          warmupFirst: body.warmupFirst !== false,
+          auto2fa: body.auto2fa !== false,
+          sheetUrl: body.sheetUrl || '',
+          customFirstName: body.customFirstName || '',
+          customLastName: body.customLastName || '',
+          phone: body.phone || '',
+          otp: body.otp || '',
+          accounts: Array.isArray(body.accounts) ? body.accounts : null,
+          parallel: Number(body.parallel) || 1,
+          password: body.password || ''
+        });
+        return send(res, 200, { ok: true, jobId });
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/set-otp' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ok = setFbCreatorOtp(body.id, body.otp || '');
+      return send(res, 200, { ok });
+    }
+
+    if (url.pathname === '/api/fb-creator/status' && req.method === 'GET') {
+      const jobId = url.searchParams.get('id');
+      if (!jobId) return send(res, 400, { error: 'job id is required' });
+      const job = getFbCreatorJob(jobId);
+      if (!job) return send(res, 404, { error: 'Job not found' });
+      return send(res, 200, { ok: true, job });
+    }
+
+    if (url.pathname === '/api/fb-creator/cancel' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ok = cancelFbCreatorJob(body.id);
       return send(res, 200, { ok });
     }
 

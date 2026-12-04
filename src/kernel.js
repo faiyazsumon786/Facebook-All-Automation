@@ -668,10 +668,11 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   if (profile.windowPosition) {
     args.push(`--window-position=${profile.windowPosition.x},${profile.windowPosition.y}`);
   }
-  if (profile.proxy && (profile.proxy.host || profile.proxy.server)) {
+  if (profile._localProxy) {
+    args.push(`--proxy-server=${profile._localProxy}`);
+  } else if (profile.proxy && (profile.proxy.host || profile.proxy.server)) {
     const pu = parseProxy(profile);
-    const auth = pu.username ? `${pu.username}:${pu.password || ''}@` : '';
-    args.push(`--proxy-server=${pu.scheme}://${auth}${pu.host}:${pu.port}`);
+    args.push(`--proxy-server=${pu.scheme}://${pu.host}:${pu.port}`);
   }
   if (profile.args && profile.args.length) args.push(...profile.args);
   const targetUrl = profile.openUrl || 'https://www.facebook.com/';

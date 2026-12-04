@@ -114,6 +114,8 @@ function kernelUaDataPatch(p) {
       Object.defineProperty(navigator, 'userAgentData', { get: function(){ return uad; }, configurable: true });
     } catch(e) {}
     try { Object.defineProperty(navigator, 'deviceMemory', { get: function(){ return ram; } }); } catch(e) {}
+    try { Object.defineProperty(navigator, 'webdriver', { get: function(){ return undefined; }, configurable: true }); } catch(e) {}
+    try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     if (dnt) {
       try { Object.defineProperty(navigator, 'doNotTrack', { get: function(){ return dnt; } }); } catch(e) {}
     }
@@ -137,14 +139,25 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
   const userDataDir = path.join(storageRoot, 'data', dataName);
   fs.mkdirSync(userDataDir, { recursive: true });
 
+  let proxyBridge = null;
+  if (resolved.proxy && (resolved.proxy.host || resolved.proxy.server)) {
+    const { createProxyBridge } = require('./proxy-bridge');
+    proxyBridge = await createProxyBridge(resolved.proxy);
+    if (proxyBridge) {
+      resolved._localProxy = `http://127.0.0.1:${proxyBridge.port}`;
+    }
+    signal?.throwIfAborted();
+  }
+
   const portFile = path.join(userDataDir, 'DevToolsActivePort');
   const autoPort = overrides.startMaximized === true;
   const oldEndpoint = autoPort && fs.existsSync(portFile) ? fs.readFileSync(portFile, 'utf8') : '';
   const launched = launchKernel(resolved, userDataDir, {ephemeralDebugPort:autoPort});
   const { proc } = launched;
+  proc.once('exit', () => { try { proxyBridge?.close(); } catch {} });
   let cdpPort = launched.cdpPort;
   let browser;
-  const abort = () => { try { proc.kill(); } catch {} };
+  const abort = () => { try { proc.kill(); } catch {} try { proxyBridge?.close(); } catch {} };
   signal?.addEventListener('abort', abort, { once: true });
   try {
     if (autoPort) {
@@ -169,6 +182,20 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     const connection = await connectOverCDP(cdpPort);
     browser = connection.browser;
     signal?.throwIfAborted();
+    if (typeof connection.context.setEmulation === 'function') {
+      await connection.context.setEmulation({
+        timezoneId: resolved.timezoneId,
+        geolocation: resolved.geolocation,
+        locale: resolved.locale
+      }).catch(() => {});
+    }
+    if (connection.page && typeof connection.page.applyEmulation === 'function') {
+      await connection.page.applyEmulation({
+        timezoneId: resolved.timezoneId,
+        geolocation: resolved.geolocation,
+        locale: resolved.locale
+      }).catch(() => {});
+    }
     await connection.context.addInitScript(kernelUaDataPatch(resolved));
     signal?.throwIfAborted();
 
@@ -217,9 +244,10 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
         }
       }
     }
-    return { ...connection, proc, cdpPort, profile: resolved, geo, userDataDir };
+    return { ...connection, proc, cdpPort, profile: resolved, geo, userDataDir, proxyBridge };
   } catch (err) {
     abort();
+    try { proxyBridge?.close(); } catch {}
     browser?.session?.close();
     throw err;
   } finally { signal?.removeEventListener('abort', abort); }

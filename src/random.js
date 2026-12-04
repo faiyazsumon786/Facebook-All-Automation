@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const crypto = require('crypto');
 const { LIB, pickWebgl } = require('./presets');
 
@@ -41,9 +43,53 @@ function randomDesktopName() {
   return 'DESKTOP-' + s;
 }
 
+function detectInstalledChromeVersion() {
+  const dirs = [
+    'C:\\Program Files\\Google\\Chrome\\Application',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application'
+  ];
+  for (const dir of dirs) {
+    try {
+      if (!fs.existsSync(dir)) continue;
+      const entries = fs.readdirSync(dir);
+      const verDir = entries.find(e => /^\d+\.\d+\.\d+\.\d+$/.test(e));
+      if (verDir) {
+        return { full: verDir, major: verDir.split('.')[0] };
+      }
+    } catch {}
+  }
+  return { full: `${KERNEL_MAJOR}.0.8010.52`, major: KERNEL_MAJOR };
+}
+
 function androidUa(model) {
   const ver = rnd(ANDROID_VERSIONS);
-  return `Mozilla/5.0 (Linux; Android ${ver}; ${model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${KERNEL_MAJOR}.0.8010.52 Mobile Safari/537.36`;
+  const detected = detectInstalledChromeVersion();
+  const build = randInt(6600, 7250);
+  const patch = randInt(40, 220);
+  return `Mozilla/5.0 (Linux; Android ${ver}; ${model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.major}.0.${build}.${patch} Mobile Safari/537.36`;
+}
+
+function generateRandomUserAgent(platform = 'Windows') {
+  const target = platform === 'random'
+    ? rnd(['Windows', 'macOS', 'Linux', 'Android'])
+    : platform;
+  if (target === 'Android' || target === 'iPhone') {
+    return mobileFromDevice(target).userAgent;
+  }
+  const detected = detectInstalledChromeVersion();
+  const major = detected.major;
+  const parts = detected.full.split('.');
+  const realBuild = Number(parts[2]) || 6800;
+  const build = Math.max(6000, realBuild - randInt(0, 6));
+  const patch = randInt(35, 220);
+  if (target === 'macOS' || target === 'MacOS') {
+    const macVers = ['10_15_7', '13_6_4', '14_5_0', '14_6_1', '15_1_1', '15_2_0'];
+    return `Mozilla/5.0 (Macintosh; Intel Mac OS X ${rnd(macVers)}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.${build}.${patch} Safari/537.36`;
+  }
+  if (target === 'Linux') {
+    return `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.${build}.${patch} Safari/537.36`;
+  }
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.${build}.${patch} Safari/537.36`;
 }
 
 function mobileFromDevice(platform) {
@@ -162,4 +208,4 @@ function generateBatch(count, opts = {}) {
   return out;
 }
 
-module.exports = { generateRandomProfile, generateBatch, randomMac };
+module.exports = { generateRandomProfile, generateBatch, randomMac, generateRandomUserAgent };

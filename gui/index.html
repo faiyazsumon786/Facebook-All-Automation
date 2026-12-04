@@ -195,6 +195,7 @@ if (window.fsApp?.integratedTitleBar) {
       <button id="btn-upload"><svg class="icon upload" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-upload"/></svg>Reels Upload</button>
       <button id="btn-campaigns"><svg class="icon" aria-hidden="true"><use href="#icon-rocket"/></svg>Auto-Pilot</button>
       <button id="btn-pageCreator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg>Page Creator</button>
+      <button id="btn-fbCreator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg>FB Account Creator</button>
       <button id="btn-booster"><svg class="icon" aria-hidden="true"><use href="#icon-trending"/></svg>Growth Booster</button>
       <button id="btn-slicer"><svg class="icon" aria-hidden="true"><use href="#icon-scissors"/></svg>Video Slicer</button>
       <button id="btn-voiceover"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg>AI Voiceover</button>
@@ -1682,6 +1683,177 @@ if (window.fsApp?.integratedTitleBar) {
     </div>
   </div>
 </div>
+
+<!-- FB ACCOUNT CREATOR WORKFLOW -->
+<div id="fb-creator-page" class="workflow hidden">
+  <h1>FB Account Creator</h1>
+  <p class="subtitle">Launch Chrome with dynamic Proxy &amp; Random User-Agent, open facebook.com, click Create Account &amp; enter a random Female Name.</p>
+
+  <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:20px;align-items:start;">
+    <div style="display:flex;flex-direction:column;gap:16px;">
+      <div class="card" style="padding:20px;">
+        <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
+          <svg class="icon proxy" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-proxy"/></svg>
+          1. Proxy Input (যেকোনো সময় পরিবর্তনযোগ্য)
+        </h3>
+
+        <div style="display:grid;grid-template-columns:130px 1fr;gap:10px;margin-bottom:10px;">
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy Type</label>
+            <select id="fc-proxy-scheme">
+              <option value="http" selected>HTTP</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="https">HTTPS</option>
+            </select>
+          </div>
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy String (<code>host:port:user:pass</code>)</label>
+            <div style="display:flex;gap:6px;">
+              <input type="text" id="fc-proxy-string" placeholder="host:port:username:password (or leave empty for direct)" autocomplete="off" style="flex:1;font-family:monospace;font-size:12.5px;">
+              <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;" title="Clear proxy">Clear</button>
+            </div>
+          </div>
+        </div>
+        <div id="fc-proxy-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
+          Proxy preview will appear here...
+        </div>
+      </div>
+
+      <div class="card" style="padding:20px;">
+        <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-profiles"/></svg>
+          2. Password &amp; Number + OTP (Single বা Bulk — একসাথে স্পেস দিয়ে)
+        </h3>
+
+        <div style="margin-bottom:12px;">
+          <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Password (সবসময় এই পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি হবে)</label>
+          <div style="display:flex;gap:6px;">
+            <input type="password" id="fc-password" placeholder="Enter fixed password to always use..." autocomplete="off" style="flex:1;">
+            <button type="button" id="fc-toggle-pass" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;" title="Show / Hide password">👁️</button>
+          </div>
+        </div>
+
+        <div style="margin-bottom:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <label style="font-weight:600;font-size:12.5px;">Number &amp; OTP List (প্রতি লাইনে ১টি: <code>Number OTP</code>)</label>
+            <button type="button" id="fc-phone-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear list">Clear</button>
+          </div>
+          <textarea id="fc-phone-otp-list" rows="4" placeholder="393760489982 21735&#10;393760489983 48291&#10;(1 line = 1 FB account, separated by space)" autocomplete="off" style="font-family:monospace;font-size:12.5px;line-height:1.55;"></textarea>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted);">
+            <input type="checkbox" id="fc-auto-plus" checked>
+            <span>Auto-add <code>+</code> prefix for international numbers (e.g. <code>393760489982</code> → <code>+393760489982</code>)</span>
+          </label>
+        </div>
+
+        <div id="fc-cred-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
+          Paste 1 or more lines (e.g. 393760489982 21735) above...
+        </div>
+      </div>
+
+      <div class="card" style="padding:20px;">
+        <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
+          <svg class="icon device" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-device"/></svg>
+          3. Parallel Browsers, Random UA &amp; Profile Settings
+        </h3>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px;">
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Device / Platform</label>
+            <select id="fc-platform">
+              <option value="Windows" selected>Windows (Desktop)</option>
+              <option value="macOS">macOS (Desktop)</option>
+              <option value="Android">Android (Mobile)</option>
+              <option value="random">Random Mix (Auto)</option>
+            </select>
+          </div>
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Parallel Browsers</label>
+            <div style="display:flex;align-items:center;gap:4px;">
+              <button type="button" id="fc-parallel-less" class="btn-ghost" style="border:1px solid var(--line);padding:7px 10px;">−</button>
+              <input type="number" id="fc-parallel" value="1" min="1" max="10" style="text-align:center;font-weight:600;">
+              <button type="button" id="fc-parallel-more" class="btn-ghost" style="border:1px solid var(--line);padding:7px 10px;">+</button>
+            </div>
+          </div>
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Save to Folder</label>
+            <input type="text" id="fc-folder" list="folder-datalist" value="General" placeholder="General">
+          </div>
+        </div>
+
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+              <input type="checkbox" id="fc-always-random-ua" checked>
+              <span>🎲 Always use a fresh Random User-Agent on every launch</span>
+            </label>
+            <button type="button" id="fc-refresh-ua" class="btn-ghost" style="font-size:11.5px;padding:3px 9px;border:1px solid var(--line);">↻ New UA</button>
+          </div>
+          <input type="text" id="fc-ua-preview" readonly style="font-family:monospace;font-size:11.5px;color:#93c5fd;" placeholder="Random User-Agent will be generated automatically...">
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+            <input type="checkbox" id="fc-warmup-first" checked>
+            <span>🛡️ Pre-Signup Warm-up (facebook.com cookies + auto-matched Timezone/Geo)</span>
+          </label>
+          <p class="muted" style="margin:3px 0 0 24px;font-size:11px;">Matches browser timezone &amp; location to proxy IP and visits facebook.com briefly before signup.</p>
+        </div>
+
+        <div style="margin-bottom:10px;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+            <input type="checkbox" id="fc-auto-fill" checked>
+            <span>✨ Auto-fill Name, Birthday (1997–2002), Female Gender, Number, Password &amp; OTP Verification</span>
+          </label>
+          <p class="muted" style="margin:4px 0 0 24px;font-size:11.5px;">Browser stays open so you can monitor or complete any extra verification step manually.</p>
+        </div>
+
+        <div style="margin-bottom:14px;padding:12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;margin-bottom:8px;">
+            <input type="checkbox" id="fc-auto-2fa" checked>
+            <span>🔐 Auto-Enable 2FA (Accounts Center) &amp; Export (<code>Number | UID | Pass | 2FA | Cookies</code>)</span>
+          </label>
+
+          <label style="display:block;font-weight:600;margin-bottom:5px;font-size:12px;">Live Google Sheet Web App URL (Apps Script):</label>
+          <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+            <input type="text" id="fc-sheet-url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;min-width:180px;font-family:monospace;font-size:11.5px;">
+            <button type="button" id="btn-test-sheet" class="btn-secondary" style="font-size:11.5px;padding:0 10px;">Test</button>
+            <button type="button" id="btn-sync-sheet" class="btn-secondary" style="font-size:11.5px;padding:0 10px;color:#4ade80;" title="Push locally saved accounts to Live Google Sheet">📤 Sync Saved</button>
+            <button type="button" id="btn-show-sheet-script" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:0 10px;color:#93c5fd;">📋 Get Script</button>
+          </div>
+          <div id="fc-sheet-status" style="font-size:11px;color:var(--muted);">Also auto-saved locally in <code>data/created-accounts.csv</code>. Click <b>Get Script</b> for 1-minute Google Sheet setup.</div>
+        </div>
+
+        <div style="display:flex;gap:10px;">
+          <button type="button" id="btn-start-fb-creator" class="btn-primary" style="flex:1;padding:12px;font-size:14px;font-weight:600;">🚀 Launch Chrome &amp; Create FB Account</button>
+          <button type="button" id="btn-cancel-fb-creator" class="btn-danger hidden" style="padding:12px 16px;font-size:13px;font-weight:600;">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:16px;">
+      <div class="card" style="padding:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+          <h3 style="margin:0;font-size:14px;display:flex;align-items:center;gap:6px;">
+            <svg class="icon" aria-hidden="true"><use href="#icon-history"/></svg>
+            Live Progress &amp; Session Info
+          </h3>
+          <span id="fc-status-badge" class="pill" style="font-size:11px;background:rgba(59,130,246,0.15);color:#60a5fa;padding:2px 8px;">Ready</span>
+        </div>
+
+        <div id="fc-session-info" style="margin-bottom:12px;padding:10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);font-size:12px;line-height:1.6;">
+          <div style="color:var(--muted);">No active launch yet. Enter proxy &amp; click Launch!</div>
+        </div>
+
+        <div id="fc-live-logs" style="height:270px;background:#05070c;border:1px solid var(--line);border-radius:var(--radius);padding:10px;overflow-y:auto;font-family:monospace;font-size:12px;line-height:1.6;color:#94a3b8;">
+          <div style="color:#64748b;">Waiting to launch Chrome with proxy &amp; random User-Agent...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 </main>
 </div>
 <div id="confirm-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
@@ -1714,6 +1886,24 @@ if (window.fsApp?.integratedTitleBar) {
     </div>
   </div>
 </div>
+<div id="apps-script-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="apps-script-title">
+  <div class="modal-box" style="max-width: 620px; width: 94%;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+      <h3 id="apps-script-title" style="margin:0;">📊 Live Google Sheet 1-Minute Setup</h3>
+      <button type="button" id="btn-copy-apps-script" class="btn-primary" style="font-size:12px;padding:6px 14px;">📋 Copy Code</button>
+    </div>
+    <p class="muted" style="font-size:12px;line-height:1.6;margin-bottom:10px;">
+      <b>ধাপ ১:</b> আপনার Google Sheet ওপেন করে উপরে <b>Extensions → Apps Script</b>-এ ক্লিক করুন।<br>
+      <b>ধাপ ২:</b> আগের কোড মুছে নিচের কোডটি পেস্ট করে সেভ (Ctrl+S) দিন।<br>
+      <b>ধাপ ৩:</b> ডানদিকে উপরে <b>Deploy → New deployment → Select type: Web app</b> (Who has access: <b>Anyone</b>) সিলেক্ট করে Deploy দিন।<br>
+      <b>ধাপ ৪:</b> পাওয়া <b>Web app URL</b>-টি কপি করে অ্যাপের <b>Live Google Sheet Web App URL</b> ঘরে বসিয়ে <b>Test</b> চাপুন!
+    </p>
+    <textarea id="apps-script-code-box" readonly rows="12" style="width:100%;box-sizing:border-box;font-family:monospace;font-size:11.5px;background:#05070c;color:#93c5fd;border:1px solid var(--line);border-radius:var(--radius);padding:10px;line-height:1.5;"></textarea>
+    <div class="modal-actions" style="margin-top:14px;padding-top:12px;">
+      <button type="button" id="apps-script-close" class="btn-secondary">Close</button>
+    </div>
+  </div>
+</div>
 <script src="window-controls.js"></script>
 <script src="app.js"></script>
 <script src="downloads.js"></script>
@@ -1723,5 +1913,6 @@ if (window.fsApp?.integratedTitleBar) {
 <script src="voiceover.js"></script>
 <script src="booster.js"></script>
 <script src="page-creator.js"></script>
+<script src="fb-creator.js"></script>
 </body>
 </html>

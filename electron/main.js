@@ -12,7 +12,7 @@ if (typeof electron === 'string') {
   process.exit(0);
 }
 
-const { app, BrowserWindow, shell, dialog, ipcMain } = electron;
+const { app, BrowserWindow, shell, dialog, ipcMain, screen } = electron;
 const path = require('path');
 const { startServer } = require('../src/server');
 const { stopAll } = require('../src/manager');
@@ -42,9 +42,17 @@ async function boot() {
 }
 
 function createWindow() {
+  let winWidth = 1280;
+  let winHeight = 760;
+  try {
+    const workArea = screen.getPrimaryDisplay().workAreaSize;
+    winWidth = Math.min(workArea.width, Math.max(1060, Math.round(workArea.width * 0.86)));
+    winHeight = Math.min(workArea.height, Math.max(700, Math.round(workArea.height * 0.91)));
+  } catch {}
+
   mainWindow = new BrowserWindow({
-    width: 980,
-    height: 660,
+    width: winWidth,
+    height: winHeight,
     minWidth: 720,
     minHeight: 500,
     center: true,

@@ -1,0 +1,577 @@
+const { generateTOTP } = require('./auto-login');
+
+const ACCOUNTS_CENTER_2FA_URL = 'https://accountscenter.facebook.com/password_and_security/two_factor';
+
+async function extractFacebookCookiesAndUid(page) {
+  if (!page || !page.session) return { uid: '', cookies: '' };
+  let allCookies = [];
+  try {
+    const res = await page.session.send('Network.getCookies', {
+      urls: [
+        'https://www.facebook.com/',
+        'https://web.facebook.com/',
+        'https://m.facebook.com/',
+        'https://accountscenter.facebook.com/'
+      ]
+    }).catch(() => ({ cookies: [] }));
+    allCookies = res.cookies || [];
+  } catch {}
+
+  if (!allCookies.length) {
+    try {
+      const res = await page.session.send('Storage.getCookies').catch(() => ({ cookies: [] }));
+      allCookies = res.cookies || [];
+    } catch {}
+  }
+
+  const seen = new Map();
+  for (const c of allCookies) {
+    if (c.domain && c.domain.includes('facebook.com') && c.name && c.value !== undefined) {
+      seen.set(c.name, c.value);
+    }
+  }
+
+  const uid = seen.get('c_user') ? String(seen.get('c_user')) : '';
+  const cookieList = [];
+  for (const [name, value] of seen.entries()) {
+    cookieList.push(`${name}=${value}`);
+  }
+  const cookies = cookieList.length ? cookieList.join('; ') + ';' : '';
+  return { uid, cookies };
+}
+
+async function waitForLoggedInCookie(page, log, timeoutMs = 120000) {
+  const deadline = Date.now() + timeoutMs;
+  let checkpointNoticed = false;
+  let confirmNoticed = false;
+
+  while (Date.now() < deadline) {
+    const { uid, cookies } = await extractFacebookCookiesAndUid(page);
+    if (uid && /^\d+$/.test(uid)) {
+      const state = await page.evaluate(() => ({
+        url: location.href,
+        lower: (document.body?.innerText || '').toLowerCase()
+      })).catch(() => ({ url: '', lower: '' }));
+
+      const onCheckpoint = /\/checkpoint\//i.test(state.url);
+      const onConfirm = /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
+        state.lower.includes('enter the confirmation code') ||
+        state.lower.includes('to confirm your account') ||
+        state.lower.includes('enter the 5-digit code');
+      const onRegOrLogin = /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
+
+      if (!onCheckpoint && !onConfirm && !onRegOrLogin) {
+        return { ok: true, uid, cookies };
+      }
+      if (onConfirm && !confirmNoticed) {
+        confirmNoticed = true;
+        log(`⏳ Waiting for account confirmation (confirmemail) to finish before opening 2FA...`);
+      } else if (onCheckpoint && !checkpointNoticed) {
+        checkpointNoticed = true;
+        log(`⏳ Account UID ${uid} is currently on a checkpoint page — complete it in Chrome to continue 2FA...`);
+      }
+    }
+    await page.waitForTimeout(1500);
+  }
+  return { ok: false, uid: '', cookies: '' };
+}
+
+async function clickCenterButton(page, exactTexts = [], partialTexts = []) {
+  const rect = await page.evaluate(`((exactList, partialList) => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+    const activeDialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+    const selector = '[role="button"], button, a, input[type="submit"], div[tabindex="0"]';
+    const rootEls = activeDialog ? Array.from(activeDialog.querySelectorAll(selector)) : Array.from(document.querySelectorAll(selector));
+    const fallbackEls = activeDialog ? Array.from(document.querySelectorAll(selector)) : [];
+
+    function findMatch(els) {
+      const matches = [];
+      for (const el of els) {
+        if (!el.offsetWidth || !el.offsetHeight) continue;
+        if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 36 || r.height < 20) continue;
+        const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (!txt) continue;
+        const isExact = exactList.includes(txt);
+        const isPartial = !isExact && partialList.some(p => txt.includes(p));
+        if (isExact || isPartial) {
+          matches.push({ el, isExact, area: r.width * r.height });
+        }
+      }
+      if (!matches.length) return null;
+      matches.sort((a, b) => (a.isExact === b.isExact ? a.area - b.area : (a.isExact ? -1 : 1)));
+      return matches[0].el;
+    }
+
+    const target = findMatch(rootEls) || findMatch(fallbackEls);
+    if (!target) return null;
+    target.scrollIntoView({ block: 'center' });
+    const r = target.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (target.innerText || target.value || '').trim() };
+  })(${JSON.stringify(exactTexts)}, ${JSON.stringify(partialTexts)})`).catch(() => null);
+
+  if (!rect || rect.x <= 0) return null;
+  if (typeof page.mouseMove === 'function') {
+    await page.mouseMove(rect.x, rect.y);
+    await page.waitForTimeout(110);
+  }
+  await page.mouseClick(rect.x, rect.y);
+  return rect.text || 'Button';
+}
+
+async function typeIntoInput(page, selector, value) {
+  const rect = await page.evaluate(`((sel) => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+    const activeDialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+    const roots = activeDialog ? [activeDialog, document] : [document];
+    let target = null;
+    for (const root of roots) {
+      const found = Array.from(root.querySelectorAll(sel)).find(e => e.offsetWidth > 0 && e.offsetHeight > 0);
+      if (found) {
+        target = found;
+        break;
+      }
+    }
+    if (!target) return null;
+    target.setAttribute('data-fc-active-input', '1');
+    target.scrollIntoView({ block: 'center' });
+    const r = target.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })(${JSON.stringify(selector)})`).catch(() => null);
+
+  if (!rect) return false;
+  const activeSel = '[data-fc-active-input="1"]';
+  if (typeof page.mouseMove === 'function') {
+    await page.mouseMove(rect.x, rect.y);
+    await page.waitForTimeout(100);
+  }
+  await page.mouseClick(rect.x, rect.y);
+  await page.waitForTimeout(250);
+  await page.evaluate(`((sel) => {
+    const el = document.querySelector(sel);
+    if (el) {
+      el.focus();
+      if (typeof el.select === 'function' && el.value) el.select();
+    }
+  })(${JSON.stringify(activeSel)})`).catch(() => {});
+
+  if (typeof page.humanType === 'function') {
+    await page.humanType(value, 65, 140);
+  } else {
+    await page.keyboardType(value, 85);
+  }
+  await page.waitForTimeout(300);
+
+  const cur = await page.evaluate(`((sel) => document.querySelector(sel)?.value || '')(${JSON.stringify(activeSel)})`).catch(() => '');
+  if (cur !== value) {
+    await page.evaluate(`((sel, val) => {
+      const el = document.querySelector(sel);
+      if (!el) return;
+      el.focus();
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(el, val);
+      else el.value = val;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+    })(${JSON.stringify(activeSel)}, ${JSON.stringify(value)})`).catch(() => {});
+  }
+  await page.evaluate(`((sel) => {
+    const el = document.querySelector(sel);
+    if (el) el.removeAttribute('data-fc-active-input');
+  })(${JSON.stringify(activeSel)})`).catch(() => {});
+  return true;
+}
+
+async function extract2faSecretFromDom(page) {
+  return page.evaluate(`(() => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+    const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+    const candidates = [];
+    const nodes = Array.from(root.querySelectorAll('span, div, code, p, strong, b'));
+    for (const el of nodes) {
+      if (!el.offsetWidth || !el.offsetHeight) continue;
+      // Only inspect compact leaf-like elements
+      if (el.children.length > 2) continue;
+      const raw = (el.innerText || el.textContent || '').trim();
+      if (!raw || raw.length < 16 || raw.length > 64) continue;
+      const compact = raw.replace(/\\s+/g, '');
+      // Base32 2FA keys are 16, 24, or 32 characters [A-Z2-7] (often grouped in 4s with spaces)
+      if (/^[A-Z2-7]{16}$|^[A-Z2-7]{24}$|^[A-Z2-7]{32}$/.test(compact)) {
+        // Ensure it looks like a key (has digits 2-7 or grouped in 4s, not an English word)
+        const hasGroupedSpaces = /^(?:[A-Z2-7]{4}\\s+){3,7}[A-Z2-7]{4}$/.test(raw);
+        const hasDigitsAndLetters = /[A-Z]/.test(compact) && /[2-7]/.test(compact);
+        if (hasGroupedSpaces || hasDigitsAndLetters) {
+          candidates.push({ key: compact, raw, score: (hasGroupedSpaces ? 10 : 0) + compact.length });
+        }
+      }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0].key;
+  })()`).catch(() => null);
+}
+
+/**
+ * Automates enabling Authenticator App 2FA in Meta Accounts Center,
+ * extracts the Base32 secret key, submits the live TOTP code,
+ * and returns { ok, twoFactorSecret, uid, cookies }.
+ */
+async function enableTwoFactorAndExport(page, { password = '', log = () => {}, signal = null } = {}) {
+  log(`Navigating to Accounts Center 2FA: ${ACCOUNTS_CENTER_2FA_URL}`);
+  await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+  await page.waitForTimeout(3500);
+
+  let twoFactorSecret = '';
+  let twoFactorVerified = false;
+  let totpAttempts = 0;
+  let lastTotpCode = '';
+  let lastTotpSubmitAt = 0;
+  let lastPasswordSubmitAt = 0;
+  let lastAppMethodAt = 0;
+  let accountPicked = false;
+  let smsWarned = false;
+  let confirmRedirectWarned = false;
+  let lastGetStartedAt = 0;
+  let lastEnterCodeAt = 0;
+  const deadline = Date.now() + 95000;
+
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw new Error('Cancelled by user');
+
+    const screen = await page.evaluate(`(() => {
+      const url = location.href;
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+      const activeDialog = dialogs.length ? dialogs[dialogs.length - 1] : null;
+      const text = ((activeDialog ? activeDialog.innerText : '') || document.body?.innerText || '').trim();
+      const lower = text.toLowerCase();
+      const scopeRoot = activeDialog || document;
+      const hasPasswordInput = !!Array.from(scopeRoot.querySelectorAll('input[type="password"]')).find(e => e.offsetWidth > 0);
+      const visibleInputs = Array.from(scopeRoot.querySelectorAll('input')).filter(el => {
+        const t = (el.getAttribute('type') || 'text').toLowerCase();
+        if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search'].includes(t)) return false;
+        return el.offsetWidth > 30 && el.offsetHeight > 16;
+      });
+      return { url, lower, hasDialog: !!activeDialog, hasPasswordInput, visibleTextInputsCount: visibleInputs.length };
+    })()`).catch(() => ({ url: '', lower: '', hasDialog: false, hasPasswordInput: false, visibleTextInputsCount: 0 }));
+
+    // 0. If Facebook redirected to confirmemail.php before account confirmation settled, wait cleanly instead of racing 2FA
+    if (/confirmemail/i.test(screen.url)) {
+      if (!confirmRedirectWarned) {
+        confirmRedirectWarned = true;
+        log('⏳ Redirected to confirmemail.php — complete account confirmation code in Chrome so 2FA can continue...');
+      }
+      await page.waitForTimeout(2000);
+      continue;
+    }
+
+    // 1. Completed / verified state check
+    if (
+      screen.lower.includes('two-factor authentication is on') ||
+      screen.lower.includes('two-factor authentication has been turned on') ||
+      screen.lower.includes("you've turned on two-factor authentication") ||
+      screen.lower.includes('2fa is on') ||
+      (totpAttempts > 0 && screen.visibleTextInputsCount === 0 && (
+        screen.lower.includes('your security method') ||
+        screen.lower.includes('recovery codes') ||
+        screen.lower.includes('turn off')
+      ))
+    ) {
+      twoFactorVerified = true;
+      await clickCenterButton(page, ['done', 'finish', 'ok'], ['done', 'finish']);
+      await page.waitForTimeout(1500);
+      log('✅ Verified: 2FA is ON and confirmed by Facebook Accounts Center!');
+      break;
+    }
+
+    // 2. Password re-authentication prompt ("For your security, please re-enter your password")
+    if (screen.hasPasswordInput && (Date.now() - lastPasswordSubmitAt > 12000)) {
+      if (!password) {
+        log('⚠️ Accounts Center asked to re-enter password, but no password is set.');
+        lastPasswordSubmitAt = Date.now();
+      } else {
+        log('Accounts Center requested password re-entry — typing password & clicking Continue...');
+        const ok = await typeIntoInput(page, 'input[type="password"]', password);
+        if (ok) {
+          lastPasswordSubmitAt = Date.now();
+          await page.waitForTimeout(600);
+          let contBtn = await clickCenterButton(page, ['continue', 'submit', 'next'], ['continue', 'submit']);
+          if (!contBtn) {
+            await page.waitForTimeout(500);
+            contBtn = await clickCenterButton(page, ['continue', 'submit', 'next'], ['continue', 'submit']);
+          }
+          log(`Password submitted${contBtn ? ` (clicked "${contBtn}")` : ''}.`);
+          await page.waitForTimeout(3500);
+          continue;
+        }
+      }
+    }
+
+    // 3. Extract 2FA secret key if displayed (or reveal manual key link if hidden)
+    if (!twoFactorSecret) {
+      const detectedKey = await extract2faSecretFromDom(page);
+      if (detectedKey) {
+        const testCode = generateTOTP(detectedKey);
+        if (testCode) {
+          twoFactorSecret = detectedKey;
+          log(`🔑 Extracted 2FA Secret Key: ${twoFactorSecret}`);
+          // Click "Enter code" / "Next" / "Continue" if the code input isn't on this exact screen yet
+          if (screen.visibleTextInputsCount === 0) {
+            const nextBtn = await clickCenterButton(page, ['enter code', 'next', 'continue'], ['enter code', 'next', 'continue']);
+            if (nextBtn) {
+              lastEnterCodeAt = Date.now();
+              log(`Clicked "${nextBtn}" to open 6-digit code input...`);
+              await page.waitForTimeout(2500);
+              continue;
+            }
+          }
+        }
+      } else if (screen.lower.includes("can't scan") || screen.lower.includes('trouble scanning') || screen.lower.includes('set up manually')) {
+        const revealBtn = await clickCenterButton(page, [], ["can't scan", 'trouble scanning', 'set up manually']);
+        if (revealBtn) {
+          await page.waitForTimeout(1500);
+          continue;
+        }
+      }
+    }
+
+    // 3b. If secret is already extracted but still on "Instructions for setup" screen, click "Enter code" / "Next"
+    if (
+      twoFactorSecret &&
+      !twoFactorVerified &&
+      !screen.hasPasswordInput &&
+      screen.visibleTextInputsCount === 0 &&
+      (Date.now() - lastEnterCodeAt > 3500) &&
+      (screen.lower.includes('enter code') || screen.lower.includes('instructions for setup') || screen.lower.includes('copy key'))
+    ) {
+      const enterCodeBtn = await clickCenterButton(page, ['enter code', 'next', 'continue'], ['enter code', 'next', 'continue']);
+      if (enterCodeBtn) {
+        lastEnterCodeAt = Date.now();
+        log(`Clicked "${enterCodeBtn}" on setup instructions screen...`);
+        await page.waitForTimeout(2500);
+        continue;
+      }
+    }
+
+    // 4. Enter live 6-digit TOTP code once secret is known and verification input is visible
+    const hasTotpError = /didn't work|invalid|incorrect|try again|expired|wrong code/i.test(screen.lower);
+    const readyForTotp = twoFactorSecret &&
+      screen.visibleTextInputsCount > 0 &&
+      (totpAttempts === 0 || (totpAttempts < 2 && (hasTotpError || Date.now() - lastTotpSubmitAt > 10000))) &&
+      (screen.lower.includes('enter the 6-digit') || screen.lower.includes('confirmation code') || screen.lower.includes('enter code') || screen.lower.includes('authentication app'));
+
+    if (readyForTotp) {
+      // Wait if current 30-second TOTP window is about to expire (<= 5s left) so Facebook never gets a stale code
+      const remainingSec = 30 - (Math.floor(Date.now() / 1000) % 30);
+      if (remainingSec <= 5) {
+        log(`⏳ Current 2FA code expires in ${remainingSec}s — waiting for fresh 30s code...`);
+        await page.waitForTimeout((remainingSec + 1) * 1000);
+      }
+
+      let totpCode = generateTOTP(twoFactorSecret);
+      if (totpCode && totpCode === lastTotpCode && totpAttempts > 0) {
+        const waitMore = (30 - (Math.floor(Date.now() / 1000) % 30)) + 1;
+        log(`⏳ Waiting ${waitMore}s for next TOTP rotation before retry...`);
+        await page.waitForTimeout(waitMore * 1000);
+        totpCode = generateTOTP(twoFactorSecret);
+      }
+
+      if (totpCode) {
+        log(`Generating live 6-digit TOTP code (${totpCode}) [Attempt ${totpAttempts + 1}]...`);
+        const marked = await page.evaluate(`(() => {
+          const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+          const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+          const inputs = Array.from(root.querySelectorAll('input')).filter(el => {
+            const t = (el.getAttribute('type') || 'text').toLowerCase();
+            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search'].includes(t)) return false;
+            return el.offsetWidth > 30 && el.offsetHeight > 16;
+          });
+          if (!inputs.length) return false;
+          inputs[0].setAttribute('data-fc-2fa-code', '1');
+          inputs[0].value = '';
+          return true;
+        })()`).catch(() => false);
+
+        if (marked) {
+          await typeIntoInput(page, '[data-fc-2fa-code="1"]', totpCode);
+          await page.waitForTimeout(500);
+          const nextBtn = await clickCenterButton(page, ['next', 'continue', 'confirm', 'submit'], ['next', 'continue', 'confirm']);
+          totpAttempts++;
+          lastTotpCode = totpCode;
+          lastTotpSubmitAt = Date.now();
+          log(`Submitted 2FA verification code${nextBtn ? ` (clicked "${nextBtn}")` : ''}. Waiting for Meta confirmation...`);
+          await page.waitForTimeout(4000);
+          continue;
+        }
+      }
+    }
+
+    // 5a. Click "Get started" intro modal ("Set up extra protection for your Meta Account")
+    if (
+      !twoFactorSecret &&
+      !screen.hasPasswordInput &&
+      screen.visibleTextInputsCount === 0 &&
+      (Date.now() - lastGetStartedAt > 4000) &&
+      (
+        screen.lower.includes('get started') ||
+        screen.lower.includes('set up extra protection') ||
+        screen.lower.includes('add an extra login step')
+      )
+    ) {
+      const startedBtn = await clickCenterButton(page, ['get started', 'turn on', 'set up'], ['get started', 'turn on']);
+      if (startedBtn) {
+        lastGetStartedAt = Date.now();
+        log(`Clicked "${startedBtn}" on Meta 2FA protection modal...`);
+        await page.waitForTimeout(2500);
+        continue;
+      }
+    }
+
+    // 5. Select "Authentication app" method ("Help protect your account" -> "Choose how to confirm that it's you") & click Continue
+    if (
+      !twoFactorSecret &&
+      !screen.hasPasswordInput &&
+      screen.visibleTextInputsCount === 0 &&
+      (Date.now() - lastAppMethodAt > 5000) &&
+      (screen.lower.includes('authentication app') || screen.lower.includes('authenticator app')) &&
+      !screen.lower.includes('set up extra protection')
+    ) {
+      const clickedApp = await page.evaluate(`(() => {
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+        const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+        const els = Array.from(root.querySelectorAll('[role="radio"], label, [role="button"], div'));
+        const matches = [];
+        for (const el of els) {
+          if (!el.offsetWidth || !el.offsetHeight) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 120 || r.height < 28 || r.height > 150) continue;
+          const t = (el.innerText || '').toLowerCase();
+          if (
+            (t.includes('authentication app') || t.includes('authenticator app')) &&
+            !t.includes('text message') &&
+            !t.includes('sms or whatsapp') &&
+            !t.includes('security keys')
+          ) {
+            const isRadio = el.matches('[role="radio"], label') || !!el.querySelector('input[type="radio"], [role="radio"]');
+            const alreadyChecked = el.getAttribute('aria-checked') === 'true' || !!el.querySelector('input[type="radio"]:checked, [aria-checked="true"]');
+            matches.push({ el, isRadio, alreadyChecked, area: r.width * r.height });
+          }
+        }
+        if (!matches.length) return null;
+        matches.sort((a, b) => (a.isRadio === b.isRadio ? a.area - b.area : (a.isRadio ? -1 : 1)));
+        const chosen = matches[0].el;
+        chosen.scrollIntoView({ block: 'center' });
+        const r = chosen.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, alreadyChecked: matches[0].alreadyChecked };
+      })()`).catch(() => null);
+
+      if (clickedApp) {
+        log('Selecting "Authentication app" option & clicking Continue...');
+        if (!clickedApp.alreadyChecked) {
+          if (typeof page.mouseMove === 'function') {
+            await page.mouseMove(clickedApp.x, clickedApp.y);
+            await page.waitForTimeout(100);
+          }
+          await page.mouseClick(clickedApp.x, clickedApp.y);
+          await page.waitForTimeout(550);
+        }
+        const contBtn = await clickCenterButton(page, ['continue', 'next'], ['continue', 'next']);
+        lastAppMethodAt = Date.now();
+        log(`Authentication app confirmed${contBtn ? ` (clicked "${contBtn}")` : ''}.`);
+        await page.waitForTimeout(2500);
+        continue;
+      }
+    }
+
+    // 6. Select Account inside Accounts Center if prompted ("Choose an account to set up two-factor authentication")
+    if (!accountPicked && (screen.lower.includes('select an account') || screen.lower.includes('choose an account') || screen.lower.includes('choose a profile'))) {
+      const accountCard = await page.evaluate(`(() => {
+        const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+        const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+        const els = Array.from(root.querySelectorAll('[role="button"], a[role="link"], [role="listitem"] [role="button"], div[tabindex="0"]'));
+        const matches = [];
+        for (const el of els) {
+          if (!el.offsetWidth || !el.offsetHeight) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 160 || r.height < 42 || r.height > 120) continue;
+          // Exclude left sidebar nav items
+          if (!dialogs.length && r.left < 240 && window.innerWidth > 900) continue;
+          const t = (el.innerText || '').toLowerCase();
+          if (t.includes('facebook') || (t.length > 2 && !t.includes('password and security') && !t.includes('two-factor') && !t.includes('personal details'))) {
+            matches.push({ el, area: r.width * r.height });
+          }
+        }
+        if (!matches.length) return null;
+        matches.sort((a, b) => a.area - b.area);
+        const target = matches[0].el;
+        target.scrollIntoView({ block: 'center' });
+        const r = target.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`).catch(() => null);
+
+      if (accountCard) {
+        log('Selecting Facebook account in Accounts Center...');
+        await page.mouseClick(accountCard.x, accountCard.y);
+        accountPicked = true;
+        await page.waitForTimeout(2500);
+        continue;
+      }
+    }
+
+    // 7. SMS / WhatsApp verification gate before 2FA setup
+    if ((screen.lower.includes('check your sms') || screen.lower.includes('check your whatsapp') || screen.lower.includes('enter the confirmation code')) && !twoFactorSecret) {
+      if (!smsWarned) {
+        smsWarned = true;
+        log('⏳ Accounts Center asked for SMS/WhatsApp verification before 2FA. Please approve/enter code in Chrome — waiting...');
+      }
+    }
+
+    await page.waitForTimeout(1500);
+  }
+
+  // Post-check on Accounts Center if secret was extracted & submitted but confirmation text wasn't seen yet
+  if (twoFactorSecret && totpAttempts > 0 && !twoFactorVerified) {
+    try {
+      await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      const verifyLower = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
+      const notSetupMenu = !verifyLower.includes('choose how') && !verifyLower.includes('add extra security');
+      if (
+        notSetupMenu && (
+          verifyLower.includes('two-factor authentication is on') ||
+          verifyLower.includes('two-factor authentication has been turned on') ||
+          verifyLower.includes('2fa is on') ||
+          verifyLower.includes('your security method') ||
+          verifyLower.includes('recovery codes') ||
+          verifyLower.includes('turn off')
+        )
+      ) {
+        twoFactorVerified = true;
+        log('✅ Double-checked Accounts Center: 2FA is active!');
+      } else {
+        log('⚠️ Could not confirm final "2FA is ON" screen in Accounts Center — check Chrome if needed.');
+      }
+    } catch {}
+  }
+
+  // Navigate briefly to www.facebook.com to ensure all fresh cookies (c_user, xs, datr, fr, sb) are up-to-date
+  await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+  await page.waitForTimeout(1500);
+  const { uid, cookies } = await extractFacebookCookiesAndUid(page);
+
+  return {
+    ok: !!twoFactorSecret && twoFactorVerified,
+    verified: twoFactorVerified,
+    twoFactorSecret,
+    uid,
+    cookies
+  };
+}
+
+module.exports = {
+  ACCOUNTS_CENTER_2FA_URL,
+  extractFacebookCookiesAndUid,
+  waitForLoggedInCookie,
+  extract2faSecretFromDom,
+  enableTwoFactorAndExport
+};

@@ -106,16 +106,48 @@ function httpsViaProxy(proxyUrl, host, port, request) {
   });
 }
 
+const COUNTRY_DEFAULTS = {
+  US: { countryCode: 'US', locale: 'en-US', timezone: 'America/New_York', geolocation: { latitude: 40.7128, longitude: -74.006, accuracy: 20 } },
+  GB: { countryCode: 'GB', locale: 'en-GB', timezone: 'Europe/London', geolocation: { latitude: 51.5074, longitude: -0.1278, accuracy: 20 } },
+  UK: { countryCode: 'GB', locale: 'en-GB', timezone: 'Europe/London', geolocation: { latitude: 51.5074, longitude: -0.1278, accuracy: 20 } },
+  CA: { countryCode: 'CA', locale: 'en-CA', timezone: 'America/Toronto', geolocation: { latitude: 43.6532, longitude: -79.3832, accuracy: 20 } },
+  DE: { countryCode: 'DE', locale: 'de-DE', timezone: 'Europe/Berlin', geolocation: { latitude: 52.52, longitude: 13.405, accuracy: 20 } },
+  FR: { countryCode: 'FR', locale: 'fr-FR', timezone: 'Europe/Paris', geolocation: { latitude: 48.8566, longitude: 2.3522, accuracy: 20 } },
+  IT: { countryCode: 'IT', locale: 'it-IT', timezone: 'Europe/Rome', geolocation: { latitude: 41.9028, longitude: 12.4964, accuracy: 20 } },
+  ES: { countryCode: 'ES', locale: 'es-ES', timezone: 'Europe/Madrid', geolocation: { latitude: 40.4168, longitude: -3.7038, accuracy: 20 } },
+  NL: { countryCode: 'NL', locale: 'nl-NL', timezone: 'Europe/Amsterdam', geolocation: { latitude: 52.3676, longitude: 4.9041, accuracy: 20 } },
+  AU: { countryCode: 'AU', locale: 'en-AU', timezone: 'Australia/Sydney', geolocation: { latitude: -33.8688, longitude: 151.2093, accuracy: 20 } }
+};
+
+function inferCountryFromProxy(proxyUrl) {
+  if (!proxyUrl) return null;
+  const m = /(?:country[-_=:]|geo[-_=:])([a-z]{2})\b/i.exec(String(proxyUrl));
+  if (!m) return null;
+  const code = m[1].toUpperCase();
+  return COUNTRY_DEFAULTS[code] || (LOCALES[code] ? { countryCode: code, locale: LOCALES[code], timezone: 'UTC', geolocation: null } : null);
+}
+
 async function fetchIpInfo(proxyUrl) {
-  const fields = 'status,message,countryCode,timezone,lat,lon,city,query';
-  let text;
   if (proxyUrl) {
-    const request = `GET /json/?fields=${fields} HTTP/1.1\r\nHost: ip-api.com\r\nUser-Agent: fingerprint-studio\r\nAccept: */*\r\nConnection: close\r\n\r\n`;
-    text = await withTimeout(httpsViaProxy(proxyUrl, 'ip-api.com', 443, request), 8000, 'geo lookup via proxy timed out');
-  } else {
-    const res = await fetch(`http://ip-api.com/json/?fields=${fields}`, { signal: AbortSignal.timeout(8000) });
-    text = await res.text();
+    const request = `GET / HTTP/1.1\r\nHost: ipwho.is\r\nUser-Agent: Mozilla/5.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n`;
+    const text = await withTimeout(httpsViaProxy(proxyUrl, 'ipwho.is', 443, request), 8000, 'geo lookup via proxy timed out');
+    const data = JSON.parse(text.trim());
+    if (data && data.success) {
+      return {
+        status: 'success',
+        countryCode: data.country_code,
+        timezone: data.timezone?.id || 'UTC',
+        lat: data.latitude,
+        lon: data.longitude,
+        city: data.city,
+        query: data.ip
+      };
+    }
+    throw new Error(data?.message || 'ipwho.is failed');
   }
+  const fields = 'status,message,countryCode,timezone,lat,lon,city,query';
+  const res = await fetch(`http://ip-api.com/json/?fields=${fields}`, { signal: AbortSignal.timeout(8000) });
+  const text = await res.text();
   return JSON.parse(text.trim());
 }
 
@@ -131,10 +163,14 @@ function withTimeout(promise, ms, message) {
 
 async function resolveGeo(profile) {
   const fallback = { locale: 'en-US', timezone: 'UTC', geolocation: null, ip: null };
+  let proxyStr = null;
   try {
     const proxy = parseProxy(profile.proxy);
-    const info = await fetchIpInfo(proxy ? proxy.toString() : null);
-    if (info.status !== 'success') return fallback;
+    proxyStr = proxy ? proxy.toString() : null;
+    const info = await fetchIpInfo(proxyStr);
+    if (info.status !== 'success') {
+      return inferCountryFromProxy(proxyStr) || fallback;
+    }
     return {
       locale: LOCALES[info.countryCode] || 'en-US',
       timezone: info.timezone || 'UTC',
@@ -144,6 +180,11 @@ async function resolveGeo(profile) {
       ip: info.query || null
     };
   } catch (err) {
+    const inferred = inferCountryFromProxy(proxyStr);
+    if (inferred) {
+      console.warn(`[geo] lookup failed (${err.message}), inferred ${inferred.countryCode} (${inferred.timezone}) from proxy`);
+      return inferred;
+    }
     console.warn('[geo] lookup failed, using defaults:', err.message);
     return fallback;
   }

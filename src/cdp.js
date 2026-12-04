@@ -201,8 +201,25 @@ class Page {
   }
 
   async addInitScript(source) {
-    await this.session.send('Page.enable');
+    this.session && await this.session.send('Page.enable').catch(() => {});
     await this.session.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  }
+
+  async applyEmulation({ timezoneId, geolocation, locale } = {}) {
+    if (!this.session) return;
+    if (timezoneId && timezoneId !== 'auto' && timezoneId !== 'UTC') {
+      await this.session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => {});
+    }
+    if (geolocation && geolocation.latitude !== undefined && geolocation.longitude !== undefined) {
+      await this.session.send('Emulation.setGeolocationOverride', {
+        latitude: Number(geolocation.latitude),
+        longitude: Number(geolocation.longitude),
+        accuracy: Number(geolocation.accuracy || 20)
+      }).catch(() => {});
+    }
+    if (locale && locale !== 'auto') {
+      await this.session.send('Emulation.setLocaleOverride', { locale }).catch(() => {});
+    }
   }
 
   async waitForTimeout(ms) {
@@ -279,6 +296,23 @@ class Page {
     }
   }
 
+  async humanType(text, minDelayMs = 70, maxDelayMs = 165) {
+    for (const char of text) {
+      await this.session.send('Input.dispatchKeyEvent', {
+        type: 'keyDown',
+        key: char,
+        text: char,
+        unmodifiedText: char
+      }).catch(() => {});
+      await this.session.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: char
+      }).catch(() => {});
+      const wait = minDelayMs + Math.floor(Math.random() * Math.max(1, maxDelayMs - minDelayMs));
+      await new Promise(r => setTimeout(r, wait));
+    }
+  }
+
   async keyboardPress(key) {
     if (key === 'Enter') {
       await this.session.send('Input.dispatchKeyEvent', {
@@ -330,6 +364,14 @@ class Page {
         code: 'Backspace'
       }).catch(() => {});
     }
+  }
+
+  async mouseMove(x, y) {
+    await this.session.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: Math.round(x),
+      y: Math.round(y)
+    }).catch(() => {});
   }
 
   async mouseClick(x, y) {
@@ -434,6 +476,14 @@ class Context {
   constructor(browser) {
     this.browser = browser;
     this.initScripts = [];
+    this.emulation = null;
+  }
+
+  async setEmulation(emulation) {
+    this.emulation = emulation;
+    for (const page of await this.browser.pages()) {
+      try { await page.applyEmulation(emulation); } finally { page.session.close(); }
+    }
   }
 
   async addInitScript(source) {
@@ -445,6 +495,9 @@ class Context {
 
   async newPage() {
     const page = await this.browser.newPage();
+    if (this.emulation) {
+      await page.applyEmulation(this.emulation).catch(() => {});
+    }
     for (const src of this.initScripts) {
       await page.addInitScript(src).catch(() => {});
     }
