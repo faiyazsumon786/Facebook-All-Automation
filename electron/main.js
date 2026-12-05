@@ -12,7 +12,7 @@ if (typeof electron === 'string') {
   process.exit(0);
 }
 
-const { app, BrowserWindow, shell, dialog, ipcMain, screen } = electron;
+const { app, BrowserWindow, shell, dialog, ipcMain, screen, nativeImage } = electron;
 const path = require('path');
 const { startServer } = require('../src/server');
 const { stopAll } = require('../src/manager');
@@ -32,8 +32,15 @@ const discovery = new ReelDiscovery();
 const fs = require('node:fs');
 let downloads;
 const provider = new DownloadProvider();
+const APP_ICON_PATH = path.join(__dirname, '../gui/app-icon.png');
+const appIcon = nativeImage.createFromPath(APP_ICON_PATH);
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.luminoustech.fbcreatortools');
+}
+
 app.on('browser-window-created', (_event, win) => {
-  if (process.platform === 'win32') win.setIcon(path.join(__dirname, '../gui/app-icon.png'));
+  if (process.platform === 'win32' && !appIcon.isEmpty()) win.setIcon(appIcon);
 });
 
 let mainWindow = null;
@@ -95,6 +102,7 @@ function createWindow() {
     minWidth: 720,
     minHeight: 500,
     center: true,
+    icon: !appIcon.isEmpty() ? appIcon : APP_ICON_PATH,
     backgroundColor: '#090d16',
     ...(process.platform === 'win32' ? {
       titleBarStyle: 'hidden'

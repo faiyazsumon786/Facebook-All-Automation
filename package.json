@@ -50,8 +50,6 @@
     ],
     "win": {
       "icon": "gui/app-icon.png",
-      "signAndEditExecutable": false,
-      "verifyUpdateCodeSignature": false,
       "target": [
         {
           "target": "nsis",
