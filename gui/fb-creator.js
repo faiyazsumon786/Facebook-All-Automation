@@ -14,7 +14,10 @@
     autoPlus: 'reels-fc-auto-plus',
     parallel: 'reels-fc-parallel',
     auto2fa: 'reels-fc-auto-2fa',
-    sheetUrl: 'reels-fc-sheet-url'
+    sheetUrl: 'reels-fc-sheet-url',
+    autoPic: 'reels-fc-auto-pic',
+    picFolder: 'reels-fc-pic-folder',
+    aiPicFallback: 'reels-fc-ai-pic-fallback'
   };
 
   async function apiGet(subPath) {
@@ -36,6 +39,8 @@
   let isInitialized = false;
   let activeJobId = null;
   let pollTimer = null;
+  let cachedReports = [];
+  let lastReportSettledCount = -1;
 
   function $(id) {
     return document.getElementById(id);
@@ -146,6 +151,9 @@
 
     const auto2fa = $('fc-auto-2fa')?.checked !== false;
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    const autoProfilePic = $('fc-auto-pic')?.checked !== false;
+    const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
+    const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
     const passText = password
       ? `🔒 Password: <b style="color:#60a5fa;">Saved (${password.length} chars)</b>`
@@ -234,7 +242,16 @@
       if ($('fc-platform') && savedPlatform) $('fc-platform').value = savedPlatform;
 
       const savedFolder = localStorage.getItem(STORAGE_KEYS.folder);
-      if ($('fc-folder') && savedFolder) $('fc-folder').value = savedFolder;
+      if ($('fc-folder') && savedFolder) {
+        const sel = $('fc-folder');
+        if (sel.tagName === 'SELECT' && ![...sel.options].some(o => o.value === savedFolder)) {
+          const opt = document.createElement('option');
+          opt.value = savedFolder;
+          opt.textContent = `📁 ${savedFolder}`;
+          sel.appendChild(opt);
+        }
+        sel.value = savedFolder;
+      }
 
       const savedRandomUa = localStorage.getItem(STORAGE_KEYS.alwaysRandomUa);
       if ($('fc-always-random-ua') && savedRandomUa !== null) {
@@ -284,6 +301,21 @@
           ? DEFAULT_SHEET_URL
           : savedSheetUrl;
       }
+
+      const savedAutoPic = localStorage.getItem(STORAGE_KEYS.autoPic);
+      if ($('fc-auto-pic') && savedAutoPic !== null) {
+        $('fc-auto-pic').checked = savedAutoPic === 'true';
+      }
+
+      const savedPicFolder = localStorage.getItem(STORAGE_KEYS.picFolder);
+      if ($('fc-pic-folder') && savedPicFolder !== null) {
+        $('fc-pic-folder').value = savedPicFolder;
+      }
+
+      const savedAiPicFallback = localStorage.getItem(STORAGE_KEYS.aiPicFallback);
+      if ($('fc-ai-pic-fallback') && savedAiPicFallback !== null) {
+        $('fc-ai-pic-fallback').checked = savedAiPicFallback === 'true';
+      }
     } catch {}
   }
 
@@ -310,7 +342,7 @@
       return;
     }
 
-    const header = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600;">
+    const header = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-weight:600;gap:8px;flex-wrap:wrap;">
       <span>📊 Progress: ${job.completed || 0} Done · ${job.failed || 0} Failed / ${job.total || items.length} Total</span>
       <span style="color:#93c5fd;">Parallel: ${job.parallel || 1}</span>
     </div>`;
@@ -320,8 +352,8 @@
       const run2faBtn = it.profileName
         ? `<button type="button" class="btn-secondary" data-run-2fa-profile="${escapeHtml(it.profileName)}" data-phone="${escapeHtml(it.phone || '')}" style="padding:2px 7px;font-size:10.5px;border-radius:5px;flex-shrink:0;" title="Run 2FA setup & sync to Live Sheet / CSV">🔐 2FA &amp; Sheet</button>`
         : '';
-      return `<div style="padding:5px 7px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;">
-        <div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+      return `<div style="padding:5px 7px;border-top:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;flex-wrap:wrap;">
+        <div style="min-width:0;flex:1 1 200px;overflow-wrap:anywhere;">
           <b>#${it.index}</b> ${it.femaleName ? `<span style="color:#e2e8f0;">${escapeHtml(it.femaleName)}</span>` : '<i>Pending</i>'}
           ${it.phone ? ` · <span style="color:#34d399;">${escapeHtml(it.phone)}</span>` : ''}
           ${it.otp ? ` · <span style="color:#fbbf24;">OTP:${escapeHtml(it.otp)}</span>` : ''}
@@ -373,6 +405,9 @@
 
     const auto2fa = $('fc-auto-2fa')?.checked !== false;
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
+    const autoProfilePic = $('fc-auto-pic')?.checked !== false;
+    const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
+    const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
 
     if (proxyString) {
@@ -409,8 +444,12 @@
         parallel,
         password,
         auto2fa,
-        sheetUrl
+        sheetUrl,
+        autoProfilePic,
+        profilePicFolder,
+        aiPicFallback
       };
+      lastReportSettledCount = 0;
       const res = await apiPost('/fb-creator/start', payload);
 
       if (!res.ok || !res.jobId) {
@@ -451,6 +490,12 @@
           $('fc-ua-preview').value = job.userAgent;
         }
 
+        const settledCount = Number(job.completed || 0) + Number(job.failed || 0);
+        if (settledCount !== lastReportSettledCount) {
+          lastReportSettledCount = settledCount;
+          loadFcReports().catch(() => {});
+        }
+
         if (['completed', 'failed', 'cancelled'].includes(job.state)) {
           clearInterval(pollTimer);
           pollTimer = null;
@@ -474,6 +519,7 @@
             if (window.toast) window.toast(job.error || 'Launch failed', true);
           }
 
+          loadFcReports().catch(() => {});
           if (window.refreshProfiles) window.refreshProfiles().catch(() => {});
         }
       } catch {}
@@ -571,12 +617,71 @@
     }
   }
 
+  async function refreshPicFolderPreview() {
+    const preview = $('fc-pic-folder-preview');
+    if (!preview) return;
+    const folderPath = $('fc-pic-folder')?.value.trim() || '';
+    const autoPic = $('fc-auto-pic')?.checked !== false;
+    const aiFallback = $('fc-ai-pic-fallback')?.checked !== false;
+
+    if (!autoPic) {
+      preview.style.color = 'var(--muted)';
+      preview.textContent = 'Auto profile picture upload is disabled.';
+      return;
+    }
+    if (!folderPath) {
+      preview.style.color = aiFallback ? '#93c5fd' : '#fbbf24';
+      preview.textContent = aiFallback
+        ? '🤖 No folder selected — will download fresh AI portrait automatically.'
+        : '⚠️ Select a photo folder or enable AI backup portrait.';
+      return;
+    }
+
+    try {
+      const res = await apiPost('/fb-creator/pic-folder-info', { folderPath });
+      if (!res?.exists) {
+        preview.style.color = '#f87171';
+        preview.textContent = `❌ Folder not found: ${res?.folderPath || folderPath}`;
+        return;
+      }
+      if (res.count > 0) {
+        preview.style.color = '#4ade80';
+        preview.textContent = `✅ ${res.count}টি ছবি রেডি আছে (ব্যবহৃত: ${res.usedCount || 0}টি → used/ ফোল্ডারে)`;
+      } else {
+        preview.style.color = aiFallback ? '#fbbf24' : '#f87171';
+        preview.textContent = aiFallback
+          ? `⚠️ ফোল্ডারে নতুন ছবি নেই (ব্যবহৃত: ${res.usedCount || 0}) — AI ব্যাকআপ ব্যবহার করবে।`
+          : `⚠️ ফোল্ডারে কোনো ছবি নেই! নতুন ছবি রাখুন অথবা AI ব্যাকআপ অন করুন।`;
+      }
+    } catch {
+      preview.style.color = 'var(--muted)';
+      preview.textContent = `Selected folder: ${folderPath}`;
+    }
+  }
+
+  async function browsePicFolder() {
+    if (!window.fsApp?.pickFolder) {
+      if (window.toast) window.toast('Desktop Electron app needed for Browse dialog — type or paste folder path.', true);
+      $('fc-pic-folder')?.focus();
+      return;
+    }
+    const picked = await window.fsApp.pickFolder();
+    if (picked && $('fc-pic-folder')) {
+      $('fc-pic-folder').value = picked;
+      try { localStorage.setItem(STORAGE_KEYS.picFolder, picked); } catch {}
+      refreshPicFolderPreview();
+    }
+  }
+
   async function runManual2faForItem(btn) {
     const profileName = btn.getAttribute('data-run-2fa-profile');
     if (!profileName) return;
     const phone = btn.getAttribute('data-phone') || '';
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
     const password = $('fc-password')?.value || '';
+    const autoProfilePic = $('fc-auto-pic')?.checked !== false;
+    const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
+    const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
 
     const prevText = btn.textContent;
     btn.disabled = true;
@@ -587,7 +692,10 @@
         profileName,
         sheetUrl,
         password,
-        phone
+        phone,
+        autoProfilePic,
+        profilePicFolder,
+        aiPicFallback
       });
       if (Array.isArray(res?.logs)) {
         res.logs.forEach(appendLog);
@@ -605,12 +713,176 @@
     }
   }
 
+  async function loadFcFolders() {
+    const sel = $('fc-folder');
+    if (!sel) return;
+    try {
+      const res = await apiGet('/folders');
+      const items = Array.isArray(res?.folders) ? res.folders : [];
+      const names = items.map(it => (typeof it === 'string' ? it : it.name)).filter(Boolean);
+      if (!names.includes('General')) names.unshift('General');
+
+      let savedFolder = '';
+      try { savedFolder = localStorage.getItem(STORAGE_KEYS.folder) || ''; } catch {}
+      const wanted = sel.value || savedFolder || 'General';
+
+      sel.innerHTML = names.map(f => `<option value="${escapeHtml(f)}">📁 ${escapeHtml(f)}</option>`).join('');
+      sel.value = names.includes(wanted) ? wanted : 'General';
+    } catch {}
+  }
+
+  function getFilteredReports() {
+    const filter = $('fc-report-filter')?.value || 'all';
+    if (filter === 'failed') {
+      return cachedReports.filter(r => r.status !== 'success');
+    }
+    if (filter === 'success') {
+      return cachedReports.filter(r => r.status === 'success');
+    }
+    return cachedReports;
+  }
+
+  function renderFcReports() {
+    const listEl = $('fc-report-list');
+    const summaryEl = $('fc-report-summary');
+    if (!listEl) return;
+
+    const total = cachedReports.length;
+    const okCount = cachedReports.filter(r => r.status === 'success').length;
+    const partialCount = cachedReports.filter(r => r.status === 'partial').length;
+    const failCount = cachedReports.filter(r => r.status === 'failed' || r.status === 'cancelled').length;
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `Total Tracked: <b>${total}</b> · <span style="color:#4ade80;">✅ Success: ${okCount}</span> · <span style="color:#fbbf24;">⚠️ Partial: ${partialCount}</span> · <span style="color:#f87171;">❌ Failed: ${failCount}</span>`;
+    }
+
+    const visible = getFilteredReports();
+    if (!visible.length) {
+      listEl.innerHTML = `<div style="color:#64748b;padding:10px;">${total ? 'No entries match selected filter.' : 'কোনো রিপোর্ট নেই। নাম্বার ফেইল হলে বা অ্যাকাউন্ট তৈরি হলে তার কারণসহ এখানে সেভ থাকবে।'}</div>`;
+      return;
+    }
+
+    listEl.innerHTML = visible.map(r => {
+      const badgeColor = r.status === 'success'
+        ? '#4ade80'
+        : (r.status === 'partial' ? '#fbbf24' : '#f87171');
+      const badgeBg = r.status === 'success'
+        ? 'rgba(16,185,129,0.14)'
+        : (r.status === 'partial' ? 'rgba(245,158,11,0.14)' : 'rgba(244,63,94,0.14)');
+      const badgeLabel = r.status === 'success'
+        ? '✅ Success'
+        : (r.status === 'partial' ? '⚠️ Partial' : (r.status === 'cancelled' ? '⏹️ Cancelled' : '❌ Failed'));
+
+      return `<div style="padding:7px 8px;border-bottom:1px solid rgba(255,255,255,0.06);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;flex-wrap:wrap;">
+          <div>
+            <b style="color:#e2e8f0;">${escapeHtml(r.number || 'No Number')}</b>
+            ${r.otp ? ` <span style="color:#fbbf24;">(OTP: ${escapeHtml(r.otp)})</span>` : ''}
+            ${r.femaleName ? ` · <span style="color:#93c5fd;">${escapeHtml(r.femaleName)}</span>` : ''}
+            ${r.uid ? ` · <span style="color:#34d399;">UID: ${escapeHtml(r.uid)}</span>` : ''}
+          </div>
+          <span style="background:${badgeBg};color:${badgeColor};padding:1px 7px;border-radius:5px;font-weight:600;font-size:10.5px;">${badgeLabel}</span>
+        </div>
+        <div style="color:${r.status === 'success' ? '#94a3b8' : '#fca5a5'};font-size:11px;">
+          ${r.stage ? `<b>[${escapeHtml(r.stage)}]</b> ` : ''}${escapeHtml(r.reason || '—')}
+        </div>
+        <div style="color:#64748b;font-size:10px;margin-top:2px;">
+          ${escapeHtml(r.timestamp || '')}${r.profileName ? ` · Profile: ${escapeHtml(r.profileName)}` : ''}
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  async function loadFcReports() {
+    try {
+      const res = await apiGet('/fb-creator/reports');
+      if (res?.ok && Array.isArray(res.reports)) {
+        cachedReports = res.reports;
+        renderFcReports();
+      }
+    } catch {}
+  }
+
+  async function copyFcReports() {
+    const visible = getFilteredReports();
+    if (!visible.length) {
+      if (window.toast) window.toast('No report entries to copy!', true);
+      return;
+    }
+    const text = visible.map((r, idx) => (
+      `${idx + 1}. Number: ${r.number || 'N/A'} | OTP: ${r.otp || 'N/A'} | Status: ${r.status.toUpperCase()} | Stage: ${r.stage || '-'} | Reason: ${r.reason || '-'} | UID: ${r.uid || '-'} | Time: ${r.timestamp || '-'}`
+    )).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      if (window.toast) window.toast(`Copied ${visible.length} report row(s)!`);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+      if (window.toast) window.toast(`Copied ${visible.length} report row(s)!`);
+    }
+  }
+
+  function downloadFcReportsCsv() {
+    const visible = getFilteredReports();
+    if (!visible.length) {
+      if (window.toast) window.toast('No report entries to download!', true);
+      return;
+    }
+    const esc = (v) => {
+      const s = String(v ?? '');
+      return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    };
+    const header = ['Time', 'Number', 'OTP', 'Name', 'UID', '2FA', 'Status', 'Stage', 'Reason', 'Profile'].join(',');
+    const rows = visible.map(r => [
+      esc(r.timestamp),
+      esc(r.number),
+      esc(r.otp),
+      esc(r.femaleName),
+      esc(r.uid),
+      esc(r.twoFactor),
+      esc(r.status),
+      esc(r.stage),
+      esc(r.reason),
+      esc(r.profileName)
+    ].join(','));
+    const blob = new Blob([header + '\r\n' + rows.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `FB-Creator-Report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    if (window.toast) window.toast(`Downloaded ${visible.length} report row(s)!`);
+  }
+
+  async function clearFcReports() {
+    if (!cachedReports.length) {
+      if (window.toast) window.toast('Report is already empty.');
+      return;
+    }
+    try {
+      const res = await apiPost('/fb-creator/reports/clear', {});
+      if (res?.ok) {
+        cachedReports = [];
+        renderFcReports();
+        if (window.toast) window.toast('Cleared all report history!');
+      }
+    } catch (err) {
+      if (window.toast) window.toast(err.message, true);
+    }
+  }
+
   function initFbCreator() {
     if (!isInitialized) {
       isInitialized = true;
       restoreSavedInputs();
+      loadFcFolders();
+      loadFcReports();
       updateProxyPreview();
       updateCredPreview();
+      refreshPicFolderPreview();
       refreshRandomUa();
 
       $('fc-proxy-string')?.addEventListener('input', (e) => {
@@ -671,8 +943,12 @@
         refreshRandomUa();
       });
 
-      $('fc-folder')?.addEventListener('input', (e) => {
+      $('fc-folder')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.folder, e.target.value); } catch {}
+      });
+
+      $('fc-new-folder-btn')?.addEventListener('click', () => {
+        if (window.createNewProfileFolder) window.createNewProfileFolder();
       });
 
       $('fc-always-random-ua')?.addEventListener('change', (e) => {
@@ -686,6 +962,31 @@
 
       $('fc-warmup-first')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.warmupFirst, e.target.checked); } catch {}
+      });
+
+      $('fc-auto-pic')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.autoPic, e.target.checked); } catch {}
+        refreshPicFolderPreview();
+      });
+
+      $('fc-pic-folder')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.picFolder, e.target.value); } catch {}
+        refreshPicFolderPreview();
+      });
+
+      $('fc-ai-pic-fallback')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.aiPicFallback, e.target.checked); } catch {}
+        refreshPicFolderPreview();
+      });
+
+      $('btn-browse-pic-folder')?.addEventListener('click', browsePicFolder);
+      $('fc-pic-folder-clear')?.addEventListener('click', () => {
+        if ($('fc-pic-folder')) {
+          $('fc-pic-folder').value = '';
+          try { localStorage.setItem(STORAGE_KEYS.picFolder, ''); } catch {}
+        }
+        refreshPicFolderPreview();
+        $('fc-pic-folder')?.focus();
       });
 
       $('fc-auto-2fa')?.addEventListener('change', (e) => {
@@ -729,12 +1030,43 @@
       });
 
       $('fc-refresh-ua')?.addEventListener('click', refreshRandomUa);
+      $('fc-report-filter')?.addEventListener('change', renderFcReports);
+      $('btn-copy-fc-report')?.addEventListener('click', copyFcReports);
+      $('btn-download-fc-report')?.addEventListener('click', downloadFcReportsCsv);
+      $('btn-clear-fc-report')?.addEventListener('click', clearFcReports);
       $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
       $('btn-cancel-fb-creator')?.addEventListener('click', cancelFbCreator);
-    } else if ($('fc-always-random-ua')?.checked !== false) {
-      refreshRandomUa();
+    } else {
+      loadFcFolders();
+      loadFcReports();
+      if ($('fc-always-random-ua')?.checked !== false) refreshRandomUa();
     }
   }
 
   window.initFbCreator = initFbCreator;
+  window.refreshFbCreatorView = async () => {
+    await loadFcFolders();
+    await loadFcReports();
+    updateProxyPreview();
+    updateCredPreview();
+    await refreshPicFolderPreview();
+  };
+  window.stopFbCreatorPolling = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (activeJobId) {
+      activeJobId = null;
+      const startBtn = $('btn-start-fb-creator');
+      const cancelBtn = $('btn-cancel-fb-creator');
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+      }
+      cancelBtn?.classList.add('hidden');
+      setStatusBadge('Cancelled', 'failed');
+      appendLog('[System] Stopped via sidebar "Stop all".');
+    }
+  };
 })();

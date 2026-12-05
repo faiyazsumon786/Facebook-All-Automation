@@ -713,11 +713,23 @@ function cancelPageCreationJob(jobId) {
   return true;
 }
 
+function cancelAllPageCreationJobs() {
+  let cancelled = 0;
+  for (const [id, job] of pageCreationJobs.entries()) {
+    if (job.state === 'queued' || job.state === 'running') {
+      cancelPageCreationJob(id);
+      cancelled++;
+    }
+  }
+  return cancelled;
+}
+
 module.exports = {
   createFacebookPage,
   runBatchPageCreation,
   startPageCreationJob,
   getPageCreationJob,
   cancelPageCreationJob,
+  cancelAllPageCreationJobs,
   resolveSpintax
 };

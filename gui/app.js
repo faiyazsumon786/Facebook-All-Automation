@@ -302,9 +302,21 @@ async function updateFolderSelects() {
       return `<option value="${escapeHtml(f)}">`;
     }).join('');
   }
+
+  const fcFolderSel = $('fc-folder');
+  if (fcFolderSel && fcFolderSel.tagName === 'SELECT') {
+    let savedFc = '';
+    try { savedFc = localStorage.getItem('reels-fc-folder') || ''; } catch {}
+    const targetVal = fcFolderSel.value || savedFc || 'General';
+    const names = cachedFoldersList.map(item => (typeof item === 'string' ? item : item.name)).filter(Boolean);
+    if (!names.includes('General')) names.unshift('General');
+    fcFolderSel.innerHTML = names.map(f => `<option value="${escapeHtml(f)}">📁 ${escapeHtml(f)}</option>`).join('');
+    if (names.includes(targetVal)) fcFolderSel.value = targetVal;
+    else fcFolderSel.value = 'General';
+  }
 }
 
-async function createFolder() {
+async function createFolder(stayOnCurrentPage = false) {
   const name = await promptDialog(
     '📁 Create New Folder',
     'Enter a name for your profile folder (e.g. Batch 1, USA Accounts, Reels Farm):',
@@ -312,21 +324,28 @@ async function createFolder() {
     'Folder name...',
     'Create Folder'
   );
-  if (!name || !name.trim()) return;
+  if (!name || !name.trim()) return null;
   const folderName = name.trim();
   try {
     await api.post('/folders', { name: folderName });
     toast(`Folder "${folderName}" created!`);
     await updateFolderSelects();
-    if ($('directory-folder')) {
+    if ($('fc-folder')) {
+      $('fc-folder').value = folderName;
+      try { localStorage.setItem('reels-fc-folder', folderName); } catch {}
+    }
+    if (!stayOnCurrentPage && $('directory-folder')) {
       $('directory-folder').value = folderName;
       renderDirectory();
       renderBulkBar();
     }
+    return folderName;
   } catch (err) {
     toast('Failed to create folder: ' + err.message, true);
+    return null;
   }
 }
+window.createNewProfileFolder = () => createFolder(true);
 
 async function openManageFolders() {
   await updateFolderSelects();
@@ -866,8 +885,49 @@ async function bulkDelete() {
 }
 
 async function stopAll() {
-  await api.post('/stop-all');
-  await refreshProfiles(state.selected);
+  const btn = $('btn-stop-all');
+  if (btn) btn.textContent = 'Stopping…';
+  try {
+    const res = await api.post('/stop-all');
+    state.pending.clear();
+    if (window.stopFbCreatorPolling) window.stopFbCreatorPolling();
+    await refreshProfiles(state.selected);
+    const extra = [];
+    if (res?.fbCancelled) extra.push(`${res.fbCancelled} FB Creator`);
+    if (res?.pageCancelled) extra.push(`${res.pageCancelled} Page Creator`);
+    if (res?.uploadCancelled) extra.push(`${res.uploadCancelled} Upload`);
+    toast(`🛑 Stopped all running browsers${extra.length ? ' & ' + extra.join(', ') + ' job(s)' : ''}!`);
+  } finally {
+    if (btn) btn.textContent = 'Stop all';
+  }
+}
+
+async function manualRefresh() {
+  const btn = $('btn-retry');
+  if (btn) {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    btn.style.opacity = '0.5';
+  }
+  state.pending.clear();
+  try {
+    await refreshProfiles();
+    if (page === 'history' && window.loadHistory) await window.loadHistory().catch(() => {});
+    if (page === 'campaigns' && window.loadCampaigns) await window.loadCampaigns().catch(() => {});
+    if (page === 'backup') await updateBackupStats().catch(() => {});
+    if (page === 'dashboard') scheduleDashboardMonitor();
+    if (page === 'fbCreator' && window.refreshFbCreatorView) await window.refreshFbCreatorView().catch(() => {});
+    toast(`🔄 Refreshed! Connected (${state.profiles.length} profile${state.profiles.length === 1 ? '' : 's'})`);
+  } catch (error) {
+    $('connection-status').textContent = 'Offline · retrying';
+    $('connection-status').classList.add('offline');
+    showError(error);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.style.opacity = '';
+    }
+  }
 }
 
 function selectDevice(type) {
@@ -1645,9 +1705,10 @@ async function init() {
       }
     }
   });
-  $('btn-retry').onclick = () => pollProfiles();
+  if ($('btn-retry')) $('btn-retry').onclick = () => manualRefresh();
   for (const id of ['btn-proxy-save', 'btn-stop-all', 'btn-delete', 'directory-delete']) {
     const button = $(id);
+    if (!button || !button.onclick) continue;
     const action = button.onclick;
     button.onclick = async () => {
       if (button.disabled) return;

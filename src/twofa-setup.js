@@ -44,36 +44,53 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000) {
   const deadline = Date.now() + timeoutMs;
   let checkpointNoticed = false;
   let confirmNoticed = false;
+  let lastState = 'no_cookie';
+  let lastUid = '';
 
   while (Date.now() < deadline) {
     const { uid, cookies } = await extractFacebookCookiesAndUid(page);
+    const state = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 4000).catch(() => ({ url: '', lower: '' }));
+
+    const onCheckpoint = /\/checkpoint\//i.test(state.url) || state.lower.includes("confirm you're human");
+    const onConfirm = /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
+      state.lower.includes('enter the confirmation code') ||
+      state.lower.includes('to confirm your account') ||
+      state.lower.includes('enter the 5-digit code');
+    const onRegOrLogin = /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
+
     if (uid && /^\d+$/.test(uid)) {
-      const state = await page.evaluate(() => ({
-        url: location.href,
-        lower: (document.body?.innerText || '').toLowerCase()
-      })).catch(() => ({ url: '', lower: '' }));
-
-      const onCheckpoint = /\/checkpoint\//i.test(state.url);
-      const onConfirm = /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
-        state.lower.includes('enter the confirmation code') ||
-        state.lower.includes('to confirm your account') ||
-        state.lower.includes('enter the 5-digit code');
-      const onRegOrLogin = /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
-
+      lastUid = uid;
       if (!onCheckpoint && !onConfirm && !onRegOrLogin) {
-        return { ok: true, uid, cookies };
+        return { ok: true, uid, cookies, lastState: 'logged_in' };
       }
-      if (onConfirm && !confirmNoticed) {
-        confirmNoticed = true;
-        log(`⏳ Waiting for account confirmation (confirmemail) to finish before opening 2FA...`);
-      } else if (onCheckpoint && !checkpointNoticed) {
-        checkpointNoticed = true;
-        log(`⏳ Account UID ${uid} is currently on a checkpoint page — complete it in Chrome to continue 2FA...`);
+      if (onConfirm) {
+        lastState = 'confirmemail';
+        if (!confirmNoticed) {
+          confirmNoticed = true;
+          log(`⏳ Waiting for account confirmation (confirmemail) to finish before opening 2FA...`);
+        }
+      } else if (onCheckpoint) {
+        lastState = 'checkpoint';
+        if (!checkpointNoticed) {
+          checkpointNoticed = true;
+          log(`⏳ Account UID ${uid} is currently on a checkpoint page — complete it in Chrome to continue 2FA...`);
+        }
+      } else {
+        lastState = 'reg_or_login';
       }
+    } else if (onCheckpoint) {
+      lastState = 'checkpoint';
+    } else if (onConfirm) {
+      lastState = 'confirmemail';
+    } else if (onRegOrLogin) {
+      lastState = 'reg_or_login';
     }
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(1200);
   }
-  return { ok: false, uid: '', cookies: '' };
+  return { ok: false, uid: lastUid, cookies: '', lastState };
 }
 
 async function clickCenterButton(page, exactTexts = [], partialTexts = []) {
@@ -219,8 +236,8 @@ async function extract2faSecretFromDom(page) {
  */
 async function enableTwoFactorAndExport(page, { password = '', log = () => {}, signal = null } = {}) {
   log(`Navigating to Accounts Center 2FA: ${ACCOUNTS_CENTER_2FA_URL}`);
-  await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
-  await page.waitForTimeout(3500);
+  await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+  await page.waitForTimeout(1600);
 
   let twoFactorSecret = '';
   let twoFactorVerified = false;
@@ -253,7 +270,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
         return el.offsetWidth > 30 && el.offsetHeight > 16;
       });
       return { url, lower, hasDialog: !!activeDialog, hasPasswordInput, visibleTextInputsCount: visibleInputs.length };
-    })()`).catch(() => ({ url: '', lower: '', hasDialog: false, hasPasswordInput: false, visibleTextInputsCount: 0 }));
+    })()`, 6000).catch(() => ({ url: '', lower: '', hasDialog: false, hasPasswordInput: false, visibleTextInputsCount: 0 }));
 
     // 0. If Facebook redirected to confirmemail.php before account confirmation settled, wait cleanly instead of racing 2FA
     if (/confirmemail/i.test(screen.url)) {
@@ -301,7 +318,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
             contBtn = await clickCenterButton(page, ['continue', 'submit', 'next'], ['continue', 'submit']);
           }
           log(`Password submitted${contBtn ? ` (clicked "${contBtn}")` : ''}.`);
-          await page.waitForTimeout(3500);
+          await page.waitForTimeout(1800);
           continue;
         }
       }
@@ -321,7 +338,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
             if (nextBtn) {
               lastEnterCodeAt = Date.now();
               log(`Clicked "${nextBtn}" to open 6-digit code input...`);
-              await page.waitForTimeout(2500);
+              await page.waitForTimeout(1400);
               continue;
             }
           }
@@ -348,7 +365,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       if (enterCodeBtn) {
         lastEnterCodeAt = Date.now();
         log(`Clicked "${enterCodeBtn}" on setup instructions screen...`);
-        await page.waitForTimeout(2500);
+        await page.waitForTimeout(1400);
         continue;
       }
     }
@@ -400,7 +417,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
           lastTotpCode = totpCode;
           lastTotpSubmitAt = Date.now();
           log(`Submitted 2FA verification code${nextBtn ? ` (clicked "${nextBtn}")` : ''}. Waiting for Meta confirmation...`);
-          await page.waitForTimeout(4000);
+          await page.waitForTimeout(2000);
           continue;
         }
       }
@@ -422,7 +439,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       if (startedBtn) {
         lastGetStartedAt = Date.now();
         log(`Clicked "${startedBtn}" on Meta 2FA protection modal...`);
-        await page.waitForTimeout(2500);
+        await page.waitForTimeout(1400);
         continue;
       }
     }
@@ -478,7 +495,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
         const contBtn = await clickCenterButton(page, ['continue', 'next'], ['continue', 'next']);
         lastAppMethodAt = Date.now();
         log(`Authentication app confirmed${contBtn ? ` (clicked "${contBtn}")` : ''}.`);
-        await page.waitForTimeout(2500);
+        await page.waitForTimeout(1400);
         continue;
       }
     }
@@ -526,15 +543,15 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       }
     }
 
-    await page.waitForTimeout(1500);
+    await page.waitForTimeout(800);
   }
 
   // Post-check on Accounts Center if secret was extracted & submitted but confirmation text wasn't seen yet
   if (twoFactorSecret && totpAttempts > 0 && !twoFactorVerified) {
     try {
-      await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-      await page.waitForTimeout(2500);
-      const verifyLower = await page.evaluate(() => (document.body?.innerText || '').toLowerCase()).catch(() => '');
+      await page.goto(ACCOUNTS_CENTER_2FA_URL, { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
+      await page.waitForTimeout(1800);
+      const verifyLower = await page.evaluate(() => (document.body?.innerText || '').toLowerCase(), 6000).catch(() => '');
       const notSetupMenu = !verifyLower.includes('choose how') && !verifyLower.includes('add extra security');
       if (
         notSetupMenu && (
@@ -555,8 +572,8 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
   }
 
   // Navigate briefly to www.facebook.com to ensure all fresh cookies (c_user, xs, datr, fr, sb) are up-to-date
-  await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-  await page.waitForTimeout(1500);
+  await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
+  await page.waitForTimeout(1200);
   const { uid, cookies } = await extractFacebookCookiesAndUid(page);
 
   return {

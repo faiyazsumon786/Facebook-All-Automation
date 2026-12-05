@@ -1010,4 +1010,57 @@ label input:not([type=radio],[type=checkbox]),label select,label textarea,label+
   color: var(--accent);
 }
 
+/* FB Account Creator Responsive Layout */
+#fb-creator-page.workflow {
+  max-width: 1360px;
+}
+.fc-layout-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 18px;
+  align-items: start;
+  width: 100%;
+}
+.fc-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  width: 100%;
+}
+.fc-proxy-row {
+  display: grid;
+  grid-template-columns: 115px minmax(0, 1fr);
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.fc-settings-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+#fc-live-logs,
+#fc-report-list,
+#fc-session-info,
+#fc-proxy-preview,
+#fc-cred-preview {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+@media (max-width: 1020px) {
+  .fc-layout-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 680px) {
+  .fc-proxy-row,
+  .fc-settings-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+
 

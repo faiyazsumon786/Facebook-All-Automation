@@ -163,6 +163,11 @@ class Page {
 
   async waitForNavigation(method, params, url, { waitUntil = 'load', timeout = 30000 } = {}) {
     await this.session.send('Page.enable');
+    if (waitUntil === 'commit' || waitUntil === 'none') {
+      const { errorText } = await this.session.send(method, params);
+      if (errorText) throw new Error('navigation failed: ' + errorText);
+      return;
+    }
     const event = waitUntil === 'domcontentloaded' ? 'Page.domContentEventFired' : 'Page.loadEventFired';
     let unsubscribe = () => {};
     let timer;

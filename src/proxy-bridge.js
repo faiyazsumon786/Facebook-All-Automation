@@ -110,6 +110,8 @@ function connectSocks5Tunnel(cfg, targetHost, targetPort, clientSocket, head, tr
 
       settled = true;
       upstream.setTimeout(0);
+      upstream.setNoDelay(true);
+      clientSocket.setNoDelay(true);
       upstream.removeListener('data', onData);
 
       if (clientSocket.destroyed) {
@@ -144,8 +146,8 @@ function connectHttpTunnel(cfg, target, clientSocket, head, trackSocket, attempt
     if (settled) return;
     settled = true;
     try { upstream.destroy(); } catch {}
-    if (allowRetry && attempt < 3 && !clientSocket.destroyed) {
-      setTimeout(() => connectHttpTunnel(cfg, target, clientSocket, head, trackSocket, attempt + 1), 300);
+    if (allowRetry && attempt < 2 && !clientSocket.destroyed) {
+      setTimeout(() => connectHttpTunnel(cfg, target, clientSocket, head, trackSocket, attempt + 1), 150);
       return;
     }
     try {
@@ -154,7 +156,7 @@ function connectHttpTunnel(cfg, target, clientSocket, head, trackSocket, attempt
     try { clientSocket.destroy(); } catch {}
   };
 
-  upstream.setTimeout(20000, () => failOrRetry('HTTP/1.1 504 Gateway Timeout', true));
+  upstream.setTimeout(8000, () => failOrRetry('HTTP/1.1 504 Gateway Timeout', true));
   clientSocket.on('error', () => { settled = true; try { upstream.destroy(); } catch {} });
   upstream.on('error', () => failOrRetry('HTTP/1.1 502 Bad Gateway', true));
   clientSocket.on('close', () => { settled = true; try { upstream.destroy(); } catch {} });
@@ -196,6 +198,8 @@ function connectHttpTunnel(cfg, target, clientSocket, head, trackSocket, attempt
 
     settled = true;
     upstream.setTimeout(0);
+    upstream.setNoDelay(true);
+    clientSocket.setNoDelay(true);
     upstream.removeListener('data', onData);
 
     if (clientSocket.destroyed) {
@@ -245,7 +249,7 @@ function createProxyBridge(proxyConfig) {
       method: req.method,
       path: req.url,
       headers: reqHeaders,
-      timeout: 25000
+      timeout: 10000
     }, (proxyRes) => {
       res.writeHead(proxyRes.statusCode || 502, proxyRes.headers);
       proxyRes.pipe(res);

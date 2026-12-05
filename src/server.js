@@ -35,17 +35,27 @@ const {
 const {
   startPageCreationJob,
   getPageCreationJob,
-  cancelPageCreationJob
+  cancelPageCreationJob,
+  cancelAllPageCreationJobs
 } = require('./page-creator');
 const {
   startFbCreatorJob,
   getFbCreatorJob,
   cancelFbCreatorJob,
+  cancelAllFbCreatorJobs,
   setFbCreatorOtp,
   run2faAndExportForProfile,
   parseProxyInput
 } = require('./fb-creator');
-const { GOOGLE_APPS_SCRIPT_CODE, LOCAL_CSV, testSheetWebhook, syncLocalAccountsToSheet } = require('./sheet-sync');
+const {
+  GOOGLE_APPS_SCRIPT_CODE,
+  LOCAL_CSV,
+  testSheetWebhook,
+  syncLocalAccountsToSheet,
+  loadCreatorReports,
+  clearCreatorReports
+} = require('./sheet-sync');
+const { inspectPicFolder } = require('./profile-pic');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
@@ -545,6 +555,25 @@ async function handleApi(req, res, url) {
       }
     }
 
+    if (url.pathname === '/api/fb-creator/pic-folder-info' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const info = inspectPicFolder(body.folderPath || '');
+        return send(res, 200, { ok: true, ...info });
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/reports' && req.method === 'GET') {
+      return send(res, 200, { ok: true, reports: loadCreatorReports() });
+    }
+
+    if (url.pathname === '/api/fb-creator/reports/clear' && req.method === 'POST') {
+      clearCreatorReports();
+      return send(res, 200, { ok: true });
+    }
+
     if (url.pathname === '/api/fb-creator/run-2fa' && req.method === 'POST') {
       try {
         const body = await readBody(req);
@@ -552,7 +581,10 @@ async function handleApi(req, res, url) {
         const result = await run2faAndExportForProfile(body.profileName, {
           sheetUrl: body.sheetUrl || '',
           password: body.password || '',
-          phone: body.phone || ''
+          phone: body.phone || '',
+          autoProfilePic: body.autoProfilePic === true,
+          profilePicFolder: body.profilePicFolder || '',
+          aiPicFallback: body.aiPicFallback !== false
         });
         return send(res, 200, result);
       } catch (err) {
@@ -573,6 +605,9 @@ async function handleApi(req, res, url) {
           autoFill: body.autoFill !== false,
           warmupFirst: body.warmupFirst !== false,
           auto2fa: body.auto2fa !== false,
+          autoProfilePic: body.autoProfilePic === true,
+          profilePicFolder: body.profilePicFolder || '',
+          aiPicFallback: body.aiPicFallback !== false,
           sheetUrl: body.sheetUrl || '',
           customFirstName: body.customFirstName || '',
           customLastName: body.customLastName || '',
@@ -934,8 +969,16 @@ async function handleApi(req, res, url) {
     }
 
     if (url.pathname === '/api/stop-all' && req.method === 'POST') {
+      const fbCancelled = cancelAllFbCreatorJobs();
+      const pageCancelled = cancelAllPageCreationJobs();
+      let uploadCancelled = 0;
+      for (const j of allJobs()) {
+        if (j.state === 'running' || j.state === 'queued') {
+          if (cancelUpload(j.id)) uploadCancelled++;
+        }
+      }
       await stopAll();
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, fbCancelled, pageCancelled, uploadCancelled });
     }
 
     return send(res, 404, { error: 'not found' });
@@ -961,7 +1004,10 @@ function serveStatic(req, res, url) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     return res.end('not found');
   }
-  res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' });
+  res.writeHead(200, {
+    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+    'Cache-Control': 'no-store'
+  });
   fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
 }
 

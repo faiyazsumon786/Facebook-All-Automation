@@ -1541,7 +1541,7 @@ if (window.fsApp?.integratedTitleBar) {
 
   <div style="display:grid;grid-template-columns:1.1fr 0.9fr;gap:20px;align-items:start;">
     <!-- Left Configuration Column -->
-    <div style="display:flex;flex-direction:column;gap:16px;">
+    <div class="fc-col">
       <div class="card" style="padding:18px;">
         <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
           <svg class="icon" aria-hidden="true"><use href="#icon-create"/></svg>
@@ -1689,15 +1689,15 @@ if (window.fsApp?.integratedTitleBar) {
   <h1>FB Account Creator</h1>
   <p class="subtitle">Launch Chrome with dynamic Proxy &amp; Random User-Agent, open facebook.com, click Create Account &amp; enter a random Female Name.</p>
 
-  <div style="display:grid;grid-template-columns:1.15fr 0.85fr;gap:20px;align-items:start;">
-    <div style="display:flex;flex-direction:column;gap:16px;">
+  <div class="fc-layout-grid">
+    <div class="fc-col">
       <div class="card" style="padding:20px;">
         <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
           <svg class="icon proxy" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-proxy"/></svg>
           1. Proxy Input (যেকোনো সময় পরিবর্তনযোগ্য)
         </h3>
 
-        <div style="display:grid;grid-template-columns:130px 1fr;gap:10px;margin-bottom:10px;">
+        <div class="fc-proxy-row">
           <div>
             <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy Type</label>
             <select id="fc-proxy-scheme">
@@ -1706,11 +1706,11 @@ if (window.fsApp?.integratedTitleBar) {
               <option value="https">HTTPS</option>
             </select>
           </div>
-          <div>
+          <div style="min-width:0;">
             <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy String (<code>host:port:user:pass</code>)</label>
-            <div style="display:flex;gap:6px;">
-              <input type="text" id="fc-proxy-string" placeholder="host:port:username:password (or leave empty for direct)" autocomplete="off" style="flex:1;font-family:monospace;font-size:12.5px;">
-              <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;" title="Clear proxy">Clear</button>
+            <div style="display:flex;gap:6px;min-width:0;">
+              <input type="text" id="fc-proxy-string" placeholder="host:port:username:password (or leave empty for direct)" autocomplete="off" style="flex:1;min-width:0;font-family:monospace;font-size:12.5px;">
+              <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Clear proxy">Clear</button>
             </div>
           </div>
         </div>
@@ -1727,10 +1727,30 @@ if (window.fsApp?.integratedTitleBar) {
 
         <div style="margin-bottom:12px;">
           <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Password (সবসময় এই পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি হবে)</label>
-          <div style="display:flex;gap:6px;">
-            <input type="password" id="fc-password" placeholder="Enter fixed password to always use..." autocomplete="off" style="flex:1;">
-            <button type="button" id="fc-toggle-pass" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;" title="Show / Hide password">👁️</button>
+          <div style="display:flex;gap:6px;min-width:0;">
+            <input type="password" id="fc-password" placeholder="Enter fixed password to always use..." autocomplete="off" style="flex:1;min-width:0;">
+            <button type="button" id="fc-toggle-pass" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Show / Hide password">👁️</button>
           </div>
+        </div>
+
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+              <input type="checkbox" id="fc-auto-pic" checked>
+              <span>🖼️ 2FA-এর পর অটো Random Profile Pic আপলোড</span>
+            </label>
+          </div>
+          <label style="display:block;font-weight:600;margin-bottom:5px;font-size:11.5px;color:var(--muted);">Profile Pic Folder Path (ফোল্ডার থেকে র‍্যান্ডম ছবি নেবে এবং ব্যবহার শেষে <code>used/</code>-এ সরাবে)</label>
+          <div style="display:flex;gap:6px;margin-bottom:6px;min-width:0;">
+            <input type="text" id="fc-pic-folder" placeholder="D:\Photos\Female-Pics (or click Browse...)" autocomplete="off" style="flex:1;min-width:0;font-family:monospace;font-size:12px;">
+            <button type="button" id="btn-browse-pic-folder" class="btn-secondary" style="font-size:11.5px;padding:0 10px;flex-shrink:0;">📁 Browse</button>
+            <button type="button" id="fc-pic-folder-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:0 10px;flex-shrink:0;">Clear</button>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted);margin-bottom:5px;">
+            <input type="checkbox" id="fc-ai-pic-fallback" checked>
+            <span>🤖 ফোল্ডার খালি থাকলে বা পাথ না দিলে ব্যাকআপ AI পোর্ট্রেট ব্যবহার করবে</span>
+          </label>
+          <div id="fc-pic-folder-preview" style="font-size:11.5px;color:var(--muted);">No folder selected — AI backup portrait will be used if enabled.</div>
         </div>
 
         <div style="margin-bottom:8px;">
@@ -1759,7 +1779,7 @@ if (window.fsApp?.integratedTitleBar) {
           3. Parallel Browsers, Random UA &amp; Profile Settings
         </h3>
 
-        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px;">
+        <div class="fc-settings-row">
           <div>
             <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Device / Platform</label>
             <select id="fc-platform">
@@ -1779,7 +1799,12 @@ if (window.fsApp?.integratedTitleBar) {
           </div>
           <div>
             <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Save to Folder</label>
-            <input type="text" id="fc-folder" list="folder-datalist" value="General" placeholder="General">
+            <div style="display:flex;gap:4px;">
+              <select id="fc-folder" style="flex:1;min-width:0;">
+                <option value="General">General</option>
+              </select>
+              <button type="button" id="fc-new-folder-btn" class="btn-ghost" style="border:1px solid var(--line);padding:0 9px;font-weight:700;" title="Create new folder">+</button>
+            </div>
           </div>
         </div>
 
@@ -1833,7 +1858,7 @@ if (window.fsApp?.integratedTitleBar) {
       </div>
     </div>
 
-    <div style="display:flex;flex-direction:column;gap:16px;">
+    <div class="fc-col">
       <div class="card" style="padding:18px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
           <h3 style="margin:0;font-size:14px;display:flex;align-items:center;gap:6px;">
@@ -1849,6 +1874,32 @@ if (window.fsApp?.integratedTitleBar) {
 
         <div id="fc-live-logs" style="height:270px;background:#05070c;border:1px solid var(--line);border-radius:var(--radius);padding:10px;overflow-y:auto;font-family:monospace;font-size:12px;line-height:1.6;color:#94a3b8;">
           <div style="color:#64748b;">Waiting to launch Chrome with proxy &amp; random User-Agent...</div>
+        </div>
+      </div>
+
+      <div id="fc-report-card" class="card" style="padding:18px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap;">
+          <h3 style="margin:0;font-size:14px;display:flex;align-items:center;gap:6px;">
+            📋 Number &amp; Failure Report
+          </h3>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <select id="fc-report-filter" style="width:auto;padding:4px 8px;font-size:11.5px;">
+              <option value="all" selected>All</option>
+              <option value="failed">Failed / Issues Only</option>
+              <option value="success">Success Only</option>
+            </select>
+            <button type="button" id="btn-copy-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;" title="Copy visible report to clipboard">📋 Copy</button>
+            <button type="button" id="btn-download-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;color:#60a5fa;" title="Download report as CSV">⬇️ CSV</button>
+            <button type="button" id="btn-clear-fc-report" class="btn-danger" style="font-size:11.5px;padding:4px 9px;" title="Clear all saved report history">Clear</button>
+          </div>
+        </div>
+
+        <div id="fc-report-summary" style="font-size:11.5px;color:var(--muted);margin-bottom:8px;padding:6px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          Loading report history...
+        </div>
+
+        <div id="fc-report-list" style="max-height:270px;min-height:110px;overflow-y:auto;border:1px solid var(--line);border-radius:var(--radius);background:#05070c;padding:8px;font-size:11.5px;line-height:1.5;">
+          <div style="color:#64748b;padding:8px;">কোনো রিপোর্ট নেই। নাম্বার ফেইল হলে বা অ্যাকাউন্ট তৈরি হলে তার কারণসহ এখানে সেভ থাকবে।</div>
         </div>
       </div>
     </div>

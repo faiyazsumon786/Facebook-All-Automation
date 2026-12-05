@@ -5,6 +5,7 @@ const { storageRoot } = require('./storage');
 const DATA_DIR = path.join(storageRoot, 'data');
 const LOCAL_CSV = path.join(DATA_DIR, 'created-accounts.csv');
 const LOCAL_JSON = path.join(DATA_DIR, 'created-accounts.json');
+const REPORTS_JSON = path.join(DATA_DIR, 'fb-creator-reports.json');
 
 const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
   try {
@@ -279,12 +280,58 @@ async function syncLocalAccountsToSheet(webhookUrl) {
   return { ok: failed === 0, total: list.length, synced, skipped, failed, lastError };
 }
 
+function loadCreatorReports() {
+  try {
+    if (!fs.existsSync(REPORTS_JSON)) return [];
+    const parsed = JSON.parse(fs.readFileSync(REPORTS_JSON, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCreatorReportEntry(entry) {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const list = loadCreatorReports();
+    const record = {
+      id: entry.id || `rep_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      timestamp: entry.timestamp || formatLocalDateTime(),
+      number: String(entry.number || '').trim(),
+      otp: String(entry.otp || '').trim(),
+      femaleName: String(entry.femaleName || '').trim(),
+      profileName: String(entry.profileName || '').trim(),
+      uid: String(entry.uid || '').trim(),
+      twoFactor: String(entry.twoFactor || '').trim(),
+      status: entry.status || 'failed',
+      stage: String(entry.stage || '').trim(),
+      reason: String(entry.reason || '').trim()
+    };
+    list.unshift(record);
+    if (list.length > 500) list.length = 500;
+    fs.writeFileSync(REPORTS_JSON, JSON.stringify(list, null, 2), 'utf8');
+    return record;
+  } catch {
+    return null;
+  }
+}
+
+function clearCreatorReports() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(REPORTS_JSON, '[]', 'utf8');
+  return true;
+}
+
 module.exports = {
   GOOGLE_APPS_SCRIPT_CODE,
   LOCAL_CSV,
   LOCAL_JSON,
+  REPORTS_JSON,
   saveAccountLocally,
   pushToLiveSheet,
   testSheetWebhook,
-  syncLocalAccountsToSheet
+  syncLocalAccountsToSheet,
+  loadCreatorReports,
+  saveCreatorReportEntry,
+  clearCreatorReports
 };

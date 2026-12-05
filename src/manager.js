@@ -83,10 +83,10 @@ async function stopProfile(name) {
   s.stopPromise = (async () => {
     await s.launchPromise.catch(() => {});
     if (s.browser) await s.browser.close().catch(() => {});
-    await waitExit(s.proc, 8000);
+    await waitExit(s.proc, 2500);
     if (procAlive(s.proc)) {
       try { s.proc.kill(); } catch {}
-      await waitExit(s.proc, 4000);
+      await waitExit(s.proc, 1200);
     }
     if (procAlive(s.proc)) await forceKillTree(s.proc);
     await waitExit(s.proc, 2000);

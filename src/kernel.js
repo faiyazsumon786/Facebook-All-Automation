@@ -56,7 +56,7 @@ function buildDevtoolsPreferences(m, userAgent) {
   return prefs;
 }
 
-function writePreferences(userDataDir, m, userAgent) {
+function writePreferences(userDataDir, m, userAgent, isMobile = false) {
   const prefsDir = path.join(userDataDir, 'Default');
   fs.mkdirSync(prefsDir, { recursive: true });
   const prefsFile = path.join(prefsDir, 'Preferences');
@@ -64,7 +64,18 @@ function writePreferences(userDataDir, m, userAgent) {
   if (fs.existsSync(prefsFile)) {
     try { existing = JSON.parse(fs.readFileSync(prefsFile, 'utf8')); } catch (e) { existing = {}; }
   }
-  existing.devtools = buildDevtoolsPreferences(m, userAgent);
+  if (isMobile) {
+    existing.devtools = buildDevtoolsPreferences(m, userAgent);
+  }
+  existing.credentials_enable_service = false;
+  existing.credentials_enable_autosignin = false;
+  existing.profile = existing.profile || {};
+  existing.profile.password_manager_enabled = false;
+  existing.profile.password_manager_leak_detection = false;
+  existing.profile.default_content_setting_values = {
+    ...(existing.profile.default_content_setting_values || {}),
+    notifications: 2
+  };
   fs.writeFileSync(prefsFile, JSON.stringify(existing));
 }
 
@@ -491,8 +502,8 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   const { staticConfig, metrics: m, fbccId } = buildKernelConfig(profile, userDataDir);
   const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
 
-  if (profile.isMobile && profile.writePrefs !== false) {
-    writePreferences(userDataDir, m, profile.userAgent);
+  if (profile.writePrefs !== false) {
+    writePreferences(userDataDir, m, profile.userAgent, !!profile.isMobile);
   }
 
   const staticPath = path.join(userDataDir, md5(fbccId + '_static'));
@@ -611,6 +622,8 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     '--protected-disable-safe-open',
     '--disable-background-mode',
     '--no-default-browser-check',
+    '--disable-notifications',
+    '--disable-save-password-bubble',
     '--window-position=0,0',
     '--disable-renderer-accessibility',
     '--disable-legacy-window',
@@ -618,7 +631,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     '--variations-server-url=https://clientservices.googleapis.com/chrome-variations/seed',
     '--component-updater=initial-delay=6e5',
     '--enable-features=LoadCryptoTokenExtension,NetworkService,NetworkServiceInProcess,PermuteTLSExtensions',
-    '--disable-features=EnablePasswordsAccountStorage,FlashDeprecationWarning,HorizontalTabStripComboButton,OptimizationGuideOnDeviceModel,VerticalTabs,VerticalTabsLaunch,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling',
+    '--disable-features=EnablePasswordsAccountStorage,PasswordManagerOnboarding,PasswordLeakDetection,AutofillServerCommunication,FlashDeprecationWarning,HorizontalTabStripComboButton,OptimizationGuideOnDeviceModel,VerticalTabs,VerticalTabsLaunch,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling',
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
