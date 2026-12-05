@@ -16,6 +16,14 @@ const { app, BrowserWindow, shell, dialog, ipcMain, screen } = electron;
 const path = require('path');
 const { startServer } = require('../src/server');
 const { stopAll } = require('../src/manager');
+const {
+  getHwid,
+  verifyLicense,
+  checkSavedLicense,
+  checkActiveSession,
+  clearSavedLicense,
+  getSessionInfo
+} = require('../src/keyauth');
 
 const { DownloadQueue } = require('../src/downloads');
 const { DownloadProvider } = require('./download-provider');
@@ -30,6 +38,37 @@ app.on('browser-window-created', (_event, win) => {
 
 let mainWindow = null;
 let serverHandle = null;
+let licenseVerified = false;
+let lastLicenseError = '';
+let licenseHeartbeatTimer = null;
+
+function stopHeartbeat() {
+  if (licenseHeartbeatTimer) {
+    clearInterval(licenseHeartbeatTimer);
+    licenseHeartbeatTimer = null;
+  }
+}
+
+function startHeartbeat() {
+  stopHeartbeat();
+  licenseHeartbeatTimer = setInterval(async () => {
+    if (!licenseVerified) return;
+    const check = await checkActiveSession();
+    if (!check.ok) {
+      licenseVerified = false;
+      lastLicenseError = check.message || 'License revoked or expired.';
+      stopHeartbeat();
+      try { await stopAll(); } catch {}
+      if (serverHandle && serverHandle.server) {
+        try { serverHandle.server.close(); } catch {}
+        serverHandle = null;
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadFile(path.join(__dirname, '../gui/license.html')).catch(() => {});
+      }
+    }
+  }, 10 * 60 * 1000);
+}
 
 async function boot() {
   let folder = path.join(app.getPath('downloads'), 'Luminous Tech');
@@ -78,17 +117,28 @@ function createWindow() {
   mainWindow.on('closed', () => { mainWindow = null; });
 }
 
+function loadLicenseScreen() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  mainWindow.loadFile(path.join(__dirname, '../gui/license.html')).catch(() => {});
+}
+
+let mainAppNavBound = false;
 function loadMainApp() {
+  if (!licenseVerified) return loadLicenseScreen();
   if (!mainWindow || mainWindow.isDestroyed() || !serverHandle) return;
   const appUrl = `http://127.0.0.1:${serverHandle.port}`;
   mainWindow.loadURL(appUrl);
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (new URL(url).origin !== appUrl) event.preventDefault();
-  });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//.test(url)) shell.openExternal(url).catch(() => {});
-    return { action: 'deny' };
-  });
+  if (!mainAppNavBound) {
+    mainAppNavBound = true;
+    mainWindow.webContents.on('will-navigate', (event, url) => {
+      if (url.startsWith('file://') && url.endsWith('/license.html')) return;
+      if (new URL(url).origin !== appUrl) event.preventDefault();
+    });
+    mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//.test(url)) shell.openExternal(url).catch(() => {});
+      return { action: 'deny' };
+    });
+  }
 }
 
 ipcMain.handle('window-control', (event, action) => {
@@ -158,6 +208,55 @@ downloadHandler('downloads-open', async id => {
   }
 });
 
+ipcMain.handle('keyauth-status', (event) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted request');
+  }
+  return {
+    verified: licenseVerified,
+    hwid: getHwid(),
+    error: lastLicenseError,
+    session: getSessionInfo()
+  };
+});
+
+ipcMain.handle('keyauth-activate', async (event, rawKey) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted request');
+  }
+  const res = await verifyLicense(rawKey);
+  if (!res.ok) {
+    licenseVerified = false;
+    lastLicenseError = res.message || 'Invalid license';
+    return res;
+  }
+  licenseVerified = true;
+  lastLicenseError = '';
+  if (!serverHandle) {
+    await boot();
+  }
+  startHeartbeat();
+  loadMainApp();
+  return { ok: true, session: res.session };
+});
+
+ipcMain.handle('keyauth-deactivate', async (event) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted request');
+  }
+  licenseVerified = false;
+  lastLicenseError = '';
+  stopHeartbeat();
+  clearSavedLicense();
+  try { await stopAll(); } catch {}
+  if (serverHandle && serverHandle.server) {
+    try { serverHandle.server.close(); } catch {}
+    serverHandle = null;
+  }
+  loadLicenseScreen();
+  return { ok: true };
+});
+
 const primaryInstance = !app.isPackaged || app.requestSingleInstanceLock();
 if (!primaryInstance) {
   app.quit();
@@ -166,16 +265,25 @@ if (!primaryInstance) {
     // 1. Immediately create window and show splash screen (no blank black window!)
     createWindow();
 
-    // 2. Boot server and queue in parallel
-    await boot();
-
-    // 3. Switch window to main application
-    loadMainApp();
+    // 2. Verify KeyAuth license online (HWID locked) BEFORE starting app server
+    const auth = await checkSavedLicense();
+    if (auth.ok) {
+      licenseVerified = true;
+      lastLicenseError = '';
+      await boot();
+      startHeartbeat();
+      loadMainApp();
+    } else {
+      licenseVerified = false;
+      lastLicenseError = auth.noKey ? '' : (auth.message || 'License check failed.');
+      loadLicenseScreen();
+    }
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         createWindow();
-        loadMainApp();
+        if (licenseVerified) loadMainApp();
+        else loadLicenseScreen();
       }
     });
   }).catch((err) => {
@@ -200,6 +308,7 @@ app.on('before-quit', async (event) => {
   if (quitting) return;
   event.preventDefault();
   quitting = true;
+  stopHeartbeat();
   try {
     await downloads?.close();
     await stopAll();

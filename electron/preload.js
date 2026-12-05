@@ -20,5 +20,10 @@ contextBridge.exposeInMainWorld('fsApp', {
   },
   pickVideo: () => ipcRenderer.invoke('pick-video'),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
-  openExternal: url => ipcRenderer.invoke('open-external', url)
+  openExternal: url => ipcRenderer.invoke('open-external', url),
+  keyauth: {
+    status: () => ipcRenderer.invoke('keyauth-status'),
+    activate: key => ipcRenderer.invoke('keyauth-activate', key),
+    deactivate: () => ipcRenderer.invoke('keyauth-deactivate')
+  }
 });

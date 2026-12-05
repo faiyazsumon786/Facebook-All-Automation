@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Fb Creator Tools — License Activation</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(circle at 50% 25%, #16223b 0%, #090d16 65%, #05070c 100%);
+    color: #f1f5f9;
+    font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    user-select: none;
+  }
+  .titlebar {
+    height: 38px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 12px;
+    -webkit-app-region: drag;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    background: rgba(9, 13, 22, 0.7);
+  }
+  .titlebar-brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+  }
+  .titlebar-brand img {
+    width: 18px;
+    height: 18px;
+    object-fit: contain;
+  }
+  .win-btns {
+    display: flex;
+    gap: 6px;
+    -webkit-app-region: no-drag;
+  }
+  .win-btn {
+    width: 30px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: #94a3b8;
+    cursor: pointer;
+    font-size: 14px;
+    display: grid;
+    place-items: center;
+  }
+  .win-btn:hover { background: rgba(255, 255, 255, 0.08); color: #f8fafc; }
+  .win-btn.close:hover { background: #ef4444; color: #fff; }
+  .center-wrap {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .card {
+    width: 100%;
+    max-width: 440px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(148, 163, 184, 0.16);
+    border-radius: 16px;
+    padding: 28px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(12px);
+  }
+  .head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .logo-box {
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(99, 102, 241, 0.18));
+    border: 1px solid rgba(96, 165, 250, 0.35);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .logo-box img { width: 34px; height: 34px; object-fit: contain; }
+  h1 { font-size: 19px; font-weight: 700; color: #f8fafc; margin-bottom: 3px; }
+  .sub { font-size: 12.5px; color: #94a3b8; }
+  label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    color: #cbd5e1;
+    margin-bottom: 7px;
+  }
+  input {
+    width: 100%;
+    padding: 11px 13px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    background: #0b1120;
+    color: #f8fafc;
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 13px;
+    outline: none;
+    transition: border-color 0.15s;
+  }
+  input:focus { border-color: #3b82f6; }
+  .btn-primary {
+    width: 100%;
+    margin-top: 14px;
+    padding: 11px 16px;
+    border: none;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #2563eb, #4f46e5);
+    color: #fff;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.15s, transform 0.1s;
+  }
+  .btn-primary:hover:not(:disabled) { opacity: 0.94; }
+  .btn-primary:active:not(:disabled) { transform: scale(0.99); }
+  .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+  .status {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-radius: 9px;
+    font-size: 12px;
+    line-height: 1.45;
+    display: none;
+  }
+  .status.error {
+    display: block;
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.35);
+    color: #fca5a5;
+  }
+  .status.ok {
+    display: block;
+    background: rgba(16, 185, 129, 0.12);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    color: #6ee7b7;
+  }
+  .hwid-box {
+    margin-top: 18px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(148, 163, 184, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11.5px;
+    color: #94a3b8;
+  }
+  .hwid-code {
+    font-family: Consolas, "Courier New", monospace;
+    color: #93c5fd;
+    font-size: 11px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .btn-copy {
+    padding: 4px 9px;
+    border-radius: 6px;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(30, 41, 59, 0.6);
+    color: #cbd5e1;
+    font-size: 11px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .btn-copy:hover { border-color: #60a5fa; color: #fff; }
+</style>
+</head>
+<body>
+  <div class="titlebar">
+    <div class="titlebar-brand">
+      <img src="app-icon.png" alt="">
+      <span>Fb Creator Tools · License Gate</span>
+    </div>
+    <div class="win-btns">
+      <button type="button" class="win-btn" id="win-min" title="Minimize">─</button>
+      <button type="button" class="win-btn close" id="win-close" title="Close">✕</button>
+    </div>
+  </div>
+
+  <div class="center-wrap">
+    <div class="card">
+      <div class="head">
+        <div class="logo-box"><img src="app-icon.png" alt="Logo"></div>
+        <div>
+          <h1>License Activation</h1>
+          <div class="sub">Enter your KeyAuth key to unlock this PC (HWID Locked)</div>
+        </div>
+      </div>
+
+      <form id="license-form">
+        <label for="license-key">License Key</label>
+        <input type="text" id="license-key" placeholder="Enter your license key..." autocomplete="off" autofocus>
+        <button type="submit" id="btn-activate" class="btn-primary">🔑 Activate &amp; Launch App</button>
+      </form>
+
+      <div id="status-msg" class="status"></div>
+
+      <div class="hwid-box">
+        <span>Machine HWID:</span>
+        <span class="hwid-code" id="hwid-text">Detecting...</span>
+        <button type="button" class="btn-copy" id="btn-copy-hwid">Copy</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const keyInput = document.getElementById('license-key');
+  const btnActivate = document.getElementById('btn-activate');
+  const statusEl = document.getElementById('status-msg');
+  const hwidEl = document.getElementById('hwid-text');
+  const copyBtn = document.getElementById('btn-copy-hwid');
+
+  document.getElementById('win-min').onclick = () => window.fsApp?.windowControl('minimize');
+  document.getElementById('win-close').onclick = () => window.fsApp?.windowControl('close');
+
+  function showStatus(msg, isOk = false) {
+    if (!msg) {
+      statusEl.className = 'status';
+      statusEl.textContent = '';
+      return;
+    }
+    statusEl.className = 'status ' + (isOk ? 'ok' : 'error');
+    statusEl.textContent = msg;
+  }
+
+  let currentHwid = '';
+  (async () => {
+    try {
+      const info = await window.fsApp.keyauth.status();
+      currentHwid = info?.hwid || '';
+      hwidEl.textContent = currentHwid || 'Unknown';
+      if (info?.error) showStatus(info.error, false);
+    } catch (e) {
+      hwidEl.textContent = 'Unavailable';
+    }
+  })();
+
+  copyBtn.onclick = async () => {
+    if (!currentHwid) return;
+    try {
+      await navigator.clipboard.writeText(currentHwid);
+      copyBtn.textContent = 'Copied!';
+      setTimeout(() => { copyBtn.textContent = 'Copy'; }, 1400);
+    } catch {}
+  };
+
+  document.getElementById('license-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const key = keyInput.value.trim();
+    if (!key) {
+      showStatus('Please enter your license key first.', false);
+      keyInput.focus();
+      return;
+    }
+    btnActivate.disabled = true;
+    btnActivate.textContent = '⏳ Verifying with KeyAuth...';
+    showStatus('');
+    try {
+      const res = await window.fsApp.keyauth.activate(key);
+      if (res && res.ok) {
+        showStatus('✅ License verified! Launching Fb Creator Tools...', true);
+      } else {
+        showStatus(res?.message || 'License check failed.', false);
+        btnActivate.disabled = false;
+        btnActivate.textContent = '🔑 Activate & Launch App';
+      }
+    } catch (err) {
+      showStatus(err?.message || 'Activation failed.', false);
+      btnActivate.disabled = false;
+      btnActivate.textContent = '🔑 Activate & Launch App';
+    }
+  };
+</script>
+</body>
+</html>
