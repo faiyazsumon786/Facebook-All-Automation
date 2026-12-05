@@ -264,6 +264,17 @@ if (window.fsApp?.integratedTitleBar) {
           </div>
           <label class="compact-select">Show<select id="directory-format"><option value="uid">UID</option><option value="number">Profile number</option></select></label>
           <label class="compact-select">Sort by<select id="directory-sort"><option value="number">Number</option><option value="uid">UID</option><option value="created">Created</option></select></label>
+          <label class="compact-select">Filter<select id="directory-status-filter">
+            <option value="all">All Status</option>
+            <option value="dead">🔴 Dead (UID)</option>
+            <option value="alive">🟢 Alive (UID)</option>
+            <option value="error">⚠️ Check failed</option>
+            <option value="unchecked">⚪ Not checked</option>
+            <option value="logged_in">✅ Session: Logged in</option>
+            <option value="logged_out">❌ Session: Expired</option>
+            <option value="checkpoint">🛡️ Session: Checkpoint</option>
+          </select></label>
+          <button type="button" id="btn-filter-delete-dead" class="btn-danger hidden" style="padding:5px 10px;font-size:12px;">🗑️ Delete Dead (0)</button>
         </div>
         <div class="selection-tools">
           <span id="directory-count" role="status"></span>

@@ -16,7 +16,7 @@ const {
   scanFolderVideos
 } = require('./campaigns');
 startScheduler();
-const { profileUid, checkProfileUid, getUidCheck, isDeletableDead, forgetUidCheck } = require('./uid-checker');
+const { profileUid, checkProfileUid, checkBatchProfileUids, getUidCheck, isDeletableDead, forgetUidCheck } = require('./uid-checker');
 const { warmupBatch, getWarmupStatus } = require('./warmup');
 const { splitVideo, getVideoDuration } = require('./splitter');
 const { createFullBackup, restoreFullBackup } = require('./backup');
@@ -929,6 +929,13 @@ async function handleApi(req, res, url) {
         } catch {}
       }
       return send(res, 200, { ok: true, updated, folder });
+    }
+
+    if (url.pathname === '/api/profiles/check-uids' && req.method === 'POST') {
+      const body = await readBody(req);
+      const names = Array.isArray(body.names) && body.names.length ? body.names : listProfiles();
+      const results = await checkBatchProfileUids(names, loadProfile);
+      return send(res, 200, { ok: true, results });
     }
 
     if (url.pathname === '/api/profiles/check-sessions' && req.method === 'POST') {

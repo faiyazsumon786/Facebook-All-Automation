@@ -80,6 +80,11 @@ function renderUidControls() {
   $('btn-delete-dead').classList.toggle('hidden', !dead.length);
   $('btn-delete-dead').textContent = `Delete dead profiles (${dead.length})`;
   $('btn-delete-dead').disabled = state.checkingAll || state.checkingUids.size > 0 || state.deletingDead;
+  if ($('btn-filter-delete-dead')) {
+    $('btn-filter-delete-dead').classList.toggle('hidden', !dead.length);
+    $('btn-filter-delete-dead').textContent = `🗑️ Delete Dead (${dead.length})`;
+    $('btn-filter-delete-dead').disabled = $('btn-delete-dead').disabled;
+  }
   const profile = state.profiles.find(p => p.name === state.selected);
   $('btn-check-uid').disabled = !profile || state.checkingAll || state.checkingUids.has(profile.name) || state.deletingDead;
   $('d-uid-status').textContent = profile ? `UID ${profile.uid || 'unavailable'} · ${uidLabel(profile)}` : 'UID not checked';
@@ -112,21 +117,42 @@ async function checkOneUid(name) {
 
 async function checkAllUids(names = state.profiles.map(p => p.name)) {
   if (state.checkingAll || state.checkingUids.size || state.deletingDead) return;
+  if (!names.length) return;
   state.checkingAll = true;
-  let next = 0, done = 0;
+  let done = 0;
   const counts = { alive: 0, dead: 0, error: 0, skipped: 0 };
   const progress = () => { $('uid-progress').textContent = `${done}/${names.length} checked · ${counts.alive} alive · ${counts.dead} dead · ${counts.error} failed · ${counts.skipped} no UID`; };
   progress();
   renderUidControls();
   try {
-    await Promise.all(Array.from({ length: Math.min(3, names.length) }, async () => {
-      while (next < names.length) {
-        const result = await checkOneUid(names[next++]);
-        counts[result?.state in counts ? result.state : 'error']++;
-        done++;
-        progress();
+    const CHUNK = 10;
+    for (let i = 0; i < names.length; i += CHUNK) {
+      const slice = names.slice(i, i + CHUNK);
+      slice.forEach(n => state.checkingUids.add(n));
+      renderProfileList();
+      try {
+        const res = await api.post('/profiles/check-uids', { names: slice });
+        const resultsMap = res?.results || {};
+        for (const n of slice) {
+          const result = resultsMap[n] || { state: 'error', message: 'No response from checker', checkedAt: Date.now() };
+          const current = state.profiles.find(p => p.name === n);
+          if (current) current.uidCheck = result;
+          counts[result.state in counts ? result.state : 'error']++;
+          done++;
+        }
+      } catch (err) {
+        for (const n of slice) {
+          const current = state.profiles.find(p => p.name === n);
+          if (current) current.uidCheck = { state: 'error', message: err.message, checkedAt: Date.now() };
+          counts.error++;
+          done++;
+        }
+      } finally {
+        slice.forEach(n => state.checkingUids.delete(n));
       }
-    }));
+      progress();
+      renderProfileList();
+    }
     toast(`UID check complete: ${counts.alive} alive, ${counts.dead} dead, ${counts.error} failed`);
   } finally { state.checkingAll = false; renderUidControls(); }
 }
@@ -428,12 +454,26 @@ async function deleteFolder(folderName, count = 0) {
   }
 }
 
+function matchesStatusFilter(profile, statusFilter) {
+  if (!statusFilter || statusFilter === 'all') return true;
+  if (statusFilter === 'dead') return profile.uidCheck?.state === 'dead';
+  if (statusFilter === 'alive') return profile.uidCheck?.state === 'alive';
+  if (statusFilter === 'error') return profile.uidCheck?.state === 'error';
+  if (statusFilter === 'unchecked') return !profile.uidCheck?.state;
+  if (statusFilter === 'logged_in') return profile.composerLogin?.state === 'logged_in';
+  if (statusFilter === 'logged_out') return profile.composerLogin?.state === 'logged_out';
+  if (statusFilter === 'checkpoint') return profile.composerLogin?.state === 'checkpoint';
+  return true;
+}
+
 function filteredProfiles(prefix) {
   const query = $(prefix + '-search').value.trim().toLowerCase();
   const order = $(prefix + '-sort').value;
   const folder = $(prefix + '-folder')?.value || '';
+  const statusFilter = $(prefix + '-status-filter')?.value || 'all';
   return state.profiles.filter(p => {
     if (folder && (p.folder || 'General') !== folder) return false;
+    if (!matchesStatusFilter(p, statusFilter)) return false;
     return [p.name, p.uid, 'Profile ' + (p.serialNumber ?? ''), p.browserPlatform, p.folder || 'General'].join(' ').toLowerCase().includes(query);
   }).sort((a, b) => {
     if (order === 'uid') {
@@ -543,11 +583,14 @@ function lastUploadCell(p) {
 let directoryMarkup = null;
 function renderDirectory() {
   const profiles = directoryProfiles();
-  const filtered = !!$('directory-search').value.trim();
+  const statusFilter = $('directory-status-filter')?.value || 'all';
+  const filtered = !!$('directory-search').value.trim() || statusFilter !== 'all' || !!$('directory-folder')?.value;
   $('select-label').textContent = filtered ? 'Select all matches (' + profiles.length + ')' : 'Select all profiles';
   $('directory-all').parentElement.title = $('select-label').textContent;
   $('directory-empty').classList.toggle('hidden', !!profiles.length);
-  $('directory-empty').textContent = filtered ? 'No matching profiles.' : 'Create or import a profile to get started.';
+  $('directory-empty').textContent = statusFilter === 'dead'
+    ? 'No dead profiles found (run Check all UIDs first, or switch Filter back to All Status).'
+    : (filtered ? 'No matching profiles.' : 'Create or import a profile to get started.');
   const markup = profiles.map(p => {
     const name = escapeHtml(p.name);
     const login = p.composerLogin?.state;
@@ -575,7 +618,7 @@ function renderDirectory() {
     return `<tr><td><label class="check-control"><input class="modern-check" type="checkbox" data-name="${name}" aria-label="Select ${name}"></label></td>
       <td><span class="profile-name">${escapeHtml(display.title)}</span><small>${escapeHtml(display.subtitle)} <span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#60a5fa;padding:1px 5px;border-radius:3px;">📁 ${escapeHtml(p.folder || 'General')}</span></small>${sessionHint}${accHint}</td>
       <td><span class="pill ${p.running ? 'running' : ''}">${escapeHtml(status)}</span></td>
-      <td><span class="uid-status" data-state="${uidState(p)}">${escapeHtml(uidLabel(p))}</span></td>
+      <td><span class="uid-status" data-state="${uidState(p)}" title="${escapeHtml(p.uidCheck?.message || '')}">${escapeHtml(uidLabel(p))}</span></td>
       ${lastUploadCell(p)}
       <td><div class="row-actions">
         <button class="profile-toggle ${p.running ? 'is-running' : ''}" data-action="toggle" data-name="${name}"
@@ -1392,6 +1435,8 @@ async function init() {
   if ($('btn-check-all-sessions')) $('btn-check-all-sessions').onclick = () => checkSessions().catch(showError);
   if ($('btn-quick-check-sessions')) $('btn-quick-check-sessions').onclick = () => checkSessions().catch(showError);
   $('btn-delete-dead').onclick = () => deleteDeadProfiles().catch(showError);
+  if ($('btn-filter-delete-dead')) $('btn-filter-delete-dead').onclick = () => deleteDeadProfiles().catch(showError);
+  if ($('directory-status-filter')) $('directory-status-filter').onchange = () => renderProfileList();
   $('btn-check-uid').onclick = async () => {
     if (!state.selected || state.checkingAll || state.deletingDead) return;
     const result = await checkOneUid(state.selected);
