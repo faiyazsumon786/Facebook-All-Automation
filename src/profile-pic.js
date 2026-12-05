@@ -289,6 +289,42 @@ async function findAndClickProfileAvatarTrigger(page) {
   return rect.text || 'Profile picture';
 }
 
+async function dismissProfilePopups(page) {
+  const clicked = await page.evaluate(`(() => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+    for (let i = dialogs.length - 1; i >= 0; i--) {
+      const dlg = dialogs[i];
+      const txt = (dlg.innerText || '').toLowerCase();
+      if (
+        txt.includes('choose profile picture') ||
+        txt.includes('update profile picture') ||
+        txt.includes('select profile picture') ||
+        txt.includes('add profile picture') ||
+        txt.includes('upload photo') ||
+        txt.includes('edit profile') ||
+        txt.includes('crop')
+      ) continue;
+      const btns = Array.from(dlg.querySelectorAll('[role="button"], button'));
+      const target = btns.find(b => {
+        if (!b.offsetWidth || !b.offsetHeight) return false;
+        const t = (b.getAttribute('aria-label') || b.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        return ['not now', 'ok', 'decline', 'skip', 'close'].includes(t);
+      });
+      if (target) {
+        const r = target.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      }
+    }
+    return null;
+  })()`, 3000).catch(() => null);
+  if (clicked && clicked.x > 0) {
+    await page.mouseClick(clicked.x, clicked.y).catch(() => {});
+    await page.waitForTimeout(350);
+    return true;
+  }
+  return false;
+}
+
 async function openProfilePictureDialogViaEditProfile(page, log) {
   const editBtn = await clickFirstMatchingElement(page, {
     exactTexts: ['edit profile'],
@@ -298,43 +334,48 @@ async function openProfilePictureDialogViaEditProfile(page, log) {
   });
   if (!editBtn) return { opened: false };
   log(`Opened "${editBtn}" dialog to locate Profile picture row...`);
-  await page.waitForTimeout(1500);
 
-  // Inside "Edit profile" dialog, locate the "Profile picture" row & click its "Add" / "Edit" button
-  const rowAction = await page.evaluate(`(() => {
-    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 150 && d.offsetHeight > 150);
-    const dlg = dialogs[dialogs.length - 1];
-    if (!dlg) return null;
+  // Poll up to 6.5s for "Edit profile" dialog + "Profile picture" row -> "Add"/"Edit"/"Update"
+  let rowAction = null;
+  const dlgDeadline = Date.now() + 6500;
+  while (Date.now() < dlgDeadline) {
+    rowAction = await page.evaluate(`(() => {
+      const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 150 && d.offsetHeight > 150);
+      const dlg = dialogs[dialogs.length - 1];
+      if (!dlg) return null;
 
-    const headings = Array.from(dlg.querySelectorAll('h2, h3, span, div')).filter(el => {
-      const t = (el.innerText || '').trim().toLowerCase();
-      return t === 'profile picture';
-    });
-    const coverHead = Array.from(dlg.querySelectorAll('h2, h3, span, div')).find(el => (el.innerText || '').trim().toLowerCase() === 'cover photo');
-    const coverTop = coverHead ? coverHead.getBoundingClientRect().top : 99999;
-
-    for (const h of headings) {
-      const hr = h.getBoundingClientRect();
-      if (!hr.width) continue;
-      const btns = Array.from(dlg.querySelectorAll('[role="button"], button, a')).filter(b => {
-        const br = b.getBoundingClientRect();
-        const bt = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
-        return br.width > 20 && Math.abs(br.top - hr.top) < 90 && br.top < coverTop && (bt === 'add' || bt === 'edit' || bt === 'update');
+      const headings = Array.from(dlg.querySelectorAll('h2, h3, span, div')).filter(el => {
+        const t = (el.innerText || '').trim().toLowerCase();
+        return t === 'profile picture';
       });
-      if (btns.length) {
-        btns[0].scrollIntoView({ block: 'center' });
-        const r = btns[0].getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: btns[0].innerText.trim() };
+      const coverHead = Array.from(dlg.querySelectorAll('h2, h3, span, div')).find(el => (el.innerText || '').trim().toLowerCase() === 'cover photo');
+      const coverTop = coverHead ? coverHead.getBoundingClientRect().top : 99999;
+
+      for (const h of headings) {
+        const hr = h.getBoundingClientRect();
+        if (!hr.width) continue;
+        const btns = Array.from(dlg.querySelectorAll('[role="button"], button, a')).filter(b => {
+          const br = b.getBoundingClientRect();
+          const bt = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+          return br.width > 20 && Math.abs(br.top - hr.top) < 90 && br.top < coverTop && (bt === 'add' || bt === 'edit' || bt === 'update');
+        });
+        if (btns.length) {
+          btns[0].scrollIntoView({ block: 'center' });
+          const r = btns[0].getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: btns[0].innerText.trim() };
+        }
       }
-    }
-    return null;
-  })()`, 4000).catch(() => null);
+      return null;
+    })()`, 3500).catch(() => null);
+    if (rowAction) break;
+    await page.waitForTimeout(450);
+  }
 
   if (!rowAction) return { opened: false };
 
   await page.mouseClick(rowAction.x, rowAction.y);
   log(`Clicked "${rowAction.text}" next to Profile picture...`);
-  await page.waitForTimeout(1400);
+  await page.waitForTimeout(700);
   return { opened: true };
 }
 
@@ -353,17 +394,9 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     : 'https://www.facebook.com/me';
   log(`Opening Facebook Profile page (${profileUrl}) to set profile picture...`);
   await page.goto(profileUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(800);
 
   if (signal?.aborted) throw new Error('Cancelled by user');
-
-  // Dismiss any Facebook prompt dialogs first ("Not now", "OK", "Close")
-  await clickFirstMatchingElement(page, {
-    exactTexts: ['not now', 'ok', 'decline'],
-    partialTexts: [],
-    selectors: '[role="dialog"] [role="button"], [role="dialog"] button',
-    scopeDialog: true
-  }).catch(() => {});
 
   const isProfilePicDialogOpen = async () => page.evaluate(`(() => {
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
@@ -377,19 +410,29 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
         txt.includes('upload photo')
       ) && !txt.includes('edit cover photo') && !txt.includes('cover photo');
     });
-  })()`, 4000).catch(() => false);
+  })()`, 3500).catch(() => false);
 
-  // Step 1: Wait up to 28s for profile header to hydrate & click either Avatar circle or Edit Profile
+  // Step 1: Wait up to 45s for profile header to hydrate (dismissing any onboarding popups) & click Avatar or Edit Profile
   let openedTrigger = null;
   let editOpened = false;
-  const triggerDeadline = Date.now() + 28000;
+  const triggerDeadline = Date.now() + 45000;
   while (Date.now() < triggerDeadline) {
     if (signal?.aborted) throw new Error('Cancelled by user');
-    const currentUrl = await page.evaluate(() => location.href, 4000).catch(() => '');
-    if (/\/checkpoint\/|\/login/i.test(currentUrl)) {
+    const urlAndText = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 4000).catch(() => ({ url: '', lower: '' }));
+
+    if (
+      /\/checkpoint(\/|\?|$)|\/login/i.test(urlAndText.url) ||
+      urlAndText.lower.includes("confirm you're human") ||
+      urlAndText.lower.includes('we suspended your account')
+    ) {
       log('⚠️ Profile page hit checkpoint/login — skipping profile picture upload.');
-      return { ok: false, message: 'Checkpoint or login required on profile page' };
+      return { ok: false, checkpoint: true, message: 'Checkpoint or login required on profile page' };
     }
+
+    await dismissProfilePopups(page);
 
     // Wait until profile UI elements appear (h1 or Edit profile)
     const pageReady = await page.evaluate(`(() => {
@@ -397,13 +440,13 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
       if (!main) return false;
       const txt = (main.innerText || '').toLowerCase();
       return !!main.querySelector('h1') || txt.includes('edit profile') || txt.includes('add to story');
-    })()`, 4000).catch(() => false);
+    })()`, 3500).catch(() => false);
 
     if (pageReady) {
       openedTrigger = await findAndClickProfileAvatarTrigger(page);
       if (openedTrigger) {
         log(`Clicked "${openedTrigger}" on profile header...`);
-        await page.waitForTimeout(1300);
+        await page.waitForTimeout(700);
         break;
       }
       const editRes = await openProfilePictureDialogViaEditProfile(page, log);
@@ -412,7 +455,7 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
         break;
       }
     }
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(600);
   }
 
   if (!openedTrigger && !editOpened) {
@@ -424,29 +467,40 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     return { ok: false, message: 'Profile page did not finish loading or button not found' };
   }
 
-  // Step 1b: If an action menu opened ("Choose profile picture" / "Select profile picture"), click it
+  // Step 1b: If avatar click opened an action menu ("Choose/Update profile picture"), poll briefly & click it
   if (!(await isProfilePicDialogOpen())) {
-    const menuHit = await clickFirstMatchingElement(page, {
-      exactTexts: ['choose profile picture', 'select profile picture', 'update profile picture', 'add profile picture'],
-      partialTexts: ['choose profile picture', 'select profile picture', 'update profile picture'],
-      selectors: '[role="menuitem"], [role="menu"] [role="button"], [role="dialog"] [role="button"]',
-      scopeDialog: false
-    });
-    if (menuHit) {
-      log(`Selected "${menuHit}" from profile menu...`);
-      await page.waitForTimeout(1200);
+    const menuDeadline = Date.now() + 2500;
+    while (Date.now() < menuDeadline) {
+      const menuHit = await clickFirstMatchingElement(page, {
+        exactTexts: ['choose profile picture', 'select profile picture', 'update profile picture', 'add profile picture'],
+        partialTexts: ['choose profile picture', 'select profile picture', 'update profile picture'],
+        selectors: '[role="menuitem"], [role="menu"] [role="button"], [role="dialog"] [role="button"]',
+        scopeDialog: false
+      });
+      if (menuHit) {
+        log(`Selected "${menuHit}" from profile menu...`);
+        await page.waitForTimeout(650);
+        break;
+      }
+      if (await isProfilePicDialogOpen()) break;
+      await page.waitForTimeout(400);
     }
   }
 
   // Step 1c: If clicking avatar still didn't open the dialog (e.g. brand-new empty avatar), use "Edit profile" -> "Profile picture" -> "Add/Edit"
   if (!editOpened && !(await isProfilePicDialogOpen())) {
-    await openProfilePictureDialogViaEditProfile(page, log);
+    const editRes = await openProfilePictureDialogViaEditProfile(page, log);
+    if (editRes.opened) editOpened = true;
   }
 
   // Step 2: Locate <input type="file"> INSIDE a verified Profile Picture dialog first; fallback after 4 tries to Edit Profile row before Cover photo
   let inputMarked = false;
-  for (let waitTry = 0; waitTry < 10; waitTry++) {
+  for (let waitTry = 0; waitTry < 16; waitTry++) {
     if (signal?.aborted) throw new Error('Cancelled by user');
+    if (waitTry === 7 && !editOpened && !(await isProfilePicDialogOpen())) {
+      const editRes = await openProfilePictureDialogViaEditProfile(page, log);
+      if (editRes.opened) editOpened = true;
+    }
     inputMarked = await page.evaluate(`((allowEditProfileFallback) => {
       const prev = document.querySelector('[data-fc-avatar-input="1"]');
       if (prev) prev.removeAttribute('data-fc-avatar-input');
@@ -488,7 +542,7 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     })(${waitTry >= 4})`, 4000).catch(() => false);
 
     if (inputMarked) break;
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(550);
   }
 
   if (!inputMarked) {
@@ -503,21 +557,21 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
   }
 
   log('📤 Uploaded profile photo into Profile Picture dialog — waiting for Save button...');
-  await page.waitForTimeout(1600);
+  await page.waitForTimeout(700);
 
-  // Step 3: Wait up to 22s for enabled Save button inside Profile Picture dialog and click it
-  const saveDeadline = Date.now() + 22000;
+  // Step 3: Wait up to 25s for enabled Save button inside Profile Picture dialog and click it
+  const saveDeadline = Date.now() + 25000;
   let savedClicked = null;
   while (Date.now() < saveDeadline) {
     if (signal?.aborted) throw new Error('Cancelled by user');
     savedClicked = await clickFirstMatchingElement(page, {
-      exactTexts: ['save', 'save changes'],
+      exactTexts: ['save', 'save changes', 'use this photo'],
       partialTexts: [],
       selectors: '[role="button"], button',
       scopeDialog: true
     });
     if (savedClicked) break;
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(450);
   }
 
   if (!savedClicked) {
@@ -526,7 +580,12 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
   }
 
   log(`Clicked "${savedClicked}" — waiting for Facebook to save profile picture...`);
-  await page.waitForTimeout(3000);
+  const closeDeadline = Date.now() + 6500;
+  await page.waitForTimeout(900);
+  while (Date.now() < closeDeadline) {
+    if (!(await isProfilePicDialogOpen())) break;
+    await page.waitForTimeout(450);
+  }
   log('✅ Profile picture saved on Facebook!');
   return { ok: true };
 }

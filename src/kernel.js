@@ -624,7 +624,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     '--no-default-browser-check',
     '--disable-notifications',
     '--disable-save-password-bubble',
-    '--window-position=0,0',
+    ...(!profile.windowPosition ? ['--window-position=0,0'] : []),
     '--disable-renderer-accessibility',
     '--disable-legacy-window',
     '--fake-variations-channel=stable',

@@ -150,7 +150,7 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
   }
 
   const portFile = path.join(userDataDir, 'DevToolsActivePort');
-  const autoPort = overrides.startMaximized === true;
+  const autoPort = overrides.startMaximized === true || overrides.ephemeralDebugPort === true;
   const oldEndpoint = autoPort && fs.existsSync(portFile) ? fs.readFileSync(portFile, 'utf8') : '';
   const launched = launchKernel(resolved, userDataDir, {ephemeralDebugPort:autoPort});
   const { proc } = launched;

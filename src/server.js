@@ -50,12 +50,15 @@ const {
 const {
   GOOGLE_APPS_SCRIPT_CODE,
   LOCAL_CSV,
+  LOCAL_JSON,
+  csvEscape,
   testSheetWebhook,
   syncLocalAccountsToSheet,
   loadCreatorReports,
   clearCreatorReports
 } = require('./sheet-sync');
 const { inspectPicFolder } = require('./profile-pic');
+const { buildAccountsXlsxBuffer } = require('./xlsx-export');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
@@ -97,6 +100,58 @@ function saveFolders(foldersList) {
 }
 const GUI_DIR = path.resolve(__dirname, '..', 'gui');
 const PORT = Number(process.env.PORT || 8899);
+
+function readCreatedAccountsFallback() {
+  const byProfile = new Map();
+  const byUid = new Map();
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(list)) {
+        for (const row of list) {
+          if (row?.profileName) byProfile.set(String(row.profileName), row);
+          if (row?.uid) byUid.set(String(row.uid), row);
+        }
+      }
+    }
+  } catch {}
+  return { byProfile, byUid };
+}
+
+function buildFolderAccountsRows(folderFilter = '') {
+  const { byProfile, byUid } = readCreatedAccountsFallback();
+  const rows = [];
+  const names = listProfiles();
+  const profiles = [];
+
+  for (const name of names) {
+    try {
+      const p = loadProfile(name);
+      const pFolder = (p.folder && typeof p.folder === 'string' && p.folder.trim()) ? p.folder.trim() : 'General';
+      if (folderFilter && pFolder !== folderFilter) continue;
+      profiles.push({ name, p, folder: pFolder });
+    } catch {}
+  }
+
+  profiles.sort((a, b) => (a.p.serialNumber || 0) - (b.p.serialNumber || 0) || a.name.localeCompare(b.name));
+
+  for (const { name, p } of profiles) {
+    const rawCookie = Array.isArray(p.importCookie) ? p.importCookie.join('; ') : String(p.importCookie || '');
+    let uid = profileUid(p, name) || '';
+    if (!uid && rawCookie) {
+      const m = /(?:^|;\s*)c_user=(\d+)/.exec(rawCookie);
+      if (m) uid = m[1];
+    }
+    const fallback = byProfile.get(name) || (uid ? byUid.get(String(uid)) : null);
+    rows.push({
+      uid: String(uid || fallback?.uid || '').replace(/[\r\n]+/g, '').trim(),
+      pass: String(p.password || fallback?.pass || '').replace(/[\r\n]+/g, ''),
+      twoFactor: String(p.twoFactorSecret || fallback?.twoFactor || '').replace(/[\r\n]+/g, '').trim(),
+      cookies: String(rawCookie || fallback?.cookies || '').replace(/[\r\n]+/g, ' ').trim()
+    });
+  }
+  return rows;
+}
 
 function send(res, code, data) {
   const body = JSON.stringify(data);
@@ -171,6 +226,39 @@ async function handleApi(req, res, url) {
         },
         locales: ['en-US', 'en-GB', 'es-419', 'pt-BR', 'de-DE', 'fr-FR', 'ja-JP', 'zh-CN', 'ar-SA', 'tr-TR', 'bn-BD', 'hi-IN', 'id-ID', 'vi-VN', 'th-TH', 'ru-RU']
       });
+    }
+
+    if (url.pathname === '/api/profiles/export' && req.method === 'GET') {
+      const folder = (url.searchParams.get('folder') || '').trim();
+      const format = (url.searchParams.get('format') || 'excel').trim().toLowerCase();
+      const rows = buildFolderAccountsRows(folder);
+      if (!rows.length) {
+        return send(res, 404, { error: folder ? `No accounts found in folder "${folder}"` : 'No profiles found to export' });
+      }
+      const safeFolder = (folder || 'All-Folders').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^_+|_+$/g, '') || 'Accounts';
+      const dateStr = new Date().toISOString().slice(0, 10);
+
+      if (format === 'csv') {
+        const csvLines = ['UID,Pass,2FA,Cookies'];
+        for (const r of rows) {
+          csvLines.push([csvEscape(r.uid), csvEscape(r.pass), csvEscape(r.twoFactor), csvEscape(r.cookies)].join(','));
+        }
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="Accounts-${safeFolder}-${dateStr}.csv"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end('\uFEFF' + csvLines.join('\r\n') + '\r\n');
+      }
+
+      const xlsxBuf = buildAccountsXlsxBuffer(rows, folder || 'All Folders');
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="Accounts-${safeFolder}-${dateStr}.xlsx"`,
+        'Content-Length': xlsxBuf.length,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(xlsxBuf);
     }
 
     if (url.pathname === '/api/profiles' && req.method === 'GET') {
@@ -582,6 +670,7 @@ async function handleApi(req, res, url) {
           sheetUrl: body.sheetUrl || '',
           password: body.password || '',
           phone: body.phone || '',
+          auto2fa: body.auto2fa !== false,
           autoProfilePic: body.autoProfilePic === true,
           profilePicFolder: body.profilePicFolder || '',
           aiPicFallback: body.aiPicFallback !== false
@@ -605,6 +694,7 @@ async function handleApi(req, res, url) {
           autoFill: body.autoFill !== false,
           warmupFirst: body.warmupFirst !== false,
           auto2fa: body.auto2fa !== false,
+          autoExport: body.autoExport !== false,
           autoProfilePic: body.autoProfilePic === true,
           profilePicFolder: body.profilePicFolder || '',
           aiPicFallback: body.aiPicFallback !== false,
@@ -615,6 +705,7 @@ async function handleApi(req, res, url) {
           otp: body.otp || '',
           accounts: Array.isArray(body.accounts) ? body.accounts : null,
           parallel: Number(body.parallel) || 1,
+          screenBounds: body.screenBounds && typeof body.screenBounds === 'object' ? body.screenBounds : null,
           password: body.password || ''
         });
         return send(res, 200, { ok: true, jobId });

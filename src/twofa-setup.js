@@ -40,9 +40,23 @@ async function extractFacebookCookiesAndUid(page) {
   return { uid, cookies };
 }
 
-async function waitForLoggedInCookie(page, log, timeoutMs = 120000) {
+function isCheckpointState(url = '', lower = '') {
+  return (
+    /\/checkpoint(\/|\?|$)/i.test(url) ||
+    lower.includes("confirm you're human") ||
+    lower.includes('we suspended your account') ||
+    lower.includes('your account has been suspended') ||
+    lower.includes('your account has been disabled') ||
+    lower.includes("help us confirm it's you") ||
+    lower.includes('confirm your identity')
+  );
+}
+
+async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
+  const { failFastOnCheckpoint = false, auto2fa = true } = opts;
   const deadline = Date.now() + timeoutMs;
   let checkpointNoticed = false;
+  let checkpointStreak = 0;
   let confirmNoticed = false;
   let lastState = 'no_cookie';
   let lastUid = '';
@@ -54,35 +68,48 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000) {
       lower: (document.body?.innerText || '').toLowerCase()
     }), 4000).catch(() => ({ url: '', lower: '' }));
 
-    const onCheckpoint = /\/checkpoint\//i.test(state.url) || state.lower.includes("confirm you're human");
+    const onCheckpoint = isCheckpointState(state.url, state.lower);
     const onConfirm = /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
       state.lower.includes('enter the confirmation code') ||
       state.lower.includes('to confirm your account') ||
       state.lower.includes('enter the 5-digit code');
     const onRegOrLogin = /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
 
+    if (onCheckpoint) {
+      checkpointStreak++;
+      if (uid && /^\d+$/.test(uid)) lastUid = uid;
+      lastState = 'checkpoint';
+      if (!checkpointNoticed) {
+        checkpointNoticed = true;
+        if (failFastOnCheckpoint) {
+          log(`⛔ Checkpoint detected${lastUid ? ` on UID ${lastUid}` : ''} — verifying before closing browser...`);
+        } else {
+          log(`⏳ Account UID ${lastUid || 'N/A'} is currently on a checkpoint page — complete it in Chrome to continue ${auto2fa ? '2FA' : 'Profile Pic & Export'}...`);
+        }
+      }
+      if (failFastOnCheckpoint && checkpointStreak >= 4) {
+        return { ok: false, uid: lastUid, cookies: '', lastState: 'checkpoint' };
+      }
+      await page.waitForTimeout(1200);
+      continue;
+    }
+
+    checkpointStreak = 0;
+
     if (uid && /^\d+$/.test(uid)) {
       lastUid = uid;
-      if (!onCheckpoint && !onConfirm && !onRegOrLogin) {
+      if (!onConfirm && !onRegOrLogin) {
         return { ok: true, uid, cookies, lastState: 'logged_in' };
       }
       if (onConfirm) {
         lastState = 'confirmemail';
         if (!confirmNoticed) {
           confirmNoticed = true;
-          log(`⏳ Waiting for account confirmation (confirmemail) to finish before opening 2FA...`);
-        }
-      } else if (onCheckpoint) {
-        lastState = 'checkpoint';
-        if (!checkpointNoticed) {
-          checkpointNoticed = true;
-          log(`⏳ Account UID ${uid} is currently on a checkpoint page — complete it in Chrome to continue 2FA...`);
+          log(`⏳ Waiting for account confirmation (confirmemail) to finish before opening ${auto2fa ? '2FA' : 'Profile Pic & Export'}...`);
         }
       } else {
         lastState = 'reg_or_login';
       }
-    } else if (onCheckpoint) {
-      lastState = 'checkpoint';
     } else if (onConfirm) {
       lastState = 'confirmemail';
     } else if (onRegOrLogin) {
@@ -249,12 +276,17 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
   let accountPicked = false;
   let smsWarned = false;
   let confirmRedirectWarned = false;
+  let checkpointStreak2fa = 0;
   let lastGetStartedAt = 0;
   let lastEnterCodeAt = 0;
-  const deadline = Date.now() + 95000;
+  const hardDeadline = Date.now() + 215000;
+  let deadline = Date.now() + 165000;
 
   while (Date.now() < deadline) {
     if (signal?.aborted) throw new Error('Cancelled by user');
+    if ((twoFactorSecret || totpAttempts > 0) && !twoFactorVerified) {
+      deadline = Math.min(hardDeadline, Math.max(deadline, Date.now() + 45000));
+    }
 
     const screen = await page.evaluate(`(() => {
       const url = location.href;
@@ -281,6 +313,19 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       await page.waitForTimeout(2000);
       continue;
     }
+
+    // 0b. Abort cleanly if Facebook pushed account onto a checkpoint during 2FA navigation
+    if (isCheckpointState(screen.url, screen.lower)) {
+      checkpointStreak2fa++;
+      if (checkpointStreak2fa >= 3) {
+        log('⛔ Facebook Checkpoint detected during 2FA setup.');
+        const { uid, cookies } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+        return { ok: false, verified: false, checkpoint: true, twoFactorSecret, uid, cookies };
+      }
+      await page.waitForTimeout(1200);
+      continue;
+    }
+    checkpointStreak2fa = 0;
 
     // 1. Completed / verified state check
     if (
@@ -373,9 +418,19 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
     // 4. Enter live 6-digit TOTP code once secret is known and verification input is visible
     const hasTotpError = /didn't work|invalid|incorrect|try again|expired|wrong code/i.test(screen.lower);
     const readyForTotp = twoFactorSecret &&
+      !screen.hasPasswordInput &&
       screen.visibleTextInputsCount > 0 &&
       (totpAttempts === 0 || (totpAttempts < 2 && (hasTotpError || Date.now() - lastTotpSubmitAt > 10000))) &&
-      (screen.lower.includes('enter the 6-digit') || screen.lower.includes('confirmation code') || screen.lower.includes('enter code') || screen.lower.includes('authentication app'));
+      (
+        screen.visibleTextInputsCount === 1 ||
+        screen.lower.includes('6-digit') ||
+        screen.lower.includes('confirmation code') ||
+        screen.lower.includes('verification code') ||
+        screen.lower.includes('enter code') ||
+        screen.lower.includes('enter the code') ||
+        screen.lower.includes('authentication app') ||
+        screen.lower.includes('authenticator')
+      );
 
     if (readyForTotp) {
       // Wait if current 30-second TOTP window is about to expire (<= 5s left) so Facebook never gets a stale code
@@ -587,6 +642,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
 
 module.exports = {
   ACCOUNTS_CENTER_2FA_URL,
+  isCheckpointState,
   extractFacebookCookiesAndUid,
   waitForLoggedInCookie,
   extract2faSecretFromDom,

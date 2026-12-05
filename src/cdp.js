@@ -148,6 +148,19 @@ class Page {
     await this.session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: state } });
   }
 
+  async setWindowBounds({ left, top, width, height, windowState = 'normal' } = {}) {
+    const { windowId, bounds } = await this.windowState();
+    if (bounds.windowState !== 'normal') {
+      await this.session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
+    }
+    const nextBounds = { windowState };
+    if (Number.isFinite(left)) nextBounds.left = Math.round(left);
+    if (Number.isFinite(top)) nextBounds.top = Math.round(top);
+    if (Number.isFinite(width)) nextBounds.width = Math.max(320, Math.round(width));
+    if (Number.isFinite(height)) nextBounds.height = Math.max(240, Math.round(height));
+    await this.session.send('Browser.setWindowBounds', { windowId, bounds: nextBounds });
+  }
+
   async forceActive() {
     try { await this.session.send('Emulation.setFocusEmulationEnabled', { enabled: true }, 5000); } catch (e) {}
     try { await this.session.send('Page.setWebLifecycleState', { state: 'active' }, 5000); } catch (e) {}

@@ -100,7 +100,7 @@ function httpsViaProxy(proxyUrl, host, port, request) {
       }
       socket.write(connectLine + '\r\n');
     });
-    socket.setTimeout(8000, () => fail(new Error('Proxy lookup timed out')));
+    socket.setTimeout(3500, () => fail(new Error('Proxy lookup timed out')));
     socket.on('data', onConnectData);
     socket.on('error', fail);
   });
@@ -116,8 +116,27 @@ const COUNTRY_DEFAULTS = {
   IT: { countryCode: 'IT', locale: 'it-IT', timezone: 'Europe/Rome', geolocation: { latitude: 41.9028, longitude: 12.4964, accuracy: 20 } },
   ES: { countryCode: 'ES', locale: 'es-ES', timezone: 'Europe/Madrid', geolocation: { latitude: 40.4168, longitude: -3.7038, accuracy: 20 } },
   NL: { countryCode: 'NL', locale: 'nl-NL', timezone: 'Europe/Amsterdam', geolocation: { latitude: 52.3676, longitude: 4.9041, accuracy: 20 } },
-  AU: { countryCode: 'AU', locale: 'en-AU', timezone: 'Australia/Sydney', geolocation: { latitude: -33.8688, longitude: 151.2093, accuracy: 20 } }
+  AU: { countryCode: 'AU', locale: 'en-AU', timezone: 'Australia/Sydney', geolocation: { latitude: -33.8688, longitude: 151.2093, accuracy: 20 } },
+  BD: { countryCode: 'BD', locale: 'bn-BD', timezone: 'Asia/Dhaka', geolocation: { latitude: 23.8103, longitude: 90.4125, accuracy: 20 } },
+  IN: { countryCode: 'IN', locale: 'en-IN', timezone: 'Asia/Kolkata', geolocation: { latitude: 28.6139, longitude: 77.209, accuracy: 20 } },
+  PK: { countryCode: 'PK', locale: 'ur-PK', timezone: 'Asia/Karachi', geolocation: { latitude: 24.8607, longitude: 67.0011, accuracy: 20 } },
+  SG: { countryCode: 'SG', locale: 'en-SG', timezone: 'Asia/Singapore', geolocation: { latitude: 1.3521, longitude: 103.8198, accuracy: 20 } },
+  MY: { countryCode: 'MY', locale: 'ms-MY', timezone: 'Asia/Kuala_Lumpur', geolocation: { latitude: 3.139, longitude: 101.6869, accuracy: 20 } },
+  ID: { countryCode: 'ID', locale: 'id-ID', timezone: 'Asia/Jakarta', geolocation: { latitude: -6.2088, longitude: 106.8456, accuracy: 20 } },
+  PH: { countryCode: 'PH', locale: 'en-PH', timezone: 'Asia/Manila', geolocation: { latitude: 14.5995, longitude: 120.9842, accuracy: 20 } },
+  TH: { countryCode: 'TH', locale: 'th-TH', timezone: 'Asia/Bangkok', geolocation: { latitude: 13.7563, longitude: 100.5018, accuracy: 20 } },
+  VN: { countryCode: 'VN', locale: 'vi-VN', timezone: 'Asia/Ho_Chi_Minh', geolocation: { latitude: 10.8231, longitude: 106.6297, accuracy: 20 } },
+  JP: { countryCode: 'JP', locale: 'ja-JP', timezone: 'Asia/Tokyo', geolocation: { latitude: 35.6762, longitude: 139.6503, accuracy: 20 } },
+  KR: { countryCode: 'KR', locale: 'ko-KR', timezone: 'Asia/Seoul', geolocation: { latitude: 37.5665, longitude: 126.978, accuracy: 20 } },
+  TR: { countryCode: 'TR', locale: 'tr-TR', timezone: 'Europe/Istanbul', geolocation: { latitude: 41.0082, longitude: 28.9784, accuracy: 20 } },
+  PL: { countryCode: 'PL', locale: 'pl-PL', timezone: 'Europe/Warsaw', geolocation: { latitude: 52.2297, longitude: 21.0122, accuracy: 20 } },
+  RO: { countryCode: 'RO', locale: 'ro-MD', timezone: 'Europe/Bucharest', geolocation: { latitude: 44.4268, longitude: 26.1025, accuracy: 20 } },
+  BR: { countryCode: 'BR', locale: 'pt-BR', timezone: 'America/Sao_Paulo', geolocation: { latitude: -23.5505, longitude: -46.6333, accuracy: 20 } },
+  MX: { countryCode: 'MX', locale: 'es-419', timezone: 'America/Mexico_City', geolocation: { latitude: 19.4326, longitude: -99.1332, accuracy: 20 } }
 };
+
+const GEO_CACHE_TTL_MS = 5 * 60 * 1000;
+const geoCache = new Map();
 
 function inferCountryFromProxy(proxyUrl) {
   if (!proxyUrl) return null;
@@ -127,10 +146,10 @@ function inferCountryFromProxy(proxyUrl) {
   return COUNTRY_DEFAULTS[code] || (LOCALES[code] ? { countryCode: code, locale: LOCALES[code], timezone: 'UTC', geolocation: null } : null);
 }
 
-async function fetchIpInfo(proxyUrl) {
+async function fetchIpInfo(proxyUrl, timeoutMs = 3500) {
   if (proxyUrl) {
     const request = `GET / HTTP/1.1\r\nHost: ipwho.is\r\nUser-Agent: Mozilla/5.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n`;
-    const text = await withTimeout(httpsViaProxy(proxyUrl, 'ipwho.is', 443, request), 8000, 'geo lookup via proxy timed out');
+    const text = await withTimeout(httpsViaProxy(proxyUrl, 'ipwho.is', 443, request), timeoutMs, 'geo lookup via proxy timed out');
     const data = JSON.parse(text.trim());
     if (data && data.success) {
       return {
@@ -146,7 +165,7 @@ async function fetchIpInfo(proxyUrl) {
     throw new Error(data?.message || 'ipwho.is failed');
   }
   const fields = 'status,message,countryCode,timezone,lat,lon,city,query';
-  const res = await fetch(`http://ip-api.com/json/?fields=${fields}`, { signal: AbortSignal.timeout(8000) });
+  const res = await fetch(`http://ip-api.com/json/?fields=${fields}`, { signal: AbortSignal.timeout(timeoutMs) });
   const text = await res.text();
   return JSON.parse(text.trim());
 }
@@ -167,11 +186,30 @@ async function resolveGeo(profile) {
   try {
     const proxy = parseProxy(profile.proxy);
     proxyStr = proxy ? proxy.toString() : null;
-    const info = await fetchIpInfo(proxyStr);
-    if (info.status !== 'success') {
-      return inferCountryFromProxy(proxyStr) || fallback;
+    const isRotating = !!(proxyStr && /(?:rotate|rotating)/i.test(proxyStr));
+    const cacheKey = proxyStr || 'direct';
+
+    // Fast path 1: reuse cached geo for sticky/direct proxies within TTL
+    if (!isRotating) {
+      const cached = geoCache.get(cacheKey);
+      if (cached && (Date.now() - cached.ts) < GEO_CACHE_TTL_MS) {
+        return cached.value;
+      }
     }
-    return {
+
+    // Fast path 2: for rotating proxies with explicit country hint (e.g. -country-bd-rotate),
+    // skip slow external geo lookup unless WebRTC specifically needs live IP
+    const inferred = inferCountryFromProxy(proxyStr);
+    const needsLiveIp = profile.webrtc === 'proxy' || profile.webrtc === 'proxy-udp';
+    if (isRotating && inferred && !needsLiveIp) {
+      return { ...inferred, ip: null };
+    }
+
+    const info = await fetchIpInfo(proxyStr, isRotating ? 2800 : 4000);
+    if (info.status !== 'success') {
+      return inferred || fallback;
+    }
+    const resolved = {
       locale: LOCALES[info.countryCode] || 'en-US',
       timezone: info.timezone || 'UTC',
       geolocation: (info.lat !== undefined && info.lon !== undefined) ? { latitude: info.lat, longitude: info.lon, accuracy: 20 } : null,
@@ -179,6 +217,10 @@ async function resolveGeo(profile) {
       city: info.city || null,
       ip: info.query || null
     };
+    if (!isRotating) {
+      geoCache.set(cacheKey, { ts: Date.now(), value: resolved });
+    }
+    return resolved;
   } catch (err) {
     const inferred = inferCountryFromProxy(proxyStr);
     if (inferred) {

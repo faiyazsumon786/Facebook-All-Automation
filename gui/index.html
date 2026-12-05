@@ -255,10 +255,12 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
         <div class="profile-filters">
           <input id="directory-search" aria-label="Search profiles" type="search" placeholder="Search UID, number or name">
-          <div style="display:flex;align-items:center;gap:6px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <label class="compact-select">📁 Folder<select id="directory-folder"><option value="">All Folders</option></select></label>
             <button type="button" id="btn-create-folder" class="btn-ghost" title="Create new folder" style="padding:5px 9px;font-size:12px;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:var(--radius);cursor:pointer;"><svg class="icon" aria-hidden="true" style="width:12px;height:12px;"><use href="#icon-create"/></svg>+ New Folder</button>
             <button type="button" id="btn-manage-folders" class="btn-ghost" title="Rename or delete folders" style="padding:5px 9px;font-size:12px;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:var(--radius);cursor:pointer;">⚙️ Manage</button>
+            <button type="button" id="btn-export-folder-excel" class="btn-secondary" title="Download folder accounts as styled Excel (UID | Pass | 2FA | Cookies)" style="padding:5px 10px;font-size:12px;display:inline-flex;align-items:center;gap:4px;border-color:rgba(16,185,129,0.45);color:#34d399;cursor:pointer;">📊 Export Excel</button>
+            <button type="button" id="btn-export-folder-csv" class="btn-ghost" title="Download folder accounts as CSV (UID, Pass, 2FA, Cookies)" style="padding:5px 9px;font-size:12px;display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);border-radius:var(--radius);color:#93c5fd;cursor:pointer;">⬇️ CSV</button>
           </div>
           <label class="compact-select">Show<select id="directory-format"><option value="uid">UID</option><option value="number">Profile number</option></select></label>
           <label class="compact-select">Sort by<select id="directory-sort"><option value="number">Number</option><option value="uid">UID</option><option value="created">Created</option></select></label>
@@ -1722,7 +1724,7 @@ if (window.fsApp?.integratedTitleBar) {
       <div class="card" style="padding:20px;">
         <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-profiles"/></svg>
-          2. Password &amp; Number + OTP (Single বা Bulk — একসাথে স্পেস দিয়ে)
+          2. Password &amp; Number + OTP (Single বা Bulk — স্পেস বা <code>|</code> দিয়ে)
         </h3>
 
         <div style="margin-bottom:12px;">
@@ -1737,7 +1739,7 @@ if (window.fsApp?.integratedTitleBar) {
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
               <input type="checkbox" id="fc-auto-pic" checked>
-              <span>🖼️ 2FA-এর পর অটো Random Profile Pic আপলোড</span>
+              <span>🖼️ অটো Random Profile Pic আপলোড (না চাইলে আনচেক বা Clear করুন)</span>
             </label>
           </div>
           <label style="display:block;font-weight:600;margin-bottom:5px;font-size:11.5px;color:var(--muted);">Profile Pic Folder Path (ফোল্ডার থেকে র‍্যান্ডম ছবি নেবে এবং ব্যবহার শেষে <code>used/</code>-এ সরাবে)</label>
@@ -1755,10 +1757,10 @@ if (window.fsApp?.integratedTitleBar) {
 
         <div style="margin-bottom:8px;">
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-            <label style="font-weight:600;font-size:12.5px;">Number &amp; OTP List (প্রতি লাইনে ১টি: <code>Number OTP</code>)</label>
+            <label style="font-weight:600;font-size:12.5px;">Number &amp; OTP List (প্রতি লাইনে ১টি: <code>Number OTP</code> বা <code>Number|OTP</code>)</label>
             <button type="button" id="fc-phone-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear list">Clear</button>
           </div>
-          <textarea id="fc-phone-otp-list" rows="4" placeholder="393760489982 21735&#10;393760489983 48291&#10;(1 line = 1 FB account, separated by space)" autocomplete="off" style="font-family:monospace;font-size:12.5px;line-height:1.55;"></textarea>
+          <textarea id="fc-phone-otp-list" rows="4" placeholder="393760489982 21735&#10;393760489983|48291&#10;(1 line = 1 FB account — space বা | উভয় ফরম্যাটই চলবে)" autocomplete="off" style="font-family:monospace;font-size:12.5px;line-height:1.55;"></textarea>
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
@@ -1769,7 +1771,7 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
 
         <div id="fc-cred-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
-          Paste 1 or more lines (e.g. 393760489982 21735) above...
+          Paste 1 or more lines (e.g. 393760489982 21735 or 393760489982|21735) above...
         </div>
       </div>
 
@@ -1821,10 +1823,10 @@ if (window.fsApp?.integratedTitleBar) {
 
         <div style="margin-bottom:10px;">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
-            <input type="checkbox" id="fc-warmup-first" checked>
-            <span>🛡️ Pre-Signup Warm-up (facebook.com cookies + auto-matched Timezone/Geo)</span>
+            <input type="checkbox" id="fc-warmup-first">
+            <span>🛡️ Pre-Signup Warm-up (facebook.com হয়ে সাইনআপে যাবে — অফ থাকলে সরাসরি /reg/ খুলবে)</span>
           </label>
-          <p class="muted" style="margin:3px 0 0 24px;font-size:11px;">Matches browser timezone &amp; location to proxy IP and visits facebook.com briefly before signup.</p>
+          <p class="muted" style="margin:3px 0 0 24px;font-size:11px;">Off থাকলে সরাসরি <code>https://www.facebook.com/reg/</code> খুলবে (অনেক দ্রুত)। On করলে আগে facebook.com হোমপেজ হয়ে যাবে।</p>
         </div>
 
         <div style="margin-bottom:10px;">
@@ -1836,10 +1838,12 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
 
         <div style="margin-bottom:14px;padding:12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;margin-bottom:8px;">
-            <input type="checkbox" id="fc-auto-2fa" checked>
-            <span>🔐 Auto-Enable 2FA (Accounts Center) &amp; Export (<code>Number | UID | Pass | 2FA | Cookies</code>)</span>
-          </label>
+          <label for="fc-creator-mode" style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Post-Signup Workflow Mode (2FA সহ নাকি সরাসরি Profile Pic)</label>
+          <select id="fc-creator-mode" style="margin-bottom:6px;">
+            <option value="with_2fa" selected>🔐 With 2FA + Profile Pic (Number | UID | Pass | 2FA | Cookies)</option>
+            <option value="no_2fa">⚡ Without 2FA — Direct Profile Pic (Number | UID | Pass | Cookies)</option>
+          </select>
+          <div id="fc-mode-hint" style="font-size:11px;color:#93c5fd;margin-bottom:10px;">Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic → Sheet → Auto Close</div>
 
           <label style="display:block;font-weight:600;margin-bottom:5px;font-size:12px;">Live Google Sheet Web App URL (Apps Script):</label>
           <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">

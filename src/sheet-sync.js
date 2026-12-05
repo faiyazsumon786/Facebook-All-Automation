@@ -327,6 +327,7 @@ module.exports = {
   LOCAL_CSV,
   LOCAL_JSON,
   REPORTS_JSON,
+  csvEscape,
   saveAccountLocally,
   pushToLiveSheet,
   testSheetWebhook,

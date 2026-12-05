@@ -8,12 +8,13 @@
     folder: 'reels-fc-folder',
     alwaysRandomUa: 'reels-fc-always-random-ua',
     autoFill: 'reels-fc-auto-fill',
-    warmupFirst: 'reels-fc-warmup-first',
+    warmupFirst: 'reels-fc-warmup-first-v2',
     password: 'reels-fc-password',
     phoneOtpList: 'reels-fc-phone-otp-list',
     autoPlus: 'reels-fc-auto-plus',
     parallel: 'reels-fc-parallel',
     auto2fa: 'reels-fc-auto-2fa',
+    creatorMode: 'reels-fc-creator-mode',
     sheetUrl: 'reels-fc-sheet-url',
     autoPic: 'reels-fc-auto-pic',
     picFolder: 'reels-fc-pic-folder',
@@ -109,10 +110,10 @@
     let phoneRaw = '';
     let otp = '';
 
-    if (/[|\t,:]/.test(raw)) {
-      const parts = raw.split(/[|\t,:]+/).map(s => s.trim()).filter(Boolean);
+    if (/[|\t,:;/]/.test(raw)) {
+      const parts = raw.split(/[|\t,:;/]+/).map(s => s.trim()).filter(Boolean);
       phoneRaw = parts[0] || '';
-      otp = parts[1] || '';
+      otp = (parts[1] || '').split(/\s+/)[0] || '';
     } else {
       const tokens = raw.split(/\s+/).filter(Boolean);
       if (tokens.length >= 2 && /^\d{4,8}$/.test(tokens[tokens.length - 1])) {
@@ -149,7 +150,7 @@
     const autoPlus = $('fc-auto-plus')?.checked !== false;
     const password = $('fc-password')?.value || '';
 
-    const auto2fa = $('fc-auto-2fa')?.checked !== false;
+    const auto2fa = getSelectedAuto2fa();
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
     const autoProfilePic = $('fc-auto-pic')?.checked !== false;
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
@@ -290,9 +291,16 @@
         updateParallel(1);
       }
 
-      const savedAuto2fa = localStorage.getItem(STORAGE_KEYS.auto2fa);
-      if ($('fc-auto-2fa') && savedAuto2fa !== null) {
-        $('fc-auto-2fa').checked = savedAuto2fa === 'true';
+      const modeEl = $('fc-creator-mode');
+      if (modeEl) {
+        const savedMode = localStorage.getItem(STORAGE_KEYS.creatorMode);
+        const legacyAuto2fa = localStorage.getItem(STORAGE_KEYS.auto2fa);
+        if (savedMode === 'no_2fa' || savedMode === 'with_2fa') {
+          modeEl.value = savedMode;
+        } else if (legacyAuto2fa !== null) {
+          modeEl.value = legacyAuto2fa === 'false' ? 'no_2fa' : 'with_2fa';
+        }
+        updateCreatorModeHint();
       }
 
       const savedSheetUrl = localStorage.getItem(STORAGE_KEYS.sheetUrl);
@@ -403,7 +411,7 @@
     const autoPlus = $('fc-auto-plus')?.checked !== false;
     const parallel = Math.min(10, Math.max(1, Math.round(Number($('fc-parallel')?.value) || 1)));
 
-    const auto2fa = $('fc-auto-2fa')?.checked !== false;
+    const auto2fa = getSelectedAuto2fa();
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
     const autoProfilePic = $('fc-auto-pic')?.checked !== false;
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
@@ -442,8 +450,15 @@
         warmupFirst,
         accounts: accounts.length ? accounts : [{ phone: '', otp: '' }],
         parallel,
+        screenBounds: {
+          x: Math.round(window.screen?.availLeft || 0),
+          y: Math.round(window.screen?.availTop || 0),
+          width: Math.round(window.screen?.availWidth || window.screen?.width || 1366),
+          height: Math.round(window.screen?.availHeight || window.screen?.height || 728)
+        },
         password,
         auto2fa,
+        autoExport: true,
         sheetUrl,
         autoProfilePic,
         profilePicFolder,
@@ -624,16 +639,14 @@
     const autoPic = $('fc-auto-pic')?.checked !== false;
     const aiFallback = $('fc-ai-pic-fallback')?.checked !== false;
 
-    if (!autoPic) {
+    if (!autoPic || (!folderPath && !aiFallback)) {
       preview.style.color = 'var(--muted)';
-      preview.textContent = 'Auto profile picture upload is disabled.';
+      preview.textContent = '⏭️ Profile Pic স্কিপ করা হবে — অ্যাকাউন্ট তৈরি শেষেই ব্রাউজার অটো ক্লোজ হবে।';
       return;
     }
     if (!folderPath) {
-      preview.style.color = aiFallback ? '#93c5fd' : '#fbbf24';
-      preview.textContent = aiFallback
-        ? '🤖 No folder selected — will download fresh AI portrait automatically.'
-        : '⚠️ Select a photo folder or enable AI backup portrait.';
+      preview.style.color = '#93c5fd';
+      preview.textContent = '🤖 ফোল্ডার সিলেক্ট নেই — ব্যাকআপ AI পোর্ট্রেট আপলোড করবে।';
       return;
     }
 
@@ -669,8 +682,27 @@
     if (picked && $('fc-pic-folder')) {
       $('fc-pic-folder').value = picked;
       try { localStorage.setItem(STORAGE_KEYS.picFolder, picked); } catch {}
+      if ($('fc-auto-pic') && !$('fc-auto-pic').checked) {
+        $('fc-auto-pic').checked = true;
+        try { localStorage.setItem(STORAGE_KEYS.autoPic, 'true'); } catch {}
+      }
       refreshPicFolderPreview();
     }
+  }
+
+  function getSelectedAuto2fa() {
+    if ($('fc-creator-mode')) return $('fc-creator-mode').value !== 'no_2fa';
+    return $('fc-auto-2fa')?.checked !== false;
+  }
+
+  function updateCreatorModeHint() {
+    const hint = $('fc-mode-hint');
+    if (!hint) return;
+    const isWith2fa = getSelectedAuto2fa();
+    hint.style.color = isWith2fa ? '#93c5fd' : '#fbbf24';
+    hint.textContent = isWith2fa
+      ? 'Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic → Sheet (Number | UID | Pass | 2FA | Cookies) → Auto Close'
+      : 'Flow: Signup → OTP → সরাসরি Profile Pic (2FA স্কিপ) → Sheet (Number | UID | Pass | Cookies) → Auto Close';
   }
 
   async function runManual2faForItem(btn) {
@@ -679,20 +711,22 @@
     const phone = btn.getAttribute('data-phone') || '';
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
     const password = $('fc-password')?.value || '';
+    const auto2fa = getSelectedAuto2fa();
     const autoProfilePic = $('fc-auto-pic')?.checked !== false;
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
     const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
 
     const prevText = btn.textContent;
     btn.disabled = true;
-    btn.textContent = '⏳ Running 2FA...';
-    appendLog(`[${profileName}] 🔐 Manual 2FA & Live Sheet sync started...`);
+    btn.textContent = auto2fa ? '⏳ Running 2FA...' : '⏳ Pic & Sheet...';
+    appendLog(`[${profileName}] ${auto2fa ? '🔐 Manual 2FA & Live Sheet sync started...' : '⚡ Manual Profile Pic & Sheet sync (No 2FA) started...'}`);
     try {
       const res = await apiPost('/fb-creator/run-2fa', {
         profileName,
         sheetUrl,
         password,
         phone,
+        auto2fa,
         autoProfilePic,
         profilePicFolder,
         aiPicFallback
@@ -809,12 +843,18 @@
       if (window.toast) window.toast('No report entries to copy!', true);
       return;
     }
-    const text = visible.map((r, idx) => (
-      `${idx + 1}. Number: ${r.number || 'N/A'} | OTP: ${r.otp || 'N/A'} | Status: ${r.status.toUpperCase()} | Stage: ${r.stage || '-'} | Reason: ${r.reason || '-'} | UID: ${r.uid || '-'} | Time: ${r.timestamp || '-'}`
-    )).join('\n');
+    const text = visible
+      .map((r) => {
+        const num = String(r.number || '').trim();
+        const otp = String(r.otp || '').trim();
+        if (!num && !otp) return '';
+        return otp ? `${num}|${otp}` : num;
+      })
+      .filter(Boolean)
+      .join('\n');
     try {
       await navigator.clipboard.writeText(text);
-      if (window.toast) window.toast(`Copied ${visible.length} report row(s)!`);
+      if (window.toast) window.toast(`Copied ${visible.length} Number|OTP row(s)!`);
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -822,7 +862,7 @@
       ta.select();
       document.execCommand('copy');
       ta.remove();
-      if (window.toast) window.toast(`Copied ${visible.length} report row(s)!`);
+      if (window.toast) window.toast(`Copied ${visible.length} Number|OTP row(s)!`);
     }
   }
 
@@ -970,7 +1010,12 @@
       });
 
       $('fc-pic-folder')?.addEventListener('input', (e) => {
-        try { localStorage.setItem(STORAGE_KEYS.picFolder, e.target.value); } catch {}
+        const val = e.target.value;
+        try { localStorage.setItem(STORAGE_KEYS.picFolder, val); } catch {}
+        if (val.trim() && $('fc-auto-pic') && !$('fc-auto-pic').checked) {
+          $('fc-auto-pic').checked = true;
+          try { localStorage.setItem(STORAGE_KEYS.autoPic, 'true'); } catch {}
+        }
         refreshPicFolderPreview();
       });
 
@@ -985,12 +1030,23 @@
           $('fc-pic-folder').value = '';
           try { localStorage.setItem(STORAGE_KEYS.picFolder, ''); } catch {}
         }
+        if ($('fc-ai-pic-fallback')) {
+          $('fc-ai-pic-fallback').checked = false;
+          try { localStorage.setItem(STORAGE_KEYS.aiPicFallback, 'false'); } catch {}
+        }
+        if ($('fc-auto-pic')) {
+          $('fc-auto-pic').checked = false;
+          try { localStorage.setItem(STORAGE_KEYS.autoPic, 'false'); } catch {}
+        }
         refreshPicFolderPreview();
-        $('fc-pic-folder')?.focus();
       });
 
-      $('fc-auto-2fa')?.addEventListener('change', (e) => {
-        try { localStorage.setItem(STORAGE_KEYS.auto2fa, e.target.checked); } catch {}
+      $('fc-creator-mode')?.addEventListener('change', (e) => {
+        try {
+          localStorage.setItem(STORAGE_KEYS.creatorMode, e.target.value);
+          localStorage.setItem(STORAGE_KEYS.auto2fa, String(e.target.value !== 'no_2fa'));
+        } catch {}
+        updateCreatorModeHint();
       });
 
       $('fc-sheet-url')?.addEventListener('input', (e) => {

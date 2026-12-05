@@ -1506,6 +1506,34 @@ async function init() {
     };
   }
   if ($('directory-move')) $('directory-move').onclick = moveSelectedToFolder;
+  const exportFolderAccounts = async (format) => {
+    const folder = $('directory-folder')?.value || '';
+    const params = new URLSearchParams({ format });
+    if (folder) params.set('folder', folder);
+    try {
+      const res = await fetch(`${API_BASE}/api/profiles/export?${params.toString()}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || 'Export failed');
+      }
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') || '';
+      const nameMatch = /filename="([^"]+)"/i.exec(disp);
+      const ext = format === 'csv' ? 'csv' : 'xlsx';
+      const safeName = (folder || 'All-Folders').replace(/[^A-Za-z0-9._-]+/g, '_');
+      const fileName = nameMatch ? nameMatch[1] : `Accounts-${safeName}-${new Date().toISOString().slice(0, 10)}.${ext}`;
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast(`Downloaded ${folder ? `folder "${folder}"` : 'all folders'} (${format.toUpperCase()})!`);
+    } catch (err) {
+      toast(err.message || 'Export failed', true);
+    }
+  };
+  if ($('btn-export-folder-excel')) $('btn-export-folder-excel').onclick = () => exportFolderAccounts('excel');
+  if ($('btn-export-folder-csv')) $('btn-export-folder-csv').onclick = () => exportFolderAccounts('csv');
   if ($('btn-save-folder')) $('btn-save-folder').onclick = saveFolder;
   $('directory-all').onchange = (e) => setChecked(directoryProfiles().map(p => p.name), e.target.checked);
   $('directory-rows').onchange = (e) => setChecked([e.target.dataset.name], e.target.checked);

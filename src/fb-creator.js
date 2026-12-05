@@ -6,7 +6,7 @@ const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession } = require('./manager');
 const { connectOverCDP } = require('./cdp');
-const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid } = require('./twofa-setup');
+const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState } = require('./twofa-setup');
 const { saveAccountLocally, pushToLiveSheet, saveCreatorReportEntry } = require('./sheet-sync');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { storageRoot } = require('./storage');
@@ -159,7 +159,7 @@ async function dismissCookieBanner(page) {
   return false;
 }
 
-const FB_SIGNUP_URL = 'https://www.facebook.com/reg/?entry_point=login';
+const FB_SIGNUP_URL = 'https://www.facebook.com/reg/';
 
 async function locateNameInputs(page) {
   return page.evaluate(`(() => {
@@ -677,10 +677,43 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
   return rect.text || 'Button';
 }
 
+async function verifyCreatedSessionOnHomepage(page, log) {
+  log('🔄 Verifying via facebook.com whether the account was actually created despite the notice...');
+  await page.waitForTimeout(700);
+  await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 14000 }).catch(() => {});
+  await page.waitForTimeout(1200);
+
+  const checkDeadline = Date.now() + 9000;
+  let attempts = 0;
+  while (Date.now() < checkDeadline) {
+    attempts++;
+    const { uid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
+    const cur = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 3500).catch(() => ({ url: '', lower: '' }));
+
+    if (isCheckpointState(cur.url, cur.lower)) {
+      return { status: 'checkpoint', uid: uid || '' };
+    }
+    const stillRejected = /confirmemail|\/confirm_?code|\/verify|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
+    if (uid && /^\d+$/.test(uid) && !stillRejected) {
+      return { status: 'created', uid };
+    }
+    if (attempts >= 3 && stillRejected && cur.lower.includes('enter the confirmation code')) {
+      return { status: 'rejected', uid: '' };
+    }
+    await page.waitForTimeout(900);
+  }
+  return { status: 'rejected', uid: '' };
+}
+
 async function waitAndFillOtp(page, job, log) {
   const deadline = Date.now() + 180000;
   let waitedLogged = false;
   let captchaLogged = false;
+  let captchaStreak = 0;
+  let formErrorStreak = 0;
   let formErrorLogged = '';
 
   while (Date.now() < deadline) {
@@ -694,8 +727,8 @@ async function waitAndFillOtp(page, job, log) {
       const lower = bodyText.toLowerCase();
       const hasFirst = !!document.querySelector('[data-fc-target="first"]');
       const hasPass = !!document.querySelector('[data-fc-target="password"]');
-      const isConfirmScreen =
-        /confirm|code|checkpoint|verify/i.test(url) ||
+      const hasOtpField = !!document.querySelector('input[name="code"], input[id="code_in_cliff"], input[autocomplete="one-time-code"]');
+      const hasOtpWords =
         lower.includes('confirmation code') ||
         lower.includes('enter the code') ||
         lower.includes('enter code') ||
@@ -703,39 +736,81 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes('enter the 5-digit') ||
         lower.includes('enter the 6-digit') ||
         lower.includes('fb-') ||
-        lower.includes('check your sms') ||
-        !!document.querySelector('input[name="code"], input[id="code_in_cliff"], input[autocomplete="one-time-code"]');
+        lower.includes('check your sms');
 
-      const isCaptcha = lower.includes("confirm you're human") || lower.includes('security check') || lower.includes('captcha') || lower.includes('choose all images');
+      const isCaptcha =
+        lower.includes("confirm you're human") ||
+        lower.includes('security check') ||
+        lower.includes('captcha') ||
+        lower.includes('choose all images') ||
+        lower.includes('we suspended your account') ||
+        lower.includes('your account has been suspended') ||
+        lower.includes('your account has been disabled') ||
+        lower.includes("help us confirm it's you") ||
+        (/\\/checkpoint(\\/|\\?|$)/i.test(url) && !hasOtpField && !hasOtpWords);
+
+      const isConfirmScreen =
+        !isCaptcha && (
+          /confirm|code|checkpoint|verify/i.test(url) ||
+          hasOtpWords ||
+          hasOtpField
+        );
 
       let formError = '';
-      if (hasFirst && hasPass && !isConfirmScreen) {
-        const errNodes = Array.from(document.querySelectorAll('[role="alert"], [id*="error"], div[style*="color"], span'));
+      if (!isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(url) || (hasFirst && hasPass))) {
+        const errRe = /recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|please enter a valid mobile|enter a valid mobile|valid mobile number|enter a valid phone|valid phone number|invalid mobile|invalid phone|incorrect phone|incorrect number|password must|try another|cannot create|can't create an account|unable to create|create a new account later|too many attempts|please try again later/i;
+        const candidates = [];
+        const errNodes = Array.from(document.querySelectorAll('[role="alert"], [aria-live], [id*="error"], div[style*="color"], span, div, p'));
         for (const n of errNodes) {
-          const t = (n.innerText || '').trim();
-          if (t && t.length > 10 && t.length < 180 && /valid mobile|enter a valid|password must|try another|already in use|cannot create/i.test(t)) {
-            formError = t;
-            break;
+          if (!n.offsetWidth && !n.offsetHeight) continue;
+          const t = (n.innerText || '').replace(/\\s+/g, ' ').trim();
+          if (t && t.length >= 12 && t.length <= 240 && errRe.test(t)) {
+            candidates.push(t);
           }
+        }
+        if (candidates.length) {
+          candidates.sort((a, b) => a.length - b.length);
+          formError = candidates[0];
         }
       }
 
       return { url, isConfirmScreen, isCaptcha, formError };
     })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '' }));
 
-    if (screenState.formError && screenState.formError !== formErrorLogged) {
-      formErrorLogged = screenState.formError;
-      job.failStage = 'Signup Form';
-      job.failReason = `Facebook error: ${screenState.formError}`;
-      log(`⚠️ Facebook form notice: ${screenState.formError}`);
+    if (screenState.formError) {
+      formErrorStreak++;
+      if (screenState.formError !== formErrorLogged) {
+        formErrorLogged = screenState.formError;
+        const isNumberErr = /phone|mobile|number|recently used|different account|already in use|already registered|already an account|associated/i.test(formErrorLogged);
+        job.failStage = isNumberErr ? 'Number Rejected' : 'Signup Form';
+        job.failReason = formErrorLogged;
+        log(`⛔ ${job.failStage}: ${formErrorLogged}`);
+      }
+      if (formErrorStreak >= 3) {
+        job.hitFormError = true;
+        return false;
+      }
+      await page.waitForTimeout(1000);
+      continue;
     }
+    formErrorStreak = 0;
 
-    if (screenState.isCaptcha && !captchaLogged) {
-      captchaLogged = true;
-      job.failStage = 'Checkpoint / Captcha';
-      job.failReason = 'Security Check / "Confirm you\'re human" captcha appeared.';
-      log('⚠️ Security/Captcha check detected — please solve it in Chrome. Waiting to enter OTP once verification appears...');
+    if (screenState.isCaptcha) {
+      captchaStreak++;
+      if (!captchaLogged) {
+        captchaLogged = true;
+        job.failStage = 'Checkpoint';
+        job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+        log('⛔ Facebook Checkpoint / Captcha detected — verifying before closing browser...');
+      }
+      if (captchaStreak >= 5) {
+        job.hitCheckpoint = true;
+        return false;
+      }
+      await page.waitForTimeout(1000);
+      continue;
     }
+    captchaStreak = 0;
 
     if (screenState.isConfirmScreen) {
       const otpInput = await locateInputByMeta(page, {
@@ -781,7 +856,7 @@ async function waitAndFillOtp(page, job, log) {
             log(`✅ OTP "${currentOtp}" entered${clickedBtn ? ` & clicked "${clickedBtn}"` : ''}! Waiting for Facebook confirmation to finish...`);
 
             // Wait until Facebook finishes verifying the OTP and redirects off confirmemail/code screen
-            const confirmDeadline = Date.now() + 22000;
+            const confirmDeadline = Date.now() + 32000;
             let confirmed = false;
             while (Date.now() < confirmDeadline && !job.controller.signal.aborted) {
               await page.waitForTimeout(1000);
@@ -792,15 +867,55 @@ async function waitAndFillOtp(page, job, log) {
                   txt.includes('enter the confirmation code') ||
                   txt.includes('to confirm your account') ||
                   txt.includes('enter the 5-digit code');
-                const hasOtpError = txt.includes("doesn't match") || txt.includes('invalid code') || txt.includes('incorrect code') || txt.includes('try again');
-                return { u, stillOnConfirm, hasOtpError };
-              })()`).catch(() => ({ u: '', stillOnConfirm: true, hasOtpError: false }));
+                const numRejectedRe = /recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|cannot create/i;
+                let numberErrText = '';
+                if (numRejectedRe.test(txt)) {
+                  const nodes = Array.from(document.querySelectorAll('[role="alert"], [aria-live], [id*="error"], div[style*="color"], span, div, p'));
+                  const hits = [];
+                  for (const n of nodes) {
+                    if (!n.offsetWidth && !n.offsetHeight) continue;
+                    const t = (n.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (t && t.length >= 12 && t.length <= 240 && numRejectedRe.test(t)) hits.push(t);
+                  }
+                  hits.sort((a, b) => a.length - b.length);
+                  numberErrText = hits[0] || 'Phone number recently used to verify a different account.';
+                }
+                const hasOtpError =
+                  txt.includes("doesn't match") ||
+                  txt.includes('is invalid') ||
+                  txt.includes('has expired') ||
+                  txt.includes('invalid code') ||
+                  txt.includes('incorrect code') ||
+                  txt.includes("isn't valid") ||
+                  txt.includes('try again');
+                return { u, stillOnConfirm, hasOtpError, numberErrText };
+              })()`).catch(() => ({ u: '', stillOnConfirm: true, hasOtpError: false, numberErrText: '' }));
 
-              if (postState.hasOtpError) {
-                job.failStage = 'OTP Verification';
-                job.failReason = `OTP "${currentOtp}" rejected by Facebook (invalid, expired, or didn't match).`;
-                log('⚠️ Facebook flagged the confirmation code — check/re-enter the code in Chrome.');
-                break;
+              if (postState.numberErrText || postState.hasOtpError) {
+                const isNumReject = !!postState.numberErrText;
+                const noticeLabel = isNumReject
+                  ? `"${postState.numberErrText}"`
+                  : `OTP "${currentOtp}" invalid/expired`;
+                log(`⚠️ Facebook showed ${noticeLabel} on confirmemail — checking if account actually created...`);
+
+                const verified = await verifyCreatedSessionOnHomepage(page, log);
+                if (verified.status === 'created') {
+                  log(`✅ Confirmed: ID WAS created (UID: ${verified.uid})! Continuing automatically...`);
+                  return true;
+                }
+                if (verified.status === 'checkpoint') {
+                  job.failStage = 'Checkpoint';
+                  job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+                  job.hitCheckpoint = true;
+                  return false;
+                }
+                job.failStage = isNumReject ? 'Number Rejected' : 'OTP Invalid / Expired';
+                job.failReason = isNumReject
+                  ? postState.numberErrText
+                  : `OTP "${currentOtp}" is invalid or has expired.`;
+                job.hitFormError = true;
+                log(`⛔ Account was NOT created (${job.failReason}) — closing browser...`);
+                return false;
               }
 
               // If Facebook shows "Account Confirmed" dialog with "OK", click OK to enter facebook.com
@@ -850,7 +965,73 @@ async function waitAndFillOtp(page, job, log) {
   return false;
 }
 
-async function runSingleAccountItem(job, item, parsedProxy) {
+async function closeCreatorBrowser(page, connection, profileName) {
+  try { page?.session?.close?.(); } catch {}
+  try { connection?.browser?.session?.close?.(); } catch {}
+  await new Promise(r => setTimeout(r, 400));
+  if (profileName) {
+    await stopProfile(profileName).catch(() => {});
+  }
+}
+
+async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, uid = '', stage = 'Checkpoint', reason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").', page, connection, log }) {
+  item.failStage = stage;
+  item.failReason = reason;
+  log(`⛔ [${stage}] ${reason}${uid ? ` (UID: ${uid})` : ''} — closing browser "${finalName}" cleanly...`);
+
+  saveCreatorReportEntry({
+    number: cleanPhone.replace(/^\+/, ''),
+    otp: item.otp,
+    femaleName: item.femaleName,
+    profileName: finalName,
+    uid: uid || item.uid || '',
+    status: 'failed',
+    stage,
+    reason
+  });
+  item.state = 'failed';
+  item.error = reason;
+  job.failed++;
+  await closeCreatorBrowser(page, connection, finalName);
+}
+
+function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds = null) {
+  if (totalSlots <= 1) return null;
+  const sx = Number.isFinite(Number(screenBounds?.x)) ? Number(screenBounds.x) : 0;
+  const sy = Number.isFinite(Number(screenBounds?.y)) ? Number(screenBounds.y) : 0;
+  const sw = Math.max(800, Number(screenBounds?.width) || 1366);
+  const sh = Math.max(540, Number(screenBounds?.height) || 728);
+
+  const cols = totalSlots <= 3
+    ? totalSlots
+    : (totalSlots <= 6 ? Math.ceil(totalSlots / 2) : (totalSlots <= 8 ? 4 : Math.ceil(totalSlots / 2)));
+  const rows = Math.ceil(totalSlots / cols);
+
+  const gap = 4;
+  const tileH = Math.floor((sh - gap * (rows - 1)) / rows);
+  const rawTileW = Math.floor((sw - gap * (cols - 1)) / cols);
+  // Chromium desktop on Windows clamps minimum width around ~500px; keep rightmost tile inside screen
+  const effectiveW = Math.max(rawTileW, Math.min(500, sw));
+
+  const slot = Math.max(0, slotIndex % totalSlots);
+  const col = slot % cols;
+  const row = Math.floor(slot / cols);
+
+  let x;
+  if (rawTileW >= 500 || cols === 1) {
+    x = sx + col * (rawTileW + gap);
+  } else {
+    const maxStartX = sx + Math.max(0, sw - effectiveW);
+    x = Math.round(sx + (col * (maxStartX - sx)) / (cols - 1));
+  }
+  const y = sy + row * (tileH + gap);
+  const width = (rawTileW >= 500 && col === cols - 1) ? Math.max(360, (sx + sw) - x) : rawTileW;
+  const height = row === rows - 1 ? Math.max(300, (sy + sh) - y) : tileH;
+
+  return { x, y, width, height };
+}
+
+async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1 } = {}) {
   const {
     platform = 'Windows',
     alwaysRandomUa = true,
@@ -859,12 +1040,14 @@ async function runSingleAccountItem(job, item, parsedProxy) {
     autoFill = true,
     warmupFirst = true,
     auto2fa = true,
+    autoExport = true,
     autoProfilePic = false,
     profilePicFolder = '',
     aiPicFallback = true,
     sheetUrl = '',
     customFirstName = '',
     customLastName = '',
+    screenBounds = null,
     password = ''
   } = job.payload;
 
@@ -932,11 +1115,23 @@ async function runSingleAccountItem(job, item, parsedProxy) {
 
     // 4. Launch Chrome Browser with Proxy, Matched Timezone/Geo & Random UA
     const initialUrl = warmupFirst !== false ? 'https://www.facebook.com/' : FB_SIGNUP_URL;
-    log('Launching Chrome browser window with proxy & geo-matched fingerprint...');
-    await startProfile(finalName, {
-      startMaximized: true,
-      openUrl: initialUrl
-    });
+    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds);
+    log(tileBounds
+      ? `Launching Chrome browser window [Slot ${slotIndex + 1}/${parallelSlots}: ${tileBounds.width}x${tileBounds.height} @ ${tileBounds.x},${tileBounds.y}]...`
+      : 'Launching Chrome browser window with proxy & geo-matched fingerprint...');
+    await startProfile(finalName, tileBounds
+      ? {
+          startMaximized: false,
+          ephemeralDebugPort: true,
+          windowOverride: { width: tileBounds.width, height: tileBounds.height },
+          windowPosition: { x: tileBounds.x, y: tileBounds.y },
+          openUrl: initialUrl
+        }
+      : {
+          startMaximized: true,
+          openUrl: initialUrl
+        }
+    );
 
     if (job.controller.signal.aborted) {
       throw new Error('Cancelled by user');
@@ -951,28 +1146,47 @@ async function runSingleAccountItem(job, item, parsedProxy) {
     page = connection.page || await connection.context.newPage();
 
     await page.forceActive().catch(() => {});
-    if (typeof page.setWindowState === 'function') {
+    if (tileBounds && typeof page.setWindowBounds === 'function') {
+      await page.setWindowBounds({
+        left: tileBounds.x,
+        top: tileBounds.y,
+        width: tileBounds.width,
+        height: tileBounds.height,
+        windowState: 'normal'
+      }).catch(() => {});
+    } else if (typeof page.setWindowState === 'function') {
       await page.setWindowState('maximized').catch(() => {});
     }
 
     if (warmupFirst !== false) {
       log('Warming up facebook.com homepage (building initial cookies)...');
-      await page.waitForTimeout(2400 + Math.floor(Math.random() * 1400));
-      if (typeof page.mouseMove === 'function') {
-        await page.mouseMove(300 + Math.floor(Math.random() * 350), 240 + Math.floor(Math.random() * 200));
+      // Smart wait: proceed as soon as homepage interactive buttons render (up to 2.5s)
+      const warmDeadline = Date.now() + 2500;
+      let clickedBtn = null;
+      while (Date.now() < warmDeadline) {
+        if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+        await dismissCookieBanner(page);
+        clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account'], ['create new account']);
+        if (clickedBtn) break;
+        await page.waitForTimeout(350);
       }
-      await dismissCookieBanner(page);
-      // Try clicking "Create new account" from homepage, fallback cleanly to signup URL
-      const clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account'], ['create new account']);
+      if (typeof page.mouseMove === 'function') {
+        await page.mouseMove(300 + Math.floor(Math.random() * 350), 240 + Math.floor(Math.random() * 200)).catch(() => {});
+      }
       if (clickedBtn) {
         log(`Clicked "${clickedBtn}" on homepage...`);
-        await page.waitForTimeout(3000);
+        const formDeadline = Date.now() + 2200;
+        while (Date.now() < formDeadline) {
+          const check = await locateNameInputs(page);
+          if (check && check.found) break;
+          await page.waitForTimeout(350);
+        }
       }
       const alreadyForm = await locateNameInputs(page);
       if (!alreadyForm || !alreadyForm.found) {
         log(`Opening signup page: ${FB_SIGNUP_URL}`);
         await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(1200);
+        await page.waitForTimeout(450);
       }
     } else {
       log(`Opening signup page: ${FB_SIGNUP_URL}`);
@@ -980,7 +1194,7 @@ async function runSingleAccountItem(job, item, parsedProxy) {
       if (!currentUrl || (!currentUrl.includes('/reg') && !currentUrl.includes('/r.php'))) {
         await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
       }
-      await page.waitForTimeout(1200);
+      await page.waitForTimeout(450);
     }
 
     if (autoFill === false) {
@@ -1085,7 +1299,10 @@ async function runSingleAccountItem(job, item, parsedProxy) {
     }
 
     // 11. Submit & Handle OTP Verification
+    let reportEntrySaved = false;
     let otpFinished = false;
+    let hitCheckpointDuringSignup = false;
+    let hitFormErrorDuringSignup = false;
     if (phoneOk && passOk) {
       await page.waitForTimeout(400 + Math.floor(Math.random() * 250));
       log('Clicking Submit / Sign Up button...');
@@ -1100,9 +1317,33 @@ async function runSingleAccountItem(job, item, parsedProxy) {
           set failStage(v) { item.failStage = v; },
           get failStage() { return item.failStage; },
           set failReason(v) { item.failReason = v; },
-          get failReason() { return item.failReason; }
+          get failReason() { return item.failReason; },
+          set hitCheckpoint(v) { hitCheckpointDuringSignup = !!v; },
+          get hitCheckpoint() { return hitCheckpointDuringSignup; },
+          set hitFormError(v) { hitFormErrorDuringSignup = !!v; },
+          get hitFormError() { return hitFormErrorDuringSignup; }
         };
         otpFinished = await waitAndFillOtp(page, otpProxyJob, log);
+        if (!otpFinished && (hitCheckpointDuringSignup || hitFormErrorDuringSignup)) {
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: item.uid || '',
+            stage: hitCheckpointDuringSignup ? 'Checkpoint' : (item.failStage || 'Number Rejected'),
+            reason: item.failReason || (hitCheckpointDuringSignup
+              ? 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").'
+              : 'Number rejected by Facebook signup form.'),
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
       } else {
         item.failStage = 'Signup Form';
         item.failReason = 'Could not find Submit / Sign Up button on signup page.';
@@ -1116,37 +1357,98 @@ async function runSingleAccountItem(job, item, parsedProxy) {
       log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female". Browser left OPEN.`);
     }
 
-    let reportEntrySaved = false;
-
-    // 12. Auto-Enable 2FA on Accounts Center & Save to Live Sheet (Number | UID | Pass | 2FA | Cookies)
-    if (auto2fa !== false && (otpFinished || (phoneOk && passOk))) {
-      log('Waiting for confirmed logged-in Facebook session before 2FA setup...');
-      const loginInfo = await waitForLoggedInCookie(page, log, 120000);
+    // 12. Post-Login Automation: With 2FA OR Without 2FA (Optional Profile Pic + Export to Sheet)
+    const shouldExport = autoExport !== false;
+    const shouldRun2fa = auto2fa !== false;
+    const hasPicFolder = !!(profilePicFolder && String(profilePicFolder).trim());
+    const shouldUploadPic = autoProfilePic !== false && (hasPicFolder || aiPicFallback !== false);
+    if (shouldExport && (otpFinished || (phoneOk && passOk))) {
+      log(`Waiting for confirmed logged-in Facebook session before ${shouldRun2fa ? '2FA setup' : (shouldUploadPic ? 'Profile Pic & Export' : 'Sheet Export')}...`);
+      const loginInfo = await waitForLoggedInCookie(page, log, 120000, {
+        failFastOnCheckpoint: true,
+        auto2fa: shouldRun2fa
+      });
       if (loginInfo.ok && loginInfo.uid) {
         item.uid = loginInfo.uid;
         job.uid = loginInfo.uid;
-        log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before opening 2FA link...`);
+        log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
         await clickButtonByTexts(page, ['ok', 'not now'], ['ok']).catch(() => {});
-        const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
-        if (!/\/\/(www|web)\.facebook\.com\//i.test(curHostUrl)) {
-          await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
+        if (shouldRun2fa || !shouldUploadPic) {
+          const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
+          if (!/\/\/(www|web)\.facebook\.com\//i.test(curHostUrl)) {
+            await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
+          }
+          await page.waitForTimeout(shouldRun2fa ? 1100 : 500);
+        } else {
+          await page.waitForTimeout(450);
         }
-        await page.waitForTimeout(1400);
 
-        const twofaRes = await enableTwoFactorAndExport(page, {
-          password: cleanPassword,
-          log,
-          signal: job.controller.signal
-        });
+        let twofaRes = {
+          ok: true,
+          verified: true,
+          twoFactorSecret: '',
+          uid: loginInfo.uid,
+          cookies: loginInfo.cookies
+        };
+        if (shouldRun2fa) {
+          twofaRes = await enableTwoFactorAndExport(page, {
+            password: cleanPassword,
+            log,
+            signal: job.controller.signal
+          });
+          if (twofaRes && twofaRes.checkpoint) {
+            await handleFatalFailureAndClose({
+              item,
+              job,
+              cleanPhone,
+              finalName,
+              uid: twofaRes.uid || loginInfo.uid,
+              stage: 'Checkpoint',
+              reason: 'Account hit Facebook Checkpoint during 2FA setup.',
+              page,
+              connection,
+              log
+            });
+            page = null;
+            connection = null;
+            reportEntrySaved = true;
+            return;
+          }
+        } else {
+          log(`⚡ Without-2FA Mode active: skipping Accounts Center 2FA — ${shouldUploadPic ? 'going directly to Profile Pic & Export' : 'saving session & closing'}...`);
+        }
 
-        const picRes = await maybeUploadProfilePicture(page, {
-          uid: twofaRes.uid || loginInfo.uid,
-          autoProfilePic,
-          profilePicFolder,
-          aiPicFallback,
-          log,
-          signal: job.controller.signal
-        });
+        let picRes = { ok: false, skipped: true };
+        if (shouldUploadPic) {
+          picRes = await maybeUploadProfilePicture(page, {
+            uid: twofaRes.uid || loginInfo.uid,
+            autoProfilePic,
+            profilePicFolder,
+            aiPicFallback,
+            log,
+            signal: job.controller.signal
+          });
+        } else {
+          log('⏭️ Profile Pic skipped (disabled or no folder selected) — proceeding directly to save & close browser...');
+        }
+        if (picRes && picRes.checkpoint) {
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: twofaRes.uid || loginInfo.uid,
+            stage: 'Checkpoint',
+            reason: 'Account hit Facebook Checkpoint on profile page.',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
 
         const freshSession = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
         const finalUid = freshSession.uid || twofaRes.uid || loginInfo.uid;
@@ -1197,10 +1499,11 @@ async function runSingleAccountItem(job, item, parsedProxy) {
         }
 
         const issueNotes = [];
-        if (!finalSecret || !twofaRes.verified) issueNotes.push('2FA incomplete');
+        if (shouldRun2fa && (!finalSecret || !twofaRes.verified)) issueNotes.push('2FA incomplete');
         if (autoProfilePic && picRes && !picRes.skipped && !picRes.ok) {
           issueNotes.push(`Profile pic: ${picRes.message || 'not uploaded'}`);
         }
+        const picSummaryLabel = picRes && !picRes.skipped && picRes.ok ? 'Profile Pic uploaded' : 'Profile Pic skipped';
         saveCreatorReportEntry({
           number: cleanNumForSheet || cleanPhone,
           otp: item.otp,
@@ -1209,35 +1512,55 @@ async function runSingleAccountItem(job, item, parsedProxy) {
           uid: finalUid,
           twoFactor: finalSecret,
           status: issueNotes.length ? 'partial' : 'success',
-          stage: issueNotes.length ? '2FA / Profile Pic' : 'Complete',
+          stage: issueNotes.length ? (shouldRun2fa ? '2FA / Profile Pic' : 'Profile Pic') : (shouldRun2fa ? 'Complete' : 'Complete (No 2FA)'),
           reason: issueNotes.length
             ? `Account created (UID ${finalUid}), note: ${issueNotes.join('; ')}`
-            : `Account created, 2FA verified (${finalSecret}) & saved cleanly.`
+            : (shouldRun2fa
+                ? `Account created, 2FA verified (${finalSecret}), ${picSummaryLabel} & saved cleanly.`
+                : `Account created (UID ${finalUid}), ${picSummaryLabel} (Without 2FA) & saved cleanly.`)
         });
         reportEntrySaved = true;
 
         if (!issueNotes.length) {
-          log(`🔒 Profile pic & 2FA finished cleanly — closing browser "${finalName}"...`);
-          try { page?.session?.close?.(); } catch {}
-          try { connection?.browser?.session?.close?.(); } catch {}
+          const doneLabel = shouldRun2fa
+            ? (picRes?.skipped ? '2FA & Export (Profile Pic skipped)' : 'Profile pic & 2FA')
+            : (picRes?.skipped ? 'Account & Export (No 2FA / No Profile Pic)' : 'Profile pic & Export (No 2FA)');
+          log(`🔒 ${doneLabel} finished cleanly — closing browser "${finalName}"...`);
+          await closeCreatorBrowser(page, connection, finalName);
           page = null;
           connection = null;
-          await new Promise(r => setTimeout(r, 500));
-          await stopProfile(finalName).catch(() => {});
         } else {
           log(`ℹ️ Leaving browser "${finalName}" open for inspection (${issueNotes.join('; ')}).`);
         }
       } else {
+        if (loginInfo.lastState === 'checkpoint') {
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: loginInfo.uid || '',
+            stage: 'Checkpoint',
+            reason: 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
+
         const failReasonByState = {
-          checkpoint: 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").',
           confirmemail: 'Stuck on confirmemail.php — number/OTP confirmation did not succeed.',
           reg_or_login: item.failReason || 'Stuck on signup/login page — Facebook did not accept account creation.',
           no_cookie: item.failReason || 'No logged-in c_user cookie received (number rejected or checkpoint).'
         };
         const exactReason = failReasonByState[loginInfo.lastState] || item.failReason || 'Account login could not be confirmed.';
-        item.failStage = loginInfo.lastState === 'checkpoint' ? 'Checkpoint' : (item.failStage || 'Account Confirmation');
+        item.failStage = item.failStage || 'Account Confirmation';
         item.failReason = exactReason;
-        log(`⚠️ ${exactReason} (Click "🔐 2FA & Sheet" after completing manually in Chrome.)`);
+        log(`⚠️ ${exactReason} (Click "${shouldRun2fa ? '🔐 2FA & Sheet' : '⚡ Pic & Sheet'}" after completing manually in Chrome.)`);
 
         saveCreatorReportEntry({
           number: cleanPhone.replace(/^\+/, ''),
@@ -1320,15 +1643,15 @@ async function executeFbCreatorJob(job) {
 
     logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)...`);
 
-    const worker = async () => {
+    const worker = async (slotIndex) => {
       while (!job.controller.signal.aborted && cursor < items.length) {
         const current = items[cursor++];
         if (!current) break;
-        await runSingleAccountItem(job, current, parsedProxy);
+        await runSingleAccountItem(job, current, parsedProxy, { slotIndex, parallelSlots: limit });
       }
     };
 
-    await Promise.all(Array.from({ length: limit }, () => worker()));
+    await Promise.all(Array.from({ length: limit }, (_, slotIdx) => worker(slotIdx)));
 
     if (job.controller.signal.aborted) {
       job.state = 'cancelled';
@@ -1359,20 +1682,29 @@ function startFbCreatorJob(payload) {
     ? payload.accounts
     : [{ phone: payload?.phone || '', otp: payload?.otp || '' }];
 
-  const items = rawAccounts.map((acc, i) => ({
-    index: i + 1,
-    phone: String(acc?.phone || '').trim(),
-    otp: String(acc?.otp || '').trim(),
-    profileName: null,
-    uid: null,
-    twoFactorSecret: null,
-    sheetSynced: false,
-    femaleName: null,
-    birthday: null,
-    userAgent: null,
-    state: 'queued',
-    error: null
-  }));
+  const items = rawAccounts.map((acc, i) => {
+    let rawPhone = String(acc?.phone || '').trim();
+    let rawOtp = String(acc?.otp || '').trim();
+    if (!rawOtp && /[|\t,:;/]/.test(rawPhone)) {
+      const parts = rawPhone.split(/[|\t,:;/]+/).map(s => s.trim()).filter(Boolean);
+      rawPhone = parts[0] || '';
+      rawOtp = (parts[1] || '').split(/\s+/)[0] || '';
+    }
+    return {
+      index: i + 1,
+      phone: rawPhone,
+      otp: rawOtp,
+      profileName: null,
+      uid: null,
+      twoFactorSecret: null,
+      sheetSynced: false,
+      femaleName: null,
+      birthday: null,
+      userAgent: null,
+      state: 'queued',
+      error: null
+    };
+  });
 
   const parallel = Math.min(10, Math.max(1, Math.floor(Number(payload?.parallel) || 1)));
   const jobId = 'fc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -1462,14 +1794,14 @@ async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profi
 
   let picked = null;
   try {
-    await page.waitForTimeout(700);
+    await page.waitForTimeout(250);
     picked = await pickAndPrepareProfilePic({
       picFolder: profilePicFolder,
       aiFallback: aiPicFallback !== false,
       log
     });
     if (!picked || !picked.filePath) {
-      return { ok: false, message: 'No profile image available' };
+      return { ok: false, skipped: true, message: 'No profile image available' };
     }
     const res = await uploadFacebookProfilePicture(page, picked.filePath, { uid, log, signal });
     if (!res?.ok && picked.source === 'local') {
@@ -1490,7 +1822,7 @@ async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profi
 /**
  * Runs 2FA setup + Cookie/UID export + Live Google Sheet sync on an existing/open profile.
  */
-async function run2faAndExportForProfile(profileName, { sheetUrl = '', password = '', phone = '', autoProfilePic = false, profilePicFolder = '', aiPicFallback = true } = {}) {
+async function run2faAndExportForProfile(profileName, { sheetUrl = '', password = '', phone = '', auto2fa = true, autoProfilePic = false, profilePicFolder = '', aiPicFallback = true } = {}) {
   const profile = loadProfile(profileName);
   const effectivePass = String(password || profile.password || '');
   const effectivePhone = String(phone || profile.phone || '').replace(/^\+/, '');
@@ -1520,7 +1852,17 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
     await page.forceActive().catch(() => {});
 
     let twofaRes = null;
-    if (profile.twoFactorSecret) {
+    if (auto2fa === false) {
+      log('⚡ Without-2FA Mode active: skipping 2FA setup — moving to Profile Pic & Sheet sync...');
+      const cur = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+      twofaRes = {
+        ok: true,
+        verified: true,
+        twoFactorSecret: profile.twoFactorSecret || '',
+        uid: cur.uid || profile.uid || '',
+        cookies: cur.cookies || profile.importCookie || ''
+      };
+    } else if (profile.twoFactorSecret) {
       log(`🔑 2FA already active on profile (${profile.twoFactorSecret}) — skipping duplicate setup.`);
       const cur = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
       twofaRes = {
