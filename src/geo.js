@@ -140,10 +140,11 @@ const geoCache = new Map();
 
 function inferCountryFromProxy(proxyUrl) {
   if (!proxyUrl) return null;
-  const m = /(?:country[-_=:]|geo[-_=:])([a-z]{2})\b/i.exec(String(proxyUrl));
+  const m = /(?:country|geo|cc|region|loc)[-_=:]([a-z]{2})\b/i.exec(String(proxyUrl));
   if (!m) return null;
-  const code = m[1].toUpperCase();
-  return COUNTRY_DEFAULTS[code] || (LOCALES[code] ? { countryCode: code, locale: LOCALES[code], timezone: 'UTC', geolocation: null } : null);
+  const rawCode = m[1].toUpperCase();
+  const code = rawCode === 'UK' ? 'GB' : rawCode;
+  return COUNTRY_DEFAULTS[code] || (LOCALES[code] ? { countryCode: code, locale: LOCALES[code], timezone: 'UTC', geolocation: null } : { countryCode: code, locale: 'en-US', timezone: 'UTC', geolocation: null });
 }
 
 async function fetchIpInfo(proxyUrl, timeoutMs = 3500) {
@@ -232,4 +233,36 @@ async function resolveGeo(profile) {
   }
 }
 
-module.exports = { resolveGeo, parseProxy };
+async function inspectProxyLocation(proxyInput) {
+  let proxyStr = null;
+  try {
+    const proxy = parseProxy(proxyInput);
+    proxyStr = proxy ? proxy.toString() : null;
+    if (!proxyStr) return { ok: false, error: 'Empty proxy' };
+    const info = await fetchIpInfo(proxyStr, 6000);
+    if (info && info.status === 'success') {
+      return {
+        ok: true,
+        countryCode: info.countryCode || '',
+        city: info.city || '',
+        timezone: info.timezone || '',
+        ip: info.query || ''
+      };
+    }
+    const inferred = inferCountryFromProxy(proxyStr);
+    return {
+      ok: false,
+      inferredCode: inferred?.countryCode || '',
+      error: 'Could not detect proxy IP location'
+    };
+  } catch (err) {
+    const inferred = inferCountryFromProxy(proxyStr);
+    return {
+      ok: false,
+      inferredCode: inferred?.countryCode || '',
+      error: err.message || 'Proxy check failed'
+    };
+  }
+}
+
+module.exports = { resolveGeo, parseProxy, inferCountryFromProxy, inspectProxyLocation };

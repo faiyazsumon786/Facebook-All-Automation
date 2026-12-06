@@ -4,6 +4,7 @@
   const STORAGE_KEYS = {
     proxyString: 'reels-fc-proxy-string',
     proxyScheme: 'reels-fc-proxy-scheme',
+    stickySession: 'reels-fc-sticky-session',
     platform: 'reels-fc-platform',
     folder: 'reels-fc-folder',
     alwaysRandomUa: 'reels-fc-always-random-ua',
@@ -170,6 +171,70 @@
     previewEl.innerHTML = `📋 <b>${accounts.length}</b> account(s) queued (<b>${otpCount}</b> with OTP) · First: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}`;
   }
 
+  let proxyGeoCache = { key: '', status: '', data: null };
+  let proxyGeoTimer = null;
+
+  function formatCountryFromCode(code) {
+    const clean = String(code || '').trim().toUpperCase();
+    const iso = clean === 'UK' ? 'GB' : clean;
+    if (!/^[A-Z]{2}$/.test(iso)) return null;
+    const flag = String.fromCodePoint(...iso.split('').map(c => 127397 + c.charCodeAt(0)));
+    let name = iso;
+    try {
+      if (typeof Intl !== 'undefined' && Intl.DisplayNames) {
+        name = new Intl.DisplayNames(['en'], { type: 'region' }).of(iso) || iso;
+      }
+    } catch {}
+    return { code: iso, flag, name, label: `${flag} ${name} (${iso})` };
+  }
+
+  function extractCountryCodeFromProxy(res, raw) {
+    const src = `${res?.username || ''} ${res?.password || ''} ${res?.host || ''} ${raw || ''}`;
+    const m = /(?:country|geo|cc|region|loc)[-_=:]([a-z]{2})\b/i.exec(src);
+    if (m) return m[1].toUpperCase();
+    const hostPrefix = /^([a-z]{2})\d*\./i.exec(res?.host || '');
+    if (hostPrefix && ['us', 'uk', 'gb', 'bd', 'in', 'de', 'fr', 'it', 'es', 'nl', 'ca', 'au', 'sg', 'jp'].includes(hostPrefix[1].toLowerCase())) {
+      return hostPrefix[1].toUpperCase();
+    }
+    return '';
+  }
+
+  async function checkLiveProxyCountry(force = false) {
+    const raw = $('fc-proxy-string')?.value.trim() || '';
+    const scheme = $('fc-proxy-scheme')?.value || 'http';
+    const parsed = parseProxyPreview(raw, scheme);
+    if (parsed.empty || parsed.error) return;
+
+    const cacheKey = `${scheme}://${raw}`;
+    if (!force && proxyGeoCache.key === cacheKey && proxyGeoCache.status === 'done') return;
+
+    proxyGeoCache = { key: cacheKey, status: 'loading', data: null };
+    updateProxyPreview();
+
+    const btn = $('fc-proxy-check');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ Checking...';
+    }
+    try {
+      const res = await apiPost('/fb-creator/check-proxy', { proxyString: raw, proxyScheme: scheme });
+      if ($('fc-proxy-string')?.value.trim() === raw) {
+        proxyGeoCache = { key: cacheKey, status: 'done', data: res };
+        updateProxyPreview();
+      }
+    } catch (err) {
+      if ($('fc-proxy-string')?.value.trim() === raw) {
+        proxyGeoCache = { key: cacheKey, status: 'done', data: { ok: false, error: err.message } };
+        updateProxyPreview();
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '🌍 Check IP';
+      }
+    }
+  }
+
   function updateProxyPreview() {
     const previewEl = $('fc-proxy-preview');
     if (!previewEl) return;
@@ -178,12 +243,14 @@
     const res = parseProxyPreview(raw, scheme);
 
     if (res.empty) {
+      proxyGeoCache = { key: '', status: '', data: null };
       previewEl.style.color = 'var(--muted)';
       previewEl.style.borderColor = 'var(--line)';
       previewEl.innerHTML = 'No proxy set — browser will launch using your direct network connection.';
       return;
     }
     if (res.error) {
+      proxyGeoCache = { key: '', status: '', data: null };
       previewEl.style.color = '#f87171';
       previewEl.style.borderColor = 'rgba(244,63,94,0.4)';
       previewEl.innerHTML = `⚠️ ${escapeHtml(res.error)}`;
@@ -194,10 +261,41 @@
     previewEl.style.borderColor = 'rgba(16,185,129,0.35)';
     const authLabel = res.username ? `User: <b>${escapeHtml(res.username)}</b> · Pass: <b>••••</b>` : 'No Auth';
     const isRotating = /-rotate\b/i.test(res.username || raw);
+    const cacheKey = `${scheme}://${raw.trim()}`;
+    const liveData = proxyGeoCache.key === cacheKey ? proxyGeoCache.data : null;
+    const isChecking = proxyGeoCache.key === cacheKey && proxyGeoCache.status === 'loading';
+
+    const hintCode = extractCountryCodeFromProxy(res, raw);
+    const hintCountry = formatCountryFromCode(hintCode);
+
+    let countryLine = '';
+    if (liveData && liveData.ok && liveData.countryCode) {
+      const liveBadge = formatCountryFromCode(liveData.countryCode);
+      const cityPart = liveData.city ? ` · ${escapeHtml(liveData.city)}` : '';
+      const ipPart = liveData.ip ? ` · IP: <code style="color:#93c5fd;">${escapeHtml(liveData.ip)}</code>` : '';
+      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 Proxy Country: <b style="color:#f8fafc;">${escapeHtml(liveBadge ? liveBadge.label : liveData.countryCode)}</b>${cityPart}${ipPart}</div>`;
+    } else if (hintCountry) {
+      const liveCheckingTag = isChecking ? ' <span style="color:#94a3b8;">(checking live IP...)</span>' : '';
+      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 Proxy Country: <b style="color:#f8fafc;">${escapeHtml(hintCountry.label)}</b>${liveCheckingTag}</div>`;
+    } else if (isChecking) {
+      countryLine = `<div style="margin-top:5px;color:#93c5fd;font-size:11.5px;">⏳ Detecting proxy country &amp; IP...</div>`;
+    } else if (liveData && !liveData.ok) {
+      countryLine = `<div style="margin-top:5px;color:#fbbf24;font-size:11.5px;">⚠️ Country check: ${escapeHtml(liveData.error || 'Could not verify live IP')}</div>`;
+    } else {
+      countryLine = `<div style="margin-top:5px;color:#94a3b8;font-size:11.5px;">🌍 Proxy Country: <i>Click "🌍 Check IP" to detect country</i></div>`;
+      // Auto-detect once when proxy has no country tag in username/host
+      clearTimeout(proxyGeoTimer);
+      proxyGeoTimer = setTimeout(() => {
+        if ($('fc-proxy-string')?.value.trim() === raw.trim()) {
+          checkLiveProxyCountry(false);
+        }
+      }, 650);
+    }
+
     const rotateWarn = isRotating
-      ? `<div style="margin-top:5px;color:#fbbf24;font-size:11px;">⚠️ Tip: <code>-rotate</code> প্রক্সিতে প্রতি কানেকশনে IP বদলায়। Checkpoint কমাতে সম্ভব হলে Sticky Session প্রক্সি ব্যবহার করুন।</div>`
+      ? `<div style="margin-top:4px;color:#fbbf24;font-size:11px;">⚠️ Tip: <code>-rotate</code> প্রক্সিতে প্রতি কানেকশনে IP বদলায়। Checkpoint কমাতে সম্ভব হলে Sticky Session প্রক্সি ব্যবহার করুন।</div>`
       : '';
-    previewEl.innerHTML = `✅ Valid ${escapeHtml(res.scheme.toUpperCase())} Proxy → Host: <b>${escapeHtml(res.host)}</b> · Port: <b>${escapeHtml(res.port)}</b> · ${authLabel}${rotateWarn}`;
+    previewEl.innerHTML = `✅ Valid ${escapeHtml(res.scheme.toUpperCase())} Proxy → Host: <b>${escapeHtml(res.host)}</b> · Port: <b>${escapeHtml(res.port)}</b> · ${authLabel}${countryLine}${rotateWarn}`;
   }
 
   function updateParallel(val) {
@@ -238,6 +336,10 @@
       }
       const savedScheme = localStorage.getItem(STORAGE_KEYS.proxyScheme);
       if ($('fc-proxy-scheme') && savedScheme) $('fc-proxy-scheme').value = savedScheme;
+      const savedSticky = localStorage.getItem(STORAGE_KEYS.stickySession);
+      if ($('fc-sticky-session') && savedSticky !== null) {
+        $('fc-sticky-session').checked = savedSticky === 'true';
+      }
 
       const savedPlatform = localStorage.getItem(STORAGE_KEYS.platform);
       if ($('fc-platform') && savedPlatform) $('fc-platform').value = savedPlatform;
@@ -442,6 +544,7 @@
       const payload = {
         proxyString,
         proxyScheme,
+        autoStickySession: $('fc-sticky-session')?.checked !== false,
         platform,
         alwaysRandomUa,
         customUserAgent: $('fc-ua-preview')?.value || '',
@@ -934,6 +1037,12 @@
         try { localStorage.setItem(STORAGE_KEYS.proxyScheme, e.target.value); } catch {}
         updateProxyPreview();
       });
+
+      $('fc-sticky-session')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.stickySession, e.target.checked); } catch {}
+      });
+
+      $('fc-proxy-check')?.addEventListener('click', () => checkLiveProxyCountry(true));
 
       $('fc-proxy-clear')?.addEventListener('click', () => {
         if ($('fc-proxy-string')) {

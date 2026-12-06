@@ -2,12 +2,14 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { generateRandomProfile, generateRandomUserAgent } = require('./random');
+const { inspectProxyLocation } = require('./geo');
 const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
-const { startProfile, stopProfile, getSession } = require('./manager');
+const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState } = require('./twofa-setup');
-const { saveAccountLocally, pushToLiveSheet, saveCreatorReportEntry } = require('./sheet-sync');
+const { saveAccountLocally, pushToLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
+const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { storageRoot } = require('./storage');
 
@@ -25,11 +27,12 @@ const LAST_NAMES = [
   'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Gonzalez', 'Wilson', 'Anderson',
   'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin', 'Lee', 'Perez', 'Thompson',
   'White', 'Harris', 'Sanchez', 'Clark', 'Ramirez', 'Lewis', 'Robinson', 'Walker',
-  'Young', 'Allen', 'King', 'Wright', 'Scott', 'Torres', 'Nguyen', 'Hill', 'Adams',
+  'Young', 'Allen', 'Collins', 'Wright', 'Scott', 'Torres', 'Nguyen', 'Hill', 'Adams',
   'Baker', 'Hall', 'Rivera', 'Campbell', 'Mitchell', 'Carter', 'Roberts', 'Evans'
 ];
 
 const fbCreatorJobs = new Map();
+const activeCreatorProfiles = new Set();
 
 const MONTH_NAMES = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -124,6 +127,56 @@ function parseProxyInput(rawInput, defaultScheme = 'http') {
     username: username || undefined,
     password: password || undefined
   };
+}
+
+function supportsStickySessionTag(username) {
+  if (!username) return false;
+  return /-(?:session|sessid|sesstime|country|geo|region|state|city|asn|isp|rotate|rotating)\b/i.test(String(username));
+}
+
+function applyProxyStickySession(proxy, sessionToken) {
+  if (!proxy || !proxy.username || !supportsStickySessionTag(proxy.username)) {
+    return proxy;
+  }
+  const token = String(sessionToken || crypto.randomBytes(4).toString('hex')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+  if (!token) return proxy;
+
+  let nextUser = String(proxy.username);
+  if (/([_-])(session|sessid)[_-][a-zA-Z0-9]+/i.test(nextUser)) {
+    nextUser = nextUser.replace(/([_-])(session|sessid)[_-][a-zA-Z0-9]+/ig, `$1$2-${token}`);
+  } else {
+    nextUser = nextUser.replace(/-(?:rotate|rotating)\b/ig, '');
+    nextUser = `${nextUser}-session-${token}`;
+  }
+  return { ...proxy, username: nextUser };
+}
+
+async function probeStickyProxySupport(parsedProxy, log) {
+  if (!parsedProxy || !parsedProxy.username || !supportsStickySessionTag(parsedProxy.username)) {
+    return { enabled: false, reason: 'No residential session/country tag in proxy username' };
+  }
+  if (!['http', 'https'].includes(String(parsedProxy.scheme || 'http').toLowerCase())) {
+    return { enabled: false, reason: 'Sticky probe skipped for non-HTTP proxy scheme' };
+  }
+  const probeProxy = applyProxyStickySession(parsedProxy, `chk${crypto.randomBytes(3).toString('hex')}`);
+  if (probeProxy.username === parsedProxy.username) {
+    return { enabled: false, reason: 'Proxy username unchanged' };
+  }
+  log('Checking sticky proxy session (-session-...) support for parallel isolation...');
+  const stickyRes = await inspectProxyLocation(probeProxy).catch(err => ({ ok: false, error: err.message }));
+  if (stickyRes && stickyRes.ok) {
+    log(`🔒 Sticky Session IP active! Each browser gets a unique IP (Sample: ${stickyRes.ip || '?'} · ${stickyRes.countryCode || '?'})`);
+    return { enabled: true, sample: stickyRes };
+  }
+  const errMsg = String(stickyRes?.error || '');
+  // If sticky failed with explicit auth / connect rejection, verify original proxy works and fall back cleanly
+  const origRes = await inspectProxyLocation(parsedProxy).catch(err => ({ ok: false, error: err.message }));
+  if (origRes && origRes.ok) {
+    log(`⚠️ Proxy rejected "-session-" tag (${errMsg || 'not supported'}) — using original proxy (${origRes.ip || '?'} · ${origRes.countryCode || '?'})`);
+    return { enabled: false, reason: errMsg || 'Provider rejected -session- tag' };
+  }
+  log(`⚠️ Live proxy probe skipped (${errMsg || origRes?.error || 'timeout'}) — using original proxy configuration`);
+  return { enabled: false, reason: errMsg || 'Live probe unavailable' };
 }
 
 function logJob(job, msg) {
@@ -714,7 +767,9 @@ async function waitAndFillOtp(page, job, log) {
   let captchaLogged = false;
   let captchaStreak = 0;
   let formErrorStreak = 0;
+  let stuckOnRegStreak = 0;
   let formErrorLogged = '';
+  let regRetryUsed = false;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -756,9 +811,17 @@ async function waitAndFillOtp(page, job, log) {
           hasOtpField
         );
 
+      const isOnRegForm = !isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(url) || (hasFirst && hasPass));
+      const hasVisibleBusy = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(el => {
+        if (!el || el.getAttribute('aria-hidden') === 'true') return false;
+        const r = el.getBoundingClientRect();
+        const st = getComputedStyle(el);
+        return r.width > 4 && r.height > 4 && st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0';
+      });
+
       let formError = '';
-      if (!isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(url) || (hasFirst && hasPass))) {
-        const errRe = /recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|please enter a valid mobile|enter a valid mobile|valid mobile number|enter a valid phone|valid phone number|invalid mobile|invalid phone|incorrect phone|incorrect number|password must|try another|cannot create|can't create an account|unable to create|create a new account later|too many attempts|please try again later/i;
+      if (isOnRegForm) {
+        const errRe = /an error occurred(?: during your registration)?|error occurred during your registration|something went wrong.*try again|title or symbol in your name|name policies|recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|please enter a valid mobile|enter a valid mobile|valid mobile number|enter a valid phone|valid phone number|invalid mobile|invalid phone|incorrect phone|incorrect number|password must|try another|cannot create|can't create an account|unable to create|create a new account later|too many attempts|please try again later/i;
         const candidates = [];
         const errNodes = Array.from(document.querySelectorAll('[role="alert"], [aria-live], [id*="error"], div[style*="color"], span, div, p'));
         for (const n of errNodes) {
@@ -771,14 +834,146 @@ async function waitAndFillOtp(page, job, log) {
         if (candidates.length) {
           candidates.sort((a, b) => a.length - b.length);
           formError = candidates[0];
+        } else if (!hasVisibleBusy) {
+          const isRedCss = (col) => {
+            if (!col) return false;
+            const rgbMatch = /rgba?\\(\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)\\s*,\\s*(\\d+(?:\\.\\d+)?)(?:\\s*[,/]\\s*([\\d.]+))?\\s*\\)/i.exec(col);
+            if (rgbMatch) {
+              const r = Number(rgbMatch[1]), g = Number(rgbMatch[2]), b = Number(rgbMatch[3]);
+              const a = rgbMatch[4] === undefined ? 1 : Number(rgbMatch[4]);
+              return a > 0.25 && r >= 135 && r > g * 1.65 && r > b * 1.65;
+            }
+            const srgbMatch = /color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\s*\\)/i.exec(col);
+            if (srgbMatch) {
+              const r = Number(srgbMatch[1]), g = Number(srgbMatch[2]), b = Number(srgbMatch[3]);
+              const a = srgbMatch[4] === undefined ? 1 : Number(srgbMatch[4]);
+              return a > 0.25 && r >= 0.52 && r > g * 1.65 && r > b * 1.65;
+            }
+            return false;
+          };
+          const describeInput = (inp) => {
+            if (!inp) return 'Signup field';
+            const tag = inp.getAttribute('data-fc-target');
+            if (tag === 'phone') return 'Mobile number';
+            if (tag === 'password') return 'Password';
+            if (tag === 'first' || tag === 'last') return 'Name';
+            const meta = [
+              inp.getAttribute('aria-label') || '',
+              inp.placeholder || '',
+              inp.name || '',
+              inp.type || '',
+              inp.closest('label')?.innerText || ''
+            ].join(' ').toLowerCase();
+            if (inp.type === 'password' || meta.includes('password') || meta.includes('passwd')) return 'Password';
+            if (meta.includes('mobile') || meta.includes('phone') || meta.includes('email') || inp.type === 'tel' || inp.type === 'email' || /^\\+?\\d{7,}/.test((inp.value || '').trim())) {
+              return 'Mobile number';
+            }
+            if (meta.includes('first') || meta.includes('last') || meta.includes('surname')) return 'Name';
+            return 'Signup field';
+          };
+          const hasRedValidation = (inp) => {
+            if (!inp) return false;
+            if (inp.getAttribute('aria-invalid') === 'true') return true;
+            let cur = inp;
+            for (let i = 0; i < 8 && cur && cur !== document.body; i++) {
+              const st = getComputedStyle(cur);
+              if (
+                isRedCss(st.borderTopColor) ||
+                isRedCss(st.borderBottomColor) ||
+                isRedCss(st.borderLeftColor) ||
+                isRedCss(st.borderRightColor) ||
+                isRedCss(st.outlineColor) ||
+                isRedCss(st.boxShadow)
+              ) {
+                return true;
+              }
+              cur = cur.parentElement;
+            }
+            // Walk up up to 4 container levels to catch floating label wrappers
+            let box = inp.parentElement;
+            for (let lvl = 0; lvl < 4 && box && box !== document.body; lvl++) {
+              const lbls = box.querySelectorAll('label, span, div, p');
+              for (const l of lbls) {
+                if (!l.offsetWidth && !l.offsetHeight) continue;
+                const lt = (l.innerText || '').trim();
+                if (lt && lt.length <= 70 && isRedCss(getComputedStyle(l).color)) return true;
+              }
+              box = box.parentElement;
+            }
+            return false;
+          };
+
+          const visibleInputs = Array.from(document.querySelectorAll('input')).filter(el => {
+            const t = (el.getAttribute('type') || 'text').toLowerCase();
+            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image'].includes(t)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 20 && r.height > 12;
+          });
+          // Prioritize phone/password fields, then any other visible signup input
+          visibleInputs.sort((a, b) => {
+            const score = (el) => {
+              const d = describeInput(el);
+              if (d === 'Mobile number') return 0;
+              if (d === 'Password') return 1;
+              return 2;
+            };
+            return score(a) - score(b);
+          });
+          for (const inp of visibleInputs) {
+            if (hasRedValidation(inp)) {
+              const label = describeInput(inp);
+              formError = label + ' highlighted red / rejected by Facebook signup form.';
+              break;
+            }
+          }
+          // Fallback: scan visible red labels directly (even if input wrapper structure changed)
+          if (!formError) {
+            const redLabels = Array.from(document.querySelectorAll('label, span, div'));
+            for (const l of redLabels) {
+              if (!l.offsetWidth || !l.offsetHeight) continue;
+              const lt = (l.innerText || '').replace(/\\s+/g, ' ').trim();
+              if (!lt || lt.length > 60) continue;
+              if (/^(mobile number|mobile number or email|email address|password|new password|first name|last name|surname|birthday|gender)/i.test(lt) && isRedCss(getComputedStyle(l).color)) {
+                const label = /password/i.test(lt) ? 'Password' : (/mobile|phone|email/i.test(lt) ? 'Mobile number' : 'Signup field');
+                formError = label + ' highlighted red / rejected by Facebook signup form.';
+                break;
+              }
+            }
+          }
         }
       }
 
-      return { url, isConfirmScreen, isCaptcha, formError };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '' }));
+      const submitBtnIdle = isOnRegForm && !hasVisibleBusy && Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')).some(el => {
+        if (!el.offsetWidth || !el.offsetHeight) return false;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+        return txt === 'submit' || txt === 'sign up';
+      });
+
+      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle };
+    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false }));
 
     if (screenState.formError) {
       formErrorStreak++;
+      stuckOnRegStreak = 0;
+      const isTransientRegErr =
+        /an error occurred|during your registration|something went wrong/i.test(screenState.formError) &&
+        !/recently used|already in use|already registered|already an account|associated|highlighted red|invalid mobile|invalid phone|password must/i.test(screenState.formError);
+
+      if (isTransientRegErr && !regRetryUsed && formErrorStreak >= 2) {
+        regRetryUsed = true;
+        formErrorStreak = 0;
+        formErrorLogged = '';
+        log(`🔄 Facebook showed "${screenState.formError}" — retrying Submit 1 more time...`);
+        await page.waitForTimeout(900);
+        const retriedBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'next', 'continue'], ['sign up', 'submit']);
+        if (retriedBtn) {
+          log(`Clicked "${retriedBtn}" again — waiting to see if registration succeeds...`);
+          await page.waitForTimeout(3000);
+          continue;
+        }
+      }
+
       if (screenState.formError !== formErrorLogged) {
         formErrorLogged = screenState.formError;
         const isNumberErr = /phone|mobile|number|recently used|different account|already in use|already registered|already an account|associated/i.test(formErrorLogged);
@@ -786,7 +981,7 @@ async function waitAndFillOtp(page, job, log) {
         job.failReason = formErrorLogged;
         log(`⛔ ${job.failStage}: ${formErrorLogged}`);
       }
-      if (formErrorStreak >= 3) {
+      if (formErrorStreak >= 4) {
         job.hitFormError = true;
         return false;
       }
@@ -794,6 +989,19 @@ async function waitAndFillOtp(page, job, log) {
       continue;
     }
     formErrorStreak = 0;
+
+    if (screenState.isOnRegForm && screenState.submitBtnIdle && !screenState.hasVisibleBusy) {
+      stuckOnRegStreak++;
+      if (stuckOnRegStreak >= 20) {
+        job.failStage = 'Number Rejected';
+        job.failReason = 'Signup form stayed stuck on /reg/ after Submit (silent rejection / validation failure).';
+        job.hitFormError = true;
+        log(`⛔ [Number Rejected] ${job.failReason}`);
+        return false;
+      }
+    } else {
+      stuckOnRegStreak = 0;
+    }
 
     if (screenState.isCaptcha) {
       captchaStreak++;
@@ -974,6 +1182,88 @@ async function closeCreatorBrowser(page, connection, profileName) {
   }
 }
 
+async function deleteCreatorProfile(profileName, log = () => {}) {
+  if (!profileName || typeof profileName !== 'string') return false;
+  let removed = false;
+  await stopProfile(profileName).catch(() => {});
+  await new Promise(r => setTimeout(r, 250));
+
+  const profileFile = path.join(storageRoot, 'profiles', profileName + '.json');
+  try {
+    if (fs.existsSync(profileFile)) {
+      fs.unlinkSync(profileFile);
+      removed = true;
+    }
+  } catch {}
+  try { forgetUidCheck(profileName); } catch {}
+
+  const dataDir = path.join(storageRoot, 'data', profileName);
+  if (fs.existsSync(dataDir)) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        fs.rmSync(dataDir, { recursive: true, force: true });
+        break;
+      } catch {
+        if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+      }
+    }
+  }
+  if (removed) {
+    log(`🗑️ Removed uncreated profile "${profileName}" from Profiles list.`);
+  }
+  return removed;
+}
+
+function cleanupUncreatedCreatorProfiles() {
+  const profilesDir = path.join(storageRoot, 'profiles');
+  if (!fs.existsSync(profilesDir)) return [];
+
+  const runningSet = new Set(
+    listSessions()
+      .filter(s => s && s.state === 'running')
+      .map(s => s.name)
+  );
+  const createdProfileNames = new Set();
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(list)) {
+        for (const row of list) {
+          if (row?.profileName && row?.uid) createdProfileNames.add(String(row.profileName));
+        }
+      }
+    }
+  } catch {}
+
+  const removed = [];
+  let files = [];
+  try { files = fs.readdirSync(profilesDir).filter(f => f.startsWith('fb-create-') && f.endsWith('.json')); } catch { return []; }
+
+  for (const file of files) {
+    const name = file.slice(0, -5);
+    if (activeCreatorProfiles.has(name) || runningSet.has(name) || createdProfileNames.has(name)) {
+      continue;
+    }
+    const fullPath = path.join(profilesDir, file);
+    try {
+      const p = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+      const hasUid = !!(p.uid && /^\d+$/.test(String(p.uid)));
+      const hasCookieUid = /c_user=\d+/i.test(String(Array.isArray(p.importCookie) ? p.importCookie.join(';') : (p.importCookie || '')));
+      const has2fa = !!p.twoFactorSecret;
+      if (hasUid || hasCookieUid || has2fa) continue;
+
+      fs.unlinkSync(fullPath);
+      try { forgetUidCheck(name); } catch {}
+      const dataDir = path.join(storageRoot, 'data', name);
+      if (fs.existsSync(dataDir)) {
+        try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+      }
+      removed.push(name);
+    } catch {}
+  }
+  return removed;
+}
+
 async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, uid = '', stage = 'Checkpoint', reason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").', page, connection, log }) {
   item.failStage = stage;
   item.failReason = reason;
@@ -1031,7 +1321,7 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
   return { x, y, width, height };
 }
 
-async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1 } = {}) {
+async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false } = {}) {
   const {
     platform = 'Windows',
     alwaysRandomUa = true,
@@ -1056,6 +1346,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
   let connection = null;
   let page = null;
+  let finalName = '';
+  let keepProfile = false;
 
   try {
     item.state = 'running';
@@ -1067,27 +1359,41 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     const profile = generateRandomProfile({ platforms: [targetPlatform] });
     if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1) {
-      profile.userAgent = generateRandomUserAgent(targetPlatform);
+      if (!job._recentUas) job._recentUas = new Set();
+      if (job._recentUas.size >= 8) job._recentUas.clear();
+      profile.userAgent = generateRandomUserAgent(targetPlatform, {
+        slotIndex,
+        excludeUas: job._recentUas
+      });
+      job._recentUas.add(profile.userAgent);
     } else {
       profile.userAgent = customUserAgent.trim();
     }
 
     item.userAgent = profile.userAgent;
     job.userAgent = profile.userAgent;
-    log(`Generated random User-Agent (${targetPlatform}): ${profile.userAgent}`);
+    log(`Generated random User-Agent (${targetPlatform}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB · Win:${profile.clientHints?.platform_version || '15.0.0'} · Build:${profile.clientHints?.build_patch || 'auto'}]`);
 
-    // 2. Assign Folder & Unique Profile Name synchronously to stay parallel-safe
+    // 2. Assign Folder, Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
     profile.folder = cleanFolder;
-    if (parsedProxy) {
-      profile.proxy = parsedProxy;
+    const itemProxy = (parsedProxy && stickySessionsEnabled)
+      ? applyProxyStickySession(parsedProxy, `fb${item.index}x${crypto.randomBytes(3).toString('hex')}`)
+      : parsedProxy;
+    if (itemProxy) {
+      profile.proxy = itemProxy;
+      // Never leak real local/ISP IP via WebRTC when running behind a proxy
+      if (profile.webrtc === 'real') profile.webrtc = 'proxy-udp';
+      if (stickySessionsEnabled && itemProxy.username && itemProxy.username !== parsedProxy?.username) {
+        log(`🔒 Dedicated Sticky Proxy Session: ${itemProxy.username}`);
+      }
     }
 
     const profilesDir = path.join(storageRoot, 'profiles');
     fs.mkdirSync(profilesDir, { recursive: true });
     const existingNames = new Set(listProfiles());
     const baseName = `fb-create-${crypto.randomBytes(3).toString('hex')}`;
-    let finalName = baseName;
+    finalName = baseName;
     let idx = 2;
     while (existingNames.has(finalName)) {
       finalName = `${baseName}-${idx++}`;
@@ -1096,11 +1402,12 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     profile.createdAt = new Date().toISOString();
     numberNewProfile(profile, profilesDir);
 
+    activeCreatorProfiles.add(finalName);
     const profileFile = path.join(profilesDir, finalName + '.json');
     fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2));
     item.profileName = finalName;
     job.profileName = finalName;
-    log(`Created profile "${finalName}" in folder "${cleanFolder}".`);
+    log(`Created temporary session profile "${finalName}" (will be saved only if account confirms).`);
 
     // 3. Generate Random Female Name & Random Birthday (1997-2002)
     const femaleName = generateRandomFemaleName();
@@ -1195,9 +1502,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
       }
       await page.waitForTimeout(450);
+      if (typeof page.mouseMove === 'function') {
+        await page.mouseMove(260 + Math.floor(Math.random() * 320), 190 + Math.floor(Math.random() * 180)).catch(() => {});
+      }
     }
 
     if (autoFill === false) {
+      keepProfile = true;
       log('Browser is open on Facebook signup page (Auto-fill disabled).');
       item.state = 'completed';
       job.completed++;
@@ -1353,6 +1664,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       if (!phoneOk && cleanPhone) {
         item.failStage = 'Signup Form';
         item.failReason = 'Phone number input field was not found on signup form.';
+      } else if (!cleanPhone && !cleanPassword) {
+        keepProfile = true;
       }
       log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female". Browser left OPEN.`);
     }
@@ -1369,8 +1682,15 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         auto2fa: shouldRun2fa
       });
       if (loginInfo.ok && loginInfo.uid) {
+        keepProfile = true;
         item.uid = loginInfo.uid;
         job.uid = loginInfo.uid;
+        try {
+          const confirmedProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+          confirmedProfile.uid = loginInfo.uid;
+          if (loginInfo.cookies) confirmedProfile.importCookie = loginInfo.cookies;
+          fs.writeFileSync(profileFile, JSON.stringify(confirmedProfile, null, 2));
+        } catch {}
         log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
         await clickButtonByTexts(page, ['ok', 'not now'], ['ok']).catch(() => {});
         if (shouldRun2fa || !shouldUploadPic) {
@@ -1397,6 +1717,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             signal: job.controller.signal
           });
           if (twofaRes && twofaRes.checkpoint) {
+            keepProfile = false;
             await handleFatalFailureAndClose({
               item,
               job,
@@ -1432,6 +1753,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           log('⏭️ Profile Pic skipped (disabled or no folder selected) — proceeding directly to save & close browser...');
         }
         if (picRes && picRes.checkpoint) {
+          keepProfile = false;
           await handleFatalFailureAndClose({
             item,
             job,
@@ -1455,6 +1777,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         const finalCookies = freshSession.cookies || twofaRes.cookies || loginInfo.cookies;
         const finalSecret = twofaRes.twoFactorSecret || '';
         const cleanNumForSheet = cleanPhone.replace(/^\+/, '');
+        if (finalUid) {
+          keepProfile = true;
+        }
 
         item.uid = finalUid;
         item.twoFactorSecret = finalSecret;
@@ -1560,7 +1885,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         const exactReason = failReasonByState[loginInfo.lastState] || item.failReason || 'Account login could not be confirmed.';
         item.failStage = item.failStage || 'Account Confirmation';
         item.failReason = exactReason;
-        log(`⚠️ ${exactReason} (Click "${shouldRun2fa ? '🔐 2FA & Sheet' : '⚡ Pic & Sheet'}" after completing manually in Chrome.)`);
+        log(`⚠️ ${exactReason} (Closing & removing uncreated profile "${finalName}")`);
 
         saveCreatorReportEntry({
           number: cleanPhone.replace(/^\+/, ''),
@@ -1578,6 +1903,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         job.failed++;
         return;
       }
+    } else if (otpFinished) {
+      keepProfile = true;
     }
 
     if (!reportEntrySaved && cleanPhone) {
@@ -1617,22 +1944,37 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   } finally {
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
+    if (finalName) {
+      activeCreatorProfiles.delete(finalName);
+      if (!keepProfile) {
+        item.profileName = null;
+        if (job.profileName === finalName) job.profileName = null;
+        await closeCreatorBrowser(null, null, finalName).catch(() => {});
+        await deleteCreatorProfile(finalName, log);
+      }
+    }
   }
 }
 
 async function executeFbCreatorJob(job) {
   const {
     proxyString = '',
-    proxyScheme = 'http'
+    proxyScheme = 'http',
+    autoStickySession = true
   } = job.payload;
 
   try {
     job.state = 'running';
 
     let parsedProxy = null;
+    let stickySessionsEnabled = false;
     if (proxyString && proxyString.trim()) {
       parsedProxy = parseProxyInput(proxyString, proxyScheme);
       logJob(job, `Proxy configured: ${parsedProxy.scheme}://${parsedProxy.host}:${parsedProxy.port}${parsedProxy.username ? ' (authenticated)' : ''}`);
+      if (autoStickySession !== false && supportsStickySessionTag(parsedProxy.username)) {
+        const probe = await probeStickyProxySupport(parsedProxy, (m) => logJob(job, m));
+        stickySessionsEnabled = !!probe.enabled;
+      }
     } else {
       logJob(job, 'No proxy specified — launching with direct network.');
     }
@@ -1641,13 +1983,18 @@ async function executeFbCreatorJob(job) {
     const limit = Math.min(job.parallel, items.length);
     let cursor = 0;
 
-    logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)...`);
+    logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
 
     const worker = async (slotIndex) => {
+      // Stagger parallel startups slightly so multiple browsers don't stampede /reg/ at the exact same ms
+      if (slotIndex > 0) {
+        const staggerMs = slotIndex * 1600 + Math.floor(Math.random() * 500);
+        await new Promise(r => setTimeout(r, staggerMs));
+      }
       while (!job.controller.signal.aborted && cursor < items.length) {
         const current = items[cursor++];
         if (!current) break;
-        await runSingleAccountItem(job, current, parsedProxy, { slotIndex, parallelSlots: limit });
+        await runSingleAccountItem(job, current, parsedProxy, { slotIndex, parallelSlots: limit, stickySessionsEnabled });
       }
     };
 
@@ -1937,11 +2284,23 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
   } finally {
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
+    if (finalName) {
+      activeCreatorProfiles.delete(finalName);
+      if (!keepProfile) {
+        item.profileName = null;
+        if (job.profileName === finalName) job.profileName = null;
+        await closeCreatorBrowser(null, null, finalName).catch(() => {});
+        await deleteCreatorProfile(finalName, log);
+      }
+    }
   }
 }
 
 module.exports = {
   parseProxyInput,
+  supportsStickySessionTag,
+  applyProxyStickySession,
+  cleanupUncreatedCreatorProfiles,
   generateRandomFemaleName,
   generateRandomBirthday,
   startFbCreatorJob,

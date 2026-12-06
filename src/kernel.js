@@ -659,7 +659,8 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
       args.push(`--ash-host-window-bounds=${winW}x${winH}`);
     }
   }
-  if (profile.webrtc === 'proxy-udp' || profile.webrtc === 'disabled') {
+  if (profile.webrtc === 'proxy-udp' || profile.webrtc === 'proxy' || profile.webrtc === 'disabled') {
+    args.push('--force-webrtc-ip-handling-policy');
     args.push('--webrtc-ip-handling-policy=disable_non_proxied_udp');
   }
   if (profile.tlsSwitch && profile.tls) {
@@ -699,7 +700,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   proc.stdout.on('data', () => {});
   proc.stderr.on('data', () => {});
 
-  return { proc, cdpPort, userDataDir, staticPath, dynamicPath, webglPath, sunBrowserParams, args, fbccId };
+  return { proc, cdpPort, userDataDir, staticPath, dynamicPath, webglPath, sunBrowserParams, args, fbccId, isSunBrowser };
 }
 
 function waitForCdp(port, timeoutMs = 40000, { signal, proc } = {}) {

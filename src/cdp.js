@@ -223,8 +223,16 @@ class Page {
     await this.session.send('Page.addScriptToEvaluateOnNewDocument', { source });
   }
 
-  async applyEmulation({ timezoneId, geolocation, locale } = {}) {
+  async applyEmulation({ timezoneId, geolocation, locale, userAgent, platform, userAgentMetadata, acceptLanguage } = {}) {
     if (!this.session) return;
+    if (userAgent) {
+      await this.session.send('Emulation.setUserAgentOverride', {
+        userAgent,
+        ...(acceptLanguage ? { acceptLanguage } : {}),
+        ...(platform ? { platform } : {}),
+        ...(userAgentMetadata ? { userAgentMetadata } : {})
+      }).catch(() => {});
+    }
     if (timezoneId && timezoneId !== 'auto' && timezoneId !== 'UTC') {
       await this.session.send('Emulation.setTimezoneOverride', { timezoneId }).catch(() => {});
     }

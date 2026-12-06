@@ -1723,6 +1723,7 @@ if (window.fsApp?.integratedTitleBar) {
             <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy String (<code>host:port:user:pass</code>)</label>
             <div style="display:flex;gap:6px;min-width:0;">
               <input type="text" id="fc-proxy-string" placeholder="host:port:username:password (or leave empty for direct)" autocomplete="off" style="flex:1;min-width:0;font-family:monospace;font-size:12.5px;">
+              <button type="button" id="fc-proxy-check" class="btn-secondary" style="font-size:12px;padding:0 10px;flex-shrink:0;" title="Check live Proxy Country & IP">🌍 Check IP</button>
               <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Clear proxy">Clear</button>
             </div>
           </div>
@@ -1730,6 +1731,10 @@ if (window.fsApp?.integratedTitleBar) {
         <div id="fc-proxy-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
           Proxy preview will appear here...
         </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;color:#93c5fd;margin-top:8px;">
+          <input type="checkbox" id="fc-sticky-session" checked>
+          <span>🔒 Auto Unique Sticky IP per Browser (<code>-session-xxx</code>) — প্রতিটি প্যারালাল ব্রাউজারে আলাদা IP ব্যবহার করবে (সাপোর্ট না করলে অটো ব্যাকআপ)</span>
+        </label>
       </div>
 
       <div class="card" style="padding:20px;">

@@ -51,24 +51,55 @@ function resolveAuto(p, geo) {
   return out;
 }
 
-function kernelUaDataPatch(p) {
-  const major = ((p.userAgent || '').match(/Chrome\/(\d+)\./) || [])[1] || '153';
-  const full = ((p.userAgent || '').match(/Chrome\/([\d.]+)/) || [])[1] || `${major}.0.8010.52`;
+function buildUaMetadata(p) {
+  const uaStr = p.userAgent || '';
+  const major = (uaStr.match(/Chrome\/(\d+)\./) || [])[1] || '153';
+  const rawFull = (uaStr.match(/Chrome\/([\d.]+)/) || [])[1] || `${major}.0.0.0`;
+  const edgeMatch = uaStr.match(/Edg\/(\d+)\.([\d.]+)/);
+  const ch = p.clientHints || {};
+  // Seed unique realistic build.patch per profile when UA uses reduced ".0.0.0"
+  let fallbackBp = ch.build_patch;
+  if (!fallbackBp) {
+    const s = String(p.id || p.name || major);
+    let h = 2166136261;
+    for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+    h = h >>> 0;
+    fallbackBp = `${6750 + (h % 650)}.${40 + ((h >>> 10) % 180)}`;
+  }
+  const full = rawFull.endsWith('.0.0.0') ? `${major}.0.${fallbackBp}` : rawFull;
+  const edgeFull = edgeMatch ? `${edgeMatch[1]}.${edgeMatch[2]}` : full;
   const ram = p.hardware && p.hardware.ram ? Number(p.hardware.ram) : 8;
+  const cpu = p.hardware && p.hardware.cpu ? Number(p.hardware.cpu) : 8;
   const dnt = p.dnt ? '1' : null;
   const platform = p.browserPlatform || (p.isMobile ? 'Android' : 'Windows');
   const isMobile = !!p.isMobile;
-  const ch = p.clientHints || {};
+  const mainBrand = edgeMatch ? 'Microsoft Edge' : 'Google Chrome';
+  const mainMajor = edgeMatch ? edgeMatch[1] : major;
+  const mainFull = edgeMatch ? edgeFull : full;
+  const brands = [
+    { brand: 'Chromium', version: major },
+    { brand: 'Not(A:Brand', version: '24' },
+    { brand: mainBrand, version: mainMajor }
+  ];
+  const fullVersionList = [
+    { brand: 'Chromium', version: full },
+    { brand: 'Not(A:Brand', version: '24.0.0.0' },
+    { brand: mainBrand, version: mainFull }
+  ];
   let uaMeta;
+  let navPlatform = 'Win32';
   if (isMobile) {
     const model = (p.device && p.device.model) || 'SM-M145F';
     const isIos = platform === 'iPhone';
+    navPlatform = isIos ? 'iPhone' : 'Linux armv81';
     uaMeta = {
-      brands: [{ brand: 'Google Chrome', version: major }, { brand: 'Not_A Brand', version: '8' }, { brand: 'Chromium', version: major }],
+      brands,
+      fullVersion: full,
+      fullVersionList,
       mobile: true,
       platform: isIos ? 'iOS' : 'Android',
-      platformVersion: isIos ? (ch.platform_version || '18.5') : (ch.platform_version || '10'),
-      architecture: ch.architecture || 'arm',
+      platformVersion: isIos ? (ch.platform_version || '18.5') : (ch.platform_version || '14.0.0'),
+      architecture: ch.architecture || (isIos ? '' : 'arm'),
       model,
       bitness: ch.bitness || '64',
       wow64: false
@@ -76,36 +107,48 @@ function kernelUaDataPatch(p) {
   } else {
     const isMac = platform === 'macOS' || platform === 'MacOS';
     const isLinux = platform === 'Linux';
+    navPlatform = isMac ? 'MacIntel' : (isLinux ? 'Linux x86_64' : 'Win32');
     uaMeta = {
-      brands: [{ brand: 'Google Chrome', version: major }, { brand: 'Not_A Brand', version: '8' }, { brand: 'Chromium', version: major }],
+      brands,
+      fullVersion: full,
+      fullVersionList,
       mobile: false,
       platform: isMac ? 'macOS' : (isLinux ? 'Linux' : 'Windows'),
-      platformVersion: ch.platform_version || (isMac ? '15.1.1' : (isLinux ? '6.12.0' : '10.0.0')),
-      architecture: ch.architecture || (isMac ? 'arm' : (isLinux ? 'x86_64' : 'x86')),
+      platformVersion: ch.platform_version || (isMac ? '15.1.1' : (isLinux ? '6.12.0' : '15.0.0')),
+      architecture: ch.architecture || (isMac ? 'arm' : 'x86'),
       model: ch.model || '',
       bitness: ch.bitness || '64',
       wow64: ch.wow64 === '1'
     };
   }
+  return { major, full, ram, cpu, dnt, uaMeta, navPlatform };
+}
+
+function kernelUaDataPatch(p, { spoofChromeFp = false } = {}) {
+  const { major, full, ram, cpu, dnt, uaMeta, navPlatform } = buildUaMetadata(p);
+  const seedKey = String(p.id || p.name || `${Date.now()}`);
+  const glVendor = p.webgl && p.webgl.vendor ? String(p.webgl.vendor) : '';
+  const glRenderer = p.webgl && p.webgl.renderer ? String(p.webgl.renderer) : '';
+
   return `(function(){
-    var major=${JSON.stringify(major)}, full=${JSON.stringify(full)}, ram=${Number(ram)}, dnt=${dnt ? JSON.stringify(dnt) : 'null'};
-    var meta=${JSON.stringify(uaMeta)};
+    var major=${JSON.stringify(major)}, full=${JSON.stringify(full)}, ram=${Number(ram)}, cpu=${Number(cpu)}, dnt=${dnt ? JSON.stringify(dnt) : 'null'};
+    var meta=${JSON.stringify(uaMeta)}, navPlatform=${JSON.stringify(navPlatform)};
+    var spoofFp=${Boolean(spoofChromeFp)}, seedKey=${JSON.stringify(seedKey)};
+    var glVendor=${JSON.stringify(glVendor)}, glRenderer=${JSON.stringify(glRenderer)};
     try {
       var uad = {
         brands: meta.brands,
         mobile: meta.mobile,
         platform: meta.platform,
         model: meta.model,
-        getHighEntropyValues: function() {
+        getHighEntropyValues: function(hints) {
           return Promise.resolve({
             architecture: meta.architecture, bitness: meta.bitness, model: meta.model,
             platform: meta.platform, platformVersion: meta.platformVersion,
             uaFullVersion: full,
-            fullVersionList: [
-              { brand: 'Google Chrome', version: full },
-              { brand: 'Not_A Brand', version: '8.0.0.0' },
-              { brand: 'Chromium', version: full }
-            ],
+            brands: meta.brands,
+            mobile: meta.mobile,
+            fullVersionList: meta.fullVersionList,
             wow64: meta.wow64
           });
         },
@@ -113,11 +156,100 @@ function kernelUaDataPatch(p) {
       };
       Object.defineProperty(navigator, 'userAgentData', { get: function(){ return uad; }, configurable: true });
     } catch(e) {}
-    try { Object.defineProperty(navigator, 'deviceMemory', { get: function(){ return ram; } }); } catch(e) {}
+    try { Object.defineProperty(navigator, 'platform', { get: function(){ return navPlatform; }, configurable: true }); } catch(e) {}
+    try { Object.defineProperty(navigator, 'deviceMemory', { get: function(){ return ram; }, configurable: true }); } catch(e) {}
+    try { Object.defineProperty(navigator, 'hardwareConcurrency', { get: function(){ return cpu; }, configurable: true }); } catch(e) {}
     try { Object.defineProperty(navigator, 'webdriver', { get: function(){ return undefined; }, configurable: true }); } catch(e) {}
     try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     if (dnt) {
-      try { Object.defineProperty(navigator, 'doNotTrack', { get: function(){ return dnt; } }); } catch(e) {}
+      try { Object.defineProperty(navigator, 'doNotTrack', { get: function(){ return dnt; }, configurable: true }); } catch(e) {}
+    }
+    if (spoofFp) {
+      var hash = 2166136261;
+      for (var i = 0; i < seedKey.length; i++) {
+        hash ^= seedKey.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+      }
+      hash = hash >>> 0;
+      var nR = ((hash & 3) % 3) - 1;
+      var nG = (((hash >>> 2) & 3) % 3) - 1;
+      var nB = (((hash >>> 4) & 3) % 3) - 1;
+      var audioBias = ((hash % 97) + 1) * 1e-7;
+
+      // 1. WebGL Vendor/Renderer per profile
+      if (glVendor || glRenderer) {
+        var patchWebGL = function(Proto) {
+          if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
+          var origGetParam = Proto.prototype.getParameter;
+          Proto.prototype.getParameter = function(param) {
+            if (param === 37445 && glVendor) return glVendor;
+            if (param === 37446 && glRenderer) return glRenderer;
+            return origGetParam.apply(this, arguments);
+          };
+        };
+        try { patchWebGL(window.WebGLRenderingContext); } catch(e) {}
+        try { patchWebGL(window.WebGL2RenderingContext); } catch(e) {}
+      }
+
+      // 2. Deterministic subtle Canvas 2D noise (visually imperceptible, distinct hash per profile)
+      try {
+        var origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+        var origToBlob = HTMLCanvasElement.prototype.toBlob;
+        var applyNoiseToCanvas = function(canvas) {
+          if (!canvas || !canvas.width || !canvas.height) return;
+          if (canvas.width > 1024 || canvas.height > 1024) return;
+          var ctx = canvas.getContext && canvas.getContext('2d');
+          if (!ctx) return;
+          var w = Math.min(canvas.width, 16);
+          var h = Math.min(canvas.height, 16);
+          var img = origGetImageData.call(ctx, 0, 0, w, h);
+          var d = img.data;
+          if (d && d.length >= 4) {
+            var px = (hash % (w * h)) * 4;
+            if (px + 2 < d.length) {
+              d[px] = Math.min(255, Math.max(0, d[px] + (nR || 1)));
+              d[px + 1] = Math.min(255, Math.max(0, d[px + 1] + (nG || -1)));
+              d[px + 2] = Math.min(255, Math.max(0, d[px + 2] + (nB || 1)));
+              ctx.putImageData(img, 0, 0);
+            }
+          }
+        };
+        HTMLCanvasElement.prototype.toDataURL = function() {
+          try {
+            if (this.width && this.height && this.width <= 512 && this.height <= 512 && !this.__fpNoised) {
+              this.__fpNoised = true;
+              applyNoiseToCanvas(this);
+            }
+          } catch(e) {}
+          return origToDataURL.apply(this, arguments);
+        };
+        HTMLCanvasElement.prototype.toBlob = function() {
+          try {
+            if (this.width && this.height && this.width <= 512 && this.height <= 512 && !this.__fpNoised) {
+              this.__fpNoised = true;
+              applyNoiseToCanvas(this);
+            }
+          } catch(e) {}
+          return origToBlob.apply(this, arguments);
+        };
+      } catch(e) {}
+
+      // 3. Deterministic subtle AudioContext noise
+      try {
+        var origGetChannelData = AudioBuffer.prototype.getChannelData;
+        AudioBuffer.prototype.getChannelData = function() {
+          var ch = origGetChannelData.apply(this, arguments);
+          if (ch && ch.length > 0 && !ch.__fpAudioPatched) {
+            try { Object.defineProperty(ch, '__fpAudioPatched', { value: true }); } catch(e) {}
+            var step = Math.max(1, Math.floor(ch.length / 8));
+            for (var k = 0; k < ch.length; k += step) {
+              ch[k] += audioBias * ((k & 1) ? -1 : 1);
+            }
+          }
+          return ch;
+        };
+      } catch(e) {}
     }
   })();`;
 }
@@ -182,21 +314,27 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     const connection = await connectOverCDP(cdpPort);
     browser = connection.browser;
     signal?.throwIfAborted();
+    const { uaMeta, navPlatform } = buildUaMetadata(resolved);
+    const primaryLocale = resolved.locale && resolved.locale !== 'auto' ? resolved.locale : 'en-US';
+    const acceptLang = primaryLocale.startsWith('en') ? `${primaryLocale},en;q=0.9` : `${primaryLocale},${primaryLocale.split('-')[0]};q=0.9,en;q=0.8`;
+    const emulationPayload = {
+      timezoneId: resolved.timezoneId,
+      geolocation: resolved.geolocation,
+      locale: resolved.locale,
+      ...(launched.isSunBrowser ? {} : {
+        userAgent: resolved.userAgent,
+        acceptLanguage: acceptLang,
+        platform: navPlatform,
+        userAgentMetadata: uaMeta
+      })
+    };
     if (typeof connection.context.setEmulation === 'function') {
-      await connection.context.setEmulation({
-        timezoneId: resolved.timezoneId,
-        geolocation: resolved.geolocation,
-        locale: resolved.locale
-      }).catch(() => {});
+      await connection.context.setEmulation(emulationPayload).catch(() => {});
     }
     if (connection.page && typeof connection.page.applyEmulation === 'function') {
-      await connection.page.applyEmulation({
-        timezoneId: resolved.timezoneId,
-        geolocation: resolved.geolocation,
-        locale: resolved.locale
-      }).catch(() => {});
+      await connection.page.applyEmulation(emulationPayload).catch(() => {});
     }
-    await connection.context.addInitScript(kernelUaDataPatch(resolved));
+    await connection.context.addInitScript(kernelUaDataPatch(resolved, { spoofChromeFp: !launched.isSunBrowser }));
     signal?.throwIfAborted();
 
     if (resolved.importCookie && connection.page) {

@@ -45,7 +45,8 @@ const {
   cancelAllFbCreatorJobs,
   setFbCreatorOtp,
   run2faAndExportForProfile,
-  parseProxyInput
+  parseProxyInput,
+  cleanupUncreatedCreatorProfiles
 } = require('./fb-creator');
 const {
   GOOGLE_APPS_SCRIPT_CODE,
@@ -59,6 +60,7 @@ const {
 } = require('./sheet-sync');
 const { inspectPicFolder } = require('./profile-pic');
 const { buildAccountsXlsxBuffer } = require('./xlsx-export');
+const { inspectProxyLocation } = require('./geo');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
@@ -262,6 +264,7 @@ async function handleApi(req, res, url) {
     }
 
     if (url.pathname === '/api/profiles' && req.method === 'GET') {
+      cleanupUncreatedCreatorProfiles();
       ensureProfileNumbers(PROFILES_DIR);
       const sessions = Object.fromEntries(listSessions().map((s) => [s.name, s]));
       const profiles = listProfiles().map((name) => {
@@ -614,6 +617,18 @@ async function handleApi(req, res, url) {
         const body = await readBody(req);
         const parsed = parseProxyInput(body.proxyString || '', body.proxyScheme || 'http');
         return send(res, 200, { ok: true, proxy: parsed });
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/check-proxy' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const parsed = parseProxyInput(body.proxyString || '', body.proxyScheme || 'http');
+        if (!parsed) return send(res, 400, { error: 'Enter a valid proxy first' });
+        const geo = await inspectProxyLocation(parsed);
+        return send(res, 200, geo);
       } catch (err) {
         return send(res, 400, { error: err.message });
       }
@@ -1112,6 +1127,12 @@ function serveStatic(req, res, url) {
 function startServer(port = PORT) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(PROFILES_DIR, { recursive: true });
+    try {
+      const cleaned = cleanupUncreatedCreatorProfiles();
+      if (cleaned.length) {
+        console.log(`[Startup] Cleaned ${cleaned.length} uncreated fb-create profile(s): ${cleaned.join(', ')}`);
+      }
+    } catch {}
     const server = http.createServer((req, res) => {
       const authority = `127.0.0.1:${server.address().port}`;
       if (req.headers.host !== authority && req.headers.host !== `localhost:${server.address().port}`) return send(res, 403, { error: 'Invalid host' });
