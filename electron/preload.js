@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('fsApp', {
   apiBase: `http://127.0.0.1:${process.env.PORT || 8899}`,
   isElectron: true,
   integratedTitleBar: process.platform === 'win32',
+  restartApp: () => ipcRenderer.invoke('app-restart'),
   windowControl: action => ipcRenderer.invoke('window-control', action),
   onWindowState: callback => {
     const listener = (_event, state) => callback(state);

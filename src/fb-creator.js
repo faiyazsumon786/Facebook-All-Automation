@@ -8,9 +8,10 @@ const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState } = require('./twofa-setup');
-const { saveAccountLocally, pushToLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
+const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
+const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
 const { storageRoot } = require('./storage');
 
 const FEMALE_FIRST_NAMES = [
@@ -1174,6 +1175,12 @@ async function waitAndFillOtp(page, job, log) {
 }
 
 async function closeCreatorBrowser(page, connection, profileName) {
+  try {
+    await page?.session?.send?.('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+  } catch {}
+  try {
+    await page?.evaluate?.('window.onbeforeunload = null;').catch(() => {});
+  } catch {}
   try { page?.session?.close?.(); } catch {}
   try { connection?.browser?.session?.close?.(); } catch {}
   await new Promise(r => setTimeout(r, 400));
@@ -1269,6 +1276,22 @@ async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, ui
   item.failReason = reason;
   log(`⛔ [${stage}] ${reason}${uid ? ` (UID: ${uid})` : ''} — closing browser "${finalName}" cleanly...`);
 
+  if (stage === 'Checkpoint') {
+    const cleanNum = String(cleanPhone || '').replace(/^\+/, '');
+    const cleanUid = String(uid || item.uid || '').trim();
+    try {
+      const locRes = removeAccountLocally({ uid: cleanUid, profileName: finalName, number: cleanNum });
+      if (locRes?.removed > 0) log(`🗑️ Removed checkpointed ID from local CSV/JSON.`);
+    } catch {}
+    const sheetUrl = job?.payload?.sheetUrl;
+    if (sheetUrl && String(sheetUrl).trim() && (cleanUid || finalName)) {
+      const shRes = await removeFromLiveSheet(sheetUrl, { uid: cleanUid, profileName: finalName, number: cleanNum }).catch(() => ({ ok: false }));
+      if (shRes?.ok && shRes.deleted > 0) {
+        log(`🗑️ Removed ${shRes.deleted} checkpointed row(s) from Google Sheet!`);
+      }
+    }
+  }
+
   saveCreatorReportEntry({
     number: cleanPhone.replace(/^\+/, ''),
     otp: item.otp,
@@ -1334,6 +1357,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     autoProfilePic = false,
     profilePicFolder = '',
     aiPicFallback = true,
+    autoCreatePage = false,
     sheetUrl = '',
     customFirstName = '',
     customLastName = '',
@@ -1798,6 +1822,78 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
         } catch {}
 
+        // Run optional Auto Page Creation BEFORE saving/syncing Sheet so Page status is included in Sheet row
+        let pageStatus = 'No Create';
+        let createdPageNote = '';
+        if (autoCreatePage === true) {
+          const randomPageName = generateRandomPageName(firstName);
+          log(`📄 Auto-Create Page enabled — creating random Page "${randomPageName}" (Digital creator)...`);
+          let hitPageCheckpoint = false;
+          try {
+            const pageRes = await createFacebookPageOnPage(page, {
+              profileName: finalName,
+              pageName: randomPageName,
+              category: 'Digital creator',
+              onLog: (m) => log(`[Page] ${m}`),
+              signal: job.controller.signal,
+              skipStatusScan: true
+            });
+            if (pageRes && pageRes.checkpoint) {
+              hitPageCheckpoint = true;
+            } else if (pageRes && pageRes.success) {
+              item.createdPageName = pageRes.pageName;
+              pageStatus = `Created (${pageRes.pageName})`;
+              createdPageNote = `Page "${pageRes.pageName}" created`;
+              log(`✅ Auto-created Page "${pageRes.pageName}" (ID: ${pageRes.pageId || 'created'})!`);
+              try {
+                const updatedProf = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+                updatedProf.createdPage = {
+                  pageName: pageRes.pageName,
+                  pageId: pageRes.pageId || 'created',
+                  category: pageRes.category || 'Digital creator',
+                  createdAt: Date.now()
+                };
+                fs.writeFileSync(profileFile, JSON.stringify(updatedProf, null, 2));
+              } catch {}
+            } else {
+              pageStatus = 'No Create';
+              createdPageNote = 'Page: No Create';
+            }
+          } catch (pgErr) {
+            const curAfterPg = await page.evaluate(() => ({
+              url: location.href,
+              lower: (document.body?.innerText || '').toLowerCase()
+            }), 3500).catch(() => ({ url: '', lower: '' }));
+            if (isCheckpointState(curAfterPg.url, curAfterPg.lower) || /checkpoint|suspended|locked/i.test(String(pgErr.message || ''))) {
+              hitPageCheckpoint = true;
+            } else {
+              pageStatus = 'No Create';
+              createdPageNote = `Page: No Create (${pgErr.message})`;
+              log(`⚠️ Auto-Create Page failed (${pgErr.message}) — setting Page status to "No Create" & syncing to Sheet...`);
+            }
+          }
+
+          if (hitPageCheckpoint) {
+            keepProfile = false;
+            await handleFatalFailureAndClose({
+              item,
+              job,
+              cleanPhone,
+              finalName,
+              uid: finalUid,
+              stage: 'Checkpoint',
+              reason: 'Account hit Facebook Checkpoint during Page creation — skipping Sheet sync & removing profile.',
+              page,
+              connection,
+              log
+            });
+            page = null;
+            connection = null;
+            reportEntrySaved = true;
+            return;
+          }
+        }
+
         // Save locally (data/created-accounts.csv) & sync to Live Google Sheet
         const record = {
           number: cleanNumForSheet,
@@ -1805,17 +1901,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           pass: cleanPassword,
           twoFactor: finalSecret,
           cookies: finalCookies,
-          profileName: finalName
+          profileName: finalName,
+          page: pageStatus
         };
         const localSaved = saveAccountLocally(record);
-        log(`💾 Saved locally to ${path.basename(localSaved.csvPath)} (Number | UID | Pass | 2FA | Cookies)`);
+        log(`💾 Saved locally to ${path.basename(localSaved.csvPath)} (Number | UID | Pass | 2FA | Cookies | Page: ${pageStatus})`);
 
         if (sheetUrl && sheetUrl.trim()) {
           log('📤 Syncing account row to Live Google Sheet...');
           const sheetRes = await pushToLiveSheet(sheetUrl, record);
           if (sheetRes.ok) {
             item.sheetSynced = true;
-            log(`✅ Live Google Sheet updated! (UID: ${finalUid}, 2FA: ${finalSecret || 'N/A'})`);
+            log(`✅ Live Google Sheet updated! (UID: ${finalUid}, 2FA: ${finalSecret || 'N/A'}, Page: ${pageStatus})`);
           } else {
             log(`⚠️ Live Sheet sync error: ${sheetRes.message} (data is safely saved in local CSV)`);
           }
@@ -1828,7 +1925,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         if (autoProfilePic && picRes && !picRes.skipped && !picRes.ok) {
           issueNotes.push(`Profile pic: ${picRes.message || 'not uploaded'}`);
         }
+
         const picSummaryLabel = picRes && !picRes.skipped && picRes.ok ? 'Profile Pic uploaded' : 'Profile Pic skipped';
+        const baseSuccessReason = shouldRun2fa
+          ? `Account created, 2FA verified (${finalSecret}), ${picSummaryLabel}${createdPageNote ? `, ${createdPageNote}` : ''} & saved cleanly.`
+          : `Account created (UID ${finalUid}), ${picSummaryLabel} (Without 2FA)${createdPageNote ? `, ${createdPageNote}` : ''} & saved cleanly.`;
         saveCreatorReportEntry({
           number: cleanNumForSheet || cleanPhone,
           otp: item.otp,
@@ -1839,10 +1940,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           status: issueNotes.length ? 'partial' : 'success',
           stage: issueNotes.length ? (shouldRun2fa ? '2FA / Profile Pic' : 'Profile Pic') : (shouldRun2fa ? 'Complete' : 'Complete (No 2FA)'),
           reason: issueNotes.length
-            ? `Account created (UID ${finalUid}), note: ${issueNotes.join('; ')}`
-            : (shouldRun2fa
-                ? `Account created, 2FA verified (${finalSecret}), ${picSummaryLabel} & saved cleanly.`
-                : `Account created (UID ${finalUid}), ${picSummaryLabel} (Without 2FA) & saved cleanly.`)
+            ? `Account created (UID ${finalUid}), note: ${issueNotes.join('; ')}${createdPageNote ? `; ${createdPageNote}` : ''}`
+            : baseSuccessReason
         });
         reportEntrySaved = true;
 
@@ -1850,7 +1949,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           const doneLabel = shouldRun2fa
             ? (picRes?.skipped ? '2FA & Export (Profile Pic skipped)' : 'Profile pic & 2FA')
             : (picRes?.skipped ? 'Account & Export (No 2FA / No Profile Pic)' : 'Profile pic & Export (No 2FA)');
-          log(`🔒 ${doneLabel} finished cleanly — closing browser "${finalName}"...`);
+          log(`🔒 ${doneLabel}${item.createdPageName ? ` + Page "${item.createdPageName}"` : ''} finished cleanly — closing browser "${finalName}"...`);
           await closeCreatorBrowser(page, connection, finalName);
           page = null;
           connection = null;
@@ -2044,6 +2143,7 @@ function startFbCreatorJob(payload) {
       profileName: null,
       uid: null,
       twoFactorSecret: null,
+      createdPageName: null,
       sheetSynced: false,
       femaleName: null,
       birthday: null,
@@ -2252,7 +2352,8 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
       pass: effectivePass,
       twoFactor: twofaRes.twoFactorSecret || '',
       cookies: finalCookies,
-      profileName
+      profileName,
+      page: profile.createdPage?.pageName ? `Created (${profile.createdPage.pageName})` : 'No Create'
     };
 
     saveAccountLocally(record);

@@ -14,7 +14,7 @@ if (typeof electron === 'string') {
 
 const { app, BrowserWindow, shell, dialog, ipcMain, screen, nativeImage } = electron;
 const path = require('path');
-const { startServer } = require('../src/server');
+const { startServer, resetAppState } = require('../src/server');
 const { stopAll } = require('../src/manager');
 const {
   getHwid,
@@ -148,6 +148,43 @@ function loadMainApp() {
     });
   }
 }
+
+let restartingApp = false;
+ipcMain.handle('app-restart', async (event) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted restart request');
+  }
+  if (restartingApp) return { ok: true, busy: true };
+  restartingApp = true;
+  try {
+    console.log('[App] Full clean reload requested from UI...');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.loadFile(path.join(__dirname, '../gui/splash.html')).catch(() => {});
+    }
+    await resetAppState().catch(() => {});
+    try { await downloads?.close(); } catch {}
+    if (serverHandle && serverHandle.server) {
+      await new Promise((resolve) => {
+        try { serverHandle.server.close(() => resolve()); } catch { resolve(); }
+        setTimeout(resolve, 1500);
+      });
+      serverHandle = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await mainWindow.webContents.session.clearCache().catch(() => {});
+    }
+    await boot();
+    if (licenseVerified) {
+      loadMainApp();
+    } else {
+      loadLicenseScreen();
+    }
+    console.log('[App] Workspace reloaded cleanly.');
+    return { ok: true };
+  } finally {
+    restartingApp = false;
+  }
+});
 
 ipcMain.handle('window-control', (event, action) => {
   if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return;

@@ -37,10 +37,37 @@ function doPost(e) {
     }
     var sheet = ss.getSheets()[0];
 
+    if (String(payload.action || "").toLowerCase() === "delete") {
+      var targetUid = String(payload.uid || "").trim();
+      var targetProfile = String(payload.profileName || "").trim();
+      var targetNum = String(payload.number || "").trim();
+      var deleted = 0;
+      var lastRow = sheet.getLastRow();
+      if (lastRow >= 2 && (targetUid || targetProfile || targetNum)) {
+        var values = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
+        for (var r = values.length - 1; r >= 0; r--) {
+          var rowNum = String(values[r][0] || "").trim();
+          var rowUid = String(values[r][1] || "").trim();
+          var rowProf = String(values[r][5] || "").trim();
+          if ((targetUid && rowUid === targetUid) ||
+              (targetProfile && rowProf === targetProfile) ||
+              (!targetUid && !targetProfile && targetNum && rowNum === targetNum)) {
+            sheet.deleteRow(r + 2);
+            deleted++;
+          }
+        }
+      }
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, deleted: deleted }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     // Auto-create headers if sheet is empty
     if (sheet.getLastRow() === 0) {
-      sheet.appendRow(["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At"]);
-      sheet.getRange(1, 1, 1, 7).setFontWeight("bold");
+      sheet.appendRow(["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"]);
+      sheet.getRange(1, 1, 1, 8).setFontWeight("bold");
+    } else if (!sheet.getRange(1, 8).getValue()) {
+      sheet.getRange(1, 8).setValue("Page").setFontWeight("bold");
     }
 
     sheet.appendRow([
@@ -50,7 +77,8 @@ function doPost(e) {
       String(payload.twoFactor || ""),
       String(payload.cookies || ""),
       String(payload.profileName || ""),
-      String(payload.createdAt || new Date().toISOString())
+      String(payload.createdAt || new Date().toISOString()),
+      String(payload.page || payload.pageStatus || "No Create")
     ]);
 
     return ContentService
@@ -98,14 +126,15 @@ function saveAccountLocally(record) {
     twoFactor: String(record.twoFactor || ''),
     cookies: String(record.cookies || ''),
     profileName: String(record.profileName || ''),
-    createdAt: record.createdAt || formatLocalDateTime()
+    createdAt: record.createdAt || formatLocalDateTime(),
+    page: String(record.page || record.pageStatus || 'No Create')
   };
 
   // Append to CSV
   const hasHeader = fs.existsSync(LOCAL_CSV) && fs.statSync(LOCAL_CSV).size > 0;
   const lines = [];
   if (!hasHeader) {
-    lines.push('Number,UID,Pass,2FA,Cookies,Profile,Created At');
+    lines.push('Number,UID,Pass,2FA,Cookies,Profile,Created At,Page');
   }
   lines.push([
     csvEscape(rowObj.number),
@@ -114,7 +143,8 @@ function saveAccountLocally(record) {
     csvEscape(rowObj.twoFactor),
     csvEscape(rowObj.cookies),
     csvEscape(rowObj.profileName),
-    csvEscape(rowObj.createdAt)
+    csvEscape(rowObj.createdAt),
+    csvEscape(rowObj.page)
   ].join(','));
   fs.appendFileSync(LOCAL_CSV, lines.join('\r\n') + '\r\n', 'utf8');
 
@@ -181,7 +211,8 @@ async function pushToLiveSheet(webhookUrl, record) {
     twoFactor: String(record.twoFactor || ''),
     cookies: String(record.cookies || ''),
     profileName: String(record.profileName || ''),
-    createdAt: record.createdAt || formatLocalDateTime()
+    createdAt: record.createdAt || formatLocalDateTime(),
+    page: String(record.page || record.pageStatus || 'No Create')
   };
 
   try {
@@ -280,6 +311,74 @@ async function syncLocalAccountsToSheet(webhookUrl) {
   return { ok: failed === 0, total: list.length, synced, skipped, failed, lastError };
 }
 
+function removeAccountLocally({ uid = '', profileName = '', number = '' } = {}) {
+  const targetUid = String(uid || '').trim();
+  const targetProfile = String(profileName || '').trim();
+  const targetNum = String(number || '').replace(/^\+/, '').trim();
+  if (!targetUid && !targetProfile && !targetNum) return { removed: 0 };
+
+  let removed = 0;
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const kept = parsed.filter(item => {
+          const hit = (targetUid && String(item?.uid || '').trim() === targetUid) ||
+            (targetProfile && String(item?.profileName || '').trim() === targetProfile) ||
+            (!targetUid && !targetProfile && targetNum && String(item?.number || '').replace(/^\+/, '').trim() === targetNum);
+          if (hit) removed++;
+          return !hit;
+        });
+        if (removed > 0) {
+          fs.writeFileSync(LOCAL_JSON, JSON.stringify(kept, null, 2), 'utf8');
+          const csvLines = ['Number,UID,Pass,2FA,Cookies,Profile,Created At,Page'];
+          for (const rowObj of kept) {
+            csvLines.push([
+              csvEscape(rowObj.number || ''),
+              csvEscape(rowObj.uid || ''),
+              csvEscape(rowObj.pass || ''),
+              csvEscape(rowObj.twoFactor || ''),
+              csvEscape(rowObj.cookies || ''),
+              csvEscape(rowObj.profileName || ''),
+              csvEscape(rowObj.createdAt || ''),
+              csvEscape(rowObj.page || rowObj.pageStatus || 'No Create')
+            ].join(','));
+          }
+          fs.writeFileSync(LOCAL_CSV, csvLines.join('\r\n') + '\r\n', 'utf8');
+        }
+      }
+    }
+  } catch {}
+  return { removed };
+}
+
+async function removeFromLiveSheet(webhookUrl, { uid = '', profileName = '', number = '' } = {}) {
+  const url = String(webhookUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return { ok: false, skipped: true };
+  if (!uid && !profileName && !number) return { ok: false, skipped: true };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'delete',
+        uid: String(uid || '').trim(),
+        profileName: String(profileName || '').trim(),
+        number: String(number || '').replace(/^\+/, '').trim()
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000)
+    });
+    const text = await res.text().catch(() => '');
+    const check = parseAppsScriptResponse(res, text);
+    if (!check.ok) return { ok: false, message: check.message };
+    return { ok: true, deleted: Number(check.parsed?.deleted || 0) };
+  } catch (err) {
+    return { ok: false, message: err.message || 'Delete request failed' };
+  }
+}
+
 function loadCreatorReports() {
   try {
     if (!fs.existsSync(REPORTS_JSON)) return [];
@@ -329,7 +428,9 @@ module.exports = {
   REPORTS_JSON,
   csvEscape,
   saveAccountLocally,
+  removeAccountLocally,
   pushToLiveSheet,
+  removeFromLiveSheet,
   testSheetWebhook,
   syncLocalAccountsToSheet,
   loadCreatorReports,

@@ -952,20 +952,30 @@ async function manualRefresh() {
     btn.disabled = true;
     btn.style.opacity = '0.5';
   }
+  const statusEl = $('connection-status');
+  if (statusEl) {
+    statusEl.textContent = 'Reloading…';
+    statusEl.classList.remove('offline');
+  }
   state.pending.clear();
   try {
-    await refreshProfiles();
-    if (page === 'history' && window.loadHistory) await window.loadHistory().catch(() => {});
-    if (page === 'campaigns' && window.loadCampaigns) await window.loadCampaigns().catch(() => {});
-    if (page === 'backup') await updateBackupStats().catch(() => {});
-    if (page === 'dashboard') scheduleDashboardMonitor();
-    if (page === 'fbCreator' && window.refreshFbCreatorView) await window.refreshFbCreatorView().catch(() => {});
-    toast(`🔄 Refreshed! Connected (${state.profiles.length} profile${state.profiles.length === 1 ? '' : 's'})`);
+    if (window.fsApp?.restartApp) {
+      window.fsApp.restartApp().catch(() => {});
+      return;
+    }
+    await api.post('/app/reset').catch(() => {});
+    window.location.reload();
   } catch (error) {
-    $('connection-status').textContent = 'Offline · retrying';
-    $('connection-status').classList.add('offline');
-    showError(error);
-  } finally {
+    try {
+      await refreshProfiles();
+      toast(`🔄 Refreshed (${state.profiles.length} profile${state.profiles.length === 1 ? '' : 's'})`);
+    } catch {
+      if (statusEl) {
+        statusEl.textContent = 'Offline · retrying';
+        statusEl.classList.add('offline');
+      }
+      showError(error);
+    }
     if (btn) {
       btn.disabled = false;
       btn.style.opacity = '';

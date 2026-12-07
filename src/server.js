@@ -702,6 +702,7 @@ async function handleApi(req, res, url) {
         const jobId = startFbCreatorJob({
           proxyString: body.proxyString || '',
           proxyScheme: body.proxyScheme || 'http',
+          autoStickySession: body.autoStickySession !== false,
           platform: body.platform || 'Windows',
           alwaysRandomUa: body.alwaysRandomUa !== false,
           customUserAgent: body.customUserAgent || '',
@@ -713,6 +714,7 @@ async function handleApi(req, res, url) {
           autoProfilePic: body.autoProfilePic === true,
           profilePicFolder: body.profilePicFolder || '',
           aiPicFallback: body.aiPicFallback !== false,
+          autoCreatePage: body.autoCreatePage === true,
           sheetUrl: body.sheetUrl || '',
           customFirstName: body.customFirstName || '',
           customLastName: body.customLastName || '',
@@ -1082,16 +1084,13 @@ async function handleApi(req, res, url) {
     }
 
     if (url.pathname === '/api/stop-all' && req.method === 'POST') {
-      const fbCancelled = cancelAllFbCreatorJobs();
-      const pageCancelled = cancelAllPageCreationJobs();
-      let uploadCancelled = 0;
-      for (const j of allJobs()) {
-        if (j.state === 'running' || j.state === 'queued') {
-          if (cancelUpload(j.id)) uploadCancelled++;
-        }
-      }
-      await stopAll();
-      return send(res, 200, { ok: true, fbCancelled, pageCancelled, uploadCancelled });
+      const counts = await resetAppState();
+      return send(res, 200, { ok: true, ...counts });
+    }
+
+    if (url.pathname === '/api/app/reset' && req.method === 'POST') {
+      const counts = await resetAppState();
+      return send(res, 200, { ok: true, ...counts });
     }
 
     return send(res, 404, { error: 'not found' });
@@ -1122,6 +1121,24 @@ function serveStatic(req, res, url) {
     'Cache-Control': 'no-store'
   });
   fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
+}
+
+async function resetAppState() {
+  const fbCancelled = cancelAllFbCreatorJobs();
+  const pageCancelled = cancelAllPageCreationJobs();
+  let uploadCancelled = 0;
+  for (const j of allJobs()) {
+    if (j.state === 'running' || j.state === 'queued') {
+      if (cancelUpload(j.id)) uploadCancelled++;
+    }
+  }
+  await stopAll().catch(() => {});
+  let cleanedProfiles = 0;
+  try {
+    const removed = cleanupUncreatedCreatorProfiles();
+    cleanedProfiles = Array.isArray(removed) ? removed.length : 0;
+  } catch {}
+  return { fbCancelled, pageCancelled, uploadCancelled, cleanedProfiles };
 }
 
 function startServer(port = PORT) {
@@ -1169,4 +1186,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { startServer };
+module.exports = { startServer, resetAppState };

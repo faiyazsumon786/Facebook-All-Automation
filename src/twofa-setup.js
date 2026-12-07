@@ -47,6 +47,11 @@ function isCheckpointState(url = '', lower = '') {
     lower.includes('we suspended your account') ||
     lower.includes('your account has been suspended') ||
     lower.includes('your account has been disabled') ||
+    lower.includes('your account has been locked') ||
+    lower.includes('account has been locked') ||
+    lower.includes('upload a photo of yourself') ||
+    lower.includes('take a video selfie') ||
+    lower.includes('record a video selfie') ||
     lower.includes("help us confirm it's you") ||
     lower.includes('confirm your identity')
   );

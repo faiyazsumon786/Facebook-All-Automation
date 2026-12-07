@@ -4,6 +4,7 @@ const { startProfile, stopProfile, getSession } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { loadProfile } = require('./index');
 const { ensureFacebookLogin } = require('./auto-login');
+const { isCheckpointState } = require('./twofa-setup');
 const { scanAccountStatus } = require('./account-status');
 const { storageRoot } = require('./storage');
 
@@ -32,6 +33,30 @@ function logJob(job, msg) {
   job.logs.push(entry);
   if (job.logs.length > 200) job.logs.shift();
   console.log(`[PageCreator:${job.id}] ${msg}`);
+}
+
+const PAGE_NAME_ADJECTIVES = [
+  'Daily', 'Pure', 'Bright', 'Urban', 'Cozy', 'Fresh', 'Sweet', 'Golden',
+  'Sunny', 'Modern', 'Soft', 'Happy', 'Vivid', 'Clear', 'True', 'Calm'
+];
+const PAGE_NAME_FIRST = [
+  'Emma', 'Olivia', 'Sofia', 'Chloe', 'Mia', 'Bella', 'Luna', 'Aria',
+  'Hannah', 'Nora', 'Maya', 'Claire', 'Zoe', 'Stella', 'Grace', 'Ella'
+];
+const PAGE_NAME_NOUNS = [
+  'Vibes', 'Studio', 'Corner', 'Moments', 'Diary', 'Journal', 'Reels', 'Living',
+  'Creations', 'Stories', 'Notes', 'Edit', 'Spark', 'Frame', 'Bloom', 'Space'
+];
+
+function generateRandomPageName(hintFirstName = '') {
+  const cleanHint = String(hintFirstName || '').replace(/[^a-zA-Z]/g, '').trim();
+  const useHint = cleanHint && cleanHint.length >= 3 && cleanHint.length <= 12 && Math.random() < 0.45;
+  const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const first = useHint ? cleanHint : pick(Math.random() < 0.5 ? PAGE_NAME_FIRST : PAGE_NAME_ADJECTIVES);
+  const middle = Math.random() < 0.4 ? pick(PAGE_NAME_ADJECTIVES.concat(['Daily', 'Digital', 'Creative'])) + ' ' : '';
+  let last = pick(PAGE_NAME_NOUNS);
+  if (last.toLowerCase() === middle.trim().toLowerCase()) last = pick(PAGE_NAME_NOUNS);
+  return `${first} ${middle}${last}`.replace(/\s+/g, ' ').trim();
 }
 
 /**
@@ -167,40 +192,63 @@ async function ensurePersonalProfile(page, onLog = () => {}) {
   }
 }
 
+async function disableBeforeUnloadOnPage(page) {
+  if (!page) return;
+  try {
+    await page.session?.send?.('Page.enable').catch(() => {});
+    await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+  } catch {}
+  try {
+    await page.evaluate(`(() => {
+      try { window.onbeforeunload = null; } catch {}
+      if (!window.__fc_no_beforeunload) {
+        window.__fc_no_beforeunload = true;
+        window.addEventListener('beforeunload', function(e) {
+          e.stopImmediatePropagation();
+          try { delete e.returnValue; } catch {}
+        }, true);
+      }
+    })()`).catch(() => {});
+  } catch {}
+}
+
 /**
- * Creates a single Facebook Page for a given profile
+ * Creates a single Facebook Page on an already-open & logged-in CDP page
  */
-async function createFacebookPage(profileName, { pageName, category = 'Digital creator', bio = '', onLog = () => {}, signal } = {}) {
-  const profile = loadProfile(profileName);
-  if (!profile) throw new Error(`Profile ${profileName} not found.`);
+async function createFacebookPageOnPage(page, { profileName = '', pageName = '', category = 'Digital creator', bio = '', onLog = () => {}, signal, skipStatusScan = false } = {}) {
+  signal?.throwIfAborted?.();
+  await page.forceActive?.().catch(() => {});
 
-  onLog(`Starting profile ${profileName}...`);
-  await startProfile(profileName, { startMaximized: true });
-
-  const session = getSession(profileName);
-  if (!session || !session.cdpPort) {
-    throw new Error(`Profile ${profileName} running but no CDP port detected.`);
+  // Auto-accept any Chrome "Leave site?" (beforeunload) confirmation dialogs so browsers never hang
+  let unsubDialog = null;
+  if (page?.session?.on) {
+    await page.session.send('Page.enable').catch(() => {});
+    unsubDialog = page.session.on('Page.javascriptDialogOpening', (params) => {
+      if (params?.type === 'beforeunload' || /leave site|changes you made/i.test(String(params?.message || ''))) {
+        page.session.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+      }
+    });
   }
+  await disableBeforeUnloadOnPage(page);
 
-  const connection = await connectOverCDP(session.cdpPort);
-  const page = connection.page || (await connection.context.newPage());
-
-  onLog('Navigating to Facebook to check login session...');
-  await page.goto('https://www.facebook.com/', { timeout: 45000 }).catch(() => {});
-  await page.waitForTimeout(4000);
-
-  // Auto-login fallback if needed
-  const loginState = await ensureFacebookLogin(page, profile, { onLog });
-  if (!loginState || (!loginState.ok && !loginState.loggedIn)) {
-    throw new Error(`Profile ${profileName} is not logged in: ${loginState ? (loginState.error || loginState.status || 'unknown') : 'unknown'}`);
+  try {
+    return await createFacebookPageOnPageInner(page, { profileName, pageName, category, bio, onLog, signal, skipStatusScan });
+  } finally {
+    await disableBeforeUnloadOnPage(page);
+    try { unsubDialog?.(); } catch {}
   }
+}
+
+async function createFacebookPageOnPageInner(page, { profileName = '', pageName = '', category = 'Digital creator', bio = '', onLog = () => {}, signal, skipStatusScan = false } = {}) {
 
   // Switch to personal profile if currently acting as a Page
   await ensurePersonalProfile(page, onLog);
 
-  onLog(`Navigating to Facebook Page Creation page...`);
-  await page.goto('https://www.facebook.com/pages/create/', { timeout: 45000 }).catch(() => {});
-  await page.waitForTimeout(5000);
+  onLog('Navigating to Facebook Page Creation page...');
+  await disableBeforeUnloadOnPage(page);
+  await page.goto('https://www.facebook.com/pages/create/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+  await disableBeforeUnloadOnPage(page);
+  await page.waitForTimeout(3500);
 
   // If Facebook shows a prompt asking to switch to personal profile on the Page Creation screen
   const promptSwitch = await page.evaluate(`(() => {
@@ -221,49 +269,75 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
 
   if (promptSwitch) {
     onLog('Detected "Switch to personal profile" prompt on Page Creation page. Switched! Waiting for reload...');
-    await page.waitForTimeout(6000);
-    await page.goto('https://www.facebook.com/pages/create/', { timeout: 35000 }).catch(() => {});
-    await page.waitForTimeout(4000);
+    await page.waitForTimeout(4500);
+    await page.goto('https://www.facebook.com/pages/create/', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+    await page.waitForTimeout(3500);
   }
 
-  // Check if blocked or "content unavailable"
-  const pageCheck = await page.evaluate(`(() => {
-    const text = document.body.innerText || '';
-    if (text.includes("This content isn't available right now") || text.includes('Content Not Found')) {
-      return { ok: false, error: "This content isn't available right now" };
+  // Wait briefly for React form & check availability / checkpoint
+  let pageCheck = { ok: false, error: null, checkpoint: false };
+  for (let checkTry = 0; checkTry < 5; checkTry++) {
+    pageCheck = await page.evaluate(`(() => {
+      const text = document.body.innerText || '';
+      const lower = text.toLowerCase();
+      const url = location.href;
+      if (/\\/checkpoint(\\/|\\?|$)|\\/login(\\/|\\?|\\.php|$)/i.test(url) ||
+          lower.includes("confirm you're human") ||
+          lower.includes('we suspended your account') ||
+          lower.includes('your account has been suspended') ||
+          lower.includes('your account has been disabled') ||
+          lower.includes('your account has been locked') ||
+          lower.includes('account has been locked') ||
+          lower.includes("help us confirm it's you") ||
+          lower.includes('confirm your identity')) {
+        return { ok: false, checkpoint: true, error: 'Account hit Facebook Checkpoint on Page creation screen.' };
+      }
+      if (text.includes("This content isn't available right now") || text.includes('Content Not Found')) {
+        return { ok: false, error: "This content isn't available right now" };
+      }
+      if (text.includes('You have created too many Pages in a short time')) {
+        return { ok: false, error: 'Meta rate-limit: You have created too many Pages in a short time. Please try again later.' };
+      }
+      const hasNameInput =
+        Array.from(document.querySelectorAll('label')).some(l => (l.innerText || '').toLowerCase().includes('page name')) ||
+        !!document.querySelector('input[aria-label*="Page name" i], input[name="page_name"]');
+      return { ok: hasNameInput, error: hasNameInput ? null : 'Page creation form inputs not found' };
+    })()`).catch(() => ({ ok: false, error: 'Page check failed' }));
+    if (pageCheck.checkpoint) {
+      return { success: false, checkpoint: true, error: pageCheck.error, profileName };
     }
-    if (text.includes('You have created too many Pages in a short time')) {
-      return { ok: false, error: 'Meta rate-limit: You have created too many Pages in a short time. Please try again later.' };
-    }
-    const hasNameInput = Array.from(document.querySelectorAll('label')).some(l => (l.innerText || '').includes('Page name'));
-    return { ok: hasNameInput, error: hasNameInput ? null : 'Page creation form inputs not found' };
-  })()`);
+    if (pageCheck.ok || (pageCheck.error && pageCheck.error.includes('Meta rate-limit'))) break;
+    await page.waitForTimeout(1000);
+  }
 
   if (!pageCheck.ok) {
-    // Retry switching to personal profile once more if content isn't available
+    if (pageCheck.error && pageCheck.error.includes('Meta rate-limit')) {
+      throw new Error(pageCheck.error);
+    }
     if (pageCheck.error && pageCheck.error.includes("This content isn't available")) {
       onLog('Retrying personal profile switch...');
-      await page.goto('https://www.facebook.com/', { timeout: 35000 }).catch(() => {});
-      await page.waitForTimeout(3000);
+      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+      await page.waitForTimeout(2500);
       await ensurePersonalProfile(page, onLog);
-      await page.goto('https://www.facebook.com/pages/create/', { timeout: 35000 }).catch(() => {});
-      await page.waitForTimeout(4000);
+      await page.goto('https://www.facebook.com/pages/create/', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+      await page.waitForTimeout(3500);
     }
   }
 
-  const resolvedName = resolveSpintax(pageName);
+  const resolvedName = resolveSpintax(pageName) || generateRandomPageName();
   const resolvedCategory = resolveSpintax(category) || 'Digital creator';
   const resolvedBio = resolveSpintax(bio);
 
   onLog(`Filling Page Name: "${resolvedName}"...`);
   const nameFilled = await page.evaluate(`((name) => {
     const labels = Array.from(document.querySelectorAll('label'));
-    const nameLabel = labels.find(l => (l.innerText || '').includes('Page name'));
-    const nameInput = nameLabel ? nameLabel.querySelector('input') : null;
+    const nameLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('page name'));
+    const nameInput = (nameLabel ? nameLabel.querySelector('input') : null) ||
+      document.querySelector('input[aria-label*="Page name" i], input[name="page_name"]');
     if (!nameInput) return false;
 
     nameInput.focus();
-    nameInput.select();
+    nameInput.select?.();
     document.execCommand('selectAll', false, null);
     document.execCommand('insertText', false, name);
     nameInput.dispatchEvent(new Event('input', { bubbles: true }));
@@ -274,15 +348,16 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
   })(${JSON.stringify(resolvedName)})`);
 
   if (!nameFilled) throw new Error('Could not find or fill Page Name input.');
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1500);
 
   onLog(`Selecting Category: "${resolvedCategory}"...`);
 
   // 1. Focus Category input
   const catFocused = await page.evaluate(`(() => {
     const labels = Array.from(document.querySelectorAll('label'));
-    const catLabel = labels.find(l => (l.innerText || '').includes('Category'));
-    const catInput = catLabel ? catLabel.querySelector('input') : document.querySelector('input[aria-autocomplete="list"], input[role="combobox"]');
+    const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+    const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+      document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
     if (!catInput) return false;
     catInput.focus();
     catInput.click();
@@ -293,49 +368,54 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
     throw new Error('Could not find Category input field on Facebook form.');
   }
 
-  await page.waitForTimeout(500);
+  await page.waitForTimeout(450);
 
-  // 2. Type category using real CDP keyboard keystrokes
+  // 2. Type category using real CDP keyboard keystrokes, then verify no chars were dropped under parallel load
+  await page.forceActive?.().catch(() => {});
+  await disableBeforeUnloadOnPage(page);
   onLog(`Typing "${resolvedCategory}" into Category combobox...`);
   if (typeof page.keyboardType === 'function') {
-    await page.keyboardType(resolvedCategory, 50);
-  } else {
-    await page.evaluate(`((cat) => {
-      const labels = Array.from(document.querySelectorAll('label'));
-      const catLabel = labels.find(l => (l.innerText || '').includes('Category'));
-      const catInput = catLabel ? catLabel.querySelector('input') : null;
-      if (catInput) {
-        catInput.focus();
-        document.execCommand('selectAll', false, null);
-        document.execCommand('insertText', false, cat);
-        catInput.dispatchEvent(new Event('input', { bubbles: true }));
-        catInput.dispatchEvent(new Event('change', { bubbles: true }));
-      }
-    })(${JSON.stringify(resolvedCategory)})`);
+    await page.keyboardType(resolvedCategory, 35);
   }
+  const fixedCatVal = await page.evaluate(`((cat) => {
+    const labels = Array.from(document.querySelectorAll('label'));
+    const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+    const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+      document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
+    if (catInput && (catInput.value || '').trim().toLowerCase() !== cat.toLowerCase()) {
+      catInput.focus();
+      document.execCommand('selectAll', false, null);
+      document.execCommand('insertText', false, cat);
+      catInput.dispatchEvent(new Event('input', { bubbles: true }));
+      catInput.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    }
+    return false;
+  })(${JSON.stringify(resolvedCategory)})`).catch(() => false);
+  if (fixedCatVal) await page.waitForTimeout(600);
 
   onLog('Waiting for Facebook category autocomplete dropdown...');
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1800);
 
-  // 3. Click suggestion from listbox with mouse (if visible)
+  // 3. Click suggestion from listbox with mouse (scroll into view first for narrow parallel windows)
   const suggestionCoords = await page.evaluate(`((cat) => {
-    // 1. Check role="option" items
     const options = Array.from(document.querySelectorAll('[role="option"], li[role="option"], [data-visualcompletion*="snippet"]'));
     let match = options.find(o => (o.innerText || '').toLowerCase().includes(cat.toLowerCase()));
     if (!match && options.length > 0) match = options[0];
 
     if (match) {
+      match.scrollIntoView({ block: 'center', inline: 'nearest' });
       const rect = match.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: match.innerText };
       }
     }
 
-    // 2. Fallback: look for suggestions list container
     const listbox = document.querySelector('[role="listbox"], ul[role="listbox"]');
     if (listbox) {
       const firstChild = listbox.firstElementChild;
       if (firstChild) {
+        firstChild.scrollIntoView({ block: 'center', inline: 'nearest' });
         const rect = firstChild.getBoundingClientRect();
         if (rect.width > 0 && rect.height > 0) {
           return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: firstChild.innerText || 'first option' };
@@ -346,35 +426,44 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
     return null;
   })(${JSON.stringify(resolvedCategory)})`);
 
+  let clickedSuggestion = false;
   if (suggestionCoords && typeof page.mouseClick === 'function') {
     onLog(`Clicking category suggestion "${suggestionCoords.text}" with mouse at (${Math.round(suggestionCoords.x)}, ${Math.round(suggestionCoords.y)})...`);
     await page.mouseClick(suggestionCoords.x, suggestionCoords.y);
-    await page.waitForTimeout(1000);
+    clickedSuggestion = true;
+    await page.waitForTimeout(900);
   }
 
-  // 4. Press Enter on keyboard to confirm category commit
-  onLog('Pressing Enter on category input to confirm selection...');
-  if (typeof page.keyboardPress === 'function') {
-    await page.keyboardPress('ArrowDown');
-    await page.waitForTimeout(300);
-    await page.keyboardPress('Enter');
-    await page.waitForTimeout(1000);
-  }
+  // Verify category pill appeared; if not, press ArrowDown + Enter once
+  const pillEarly = await page.evaluate(`(() => {
+    return Array.from(document.querySelectorAll('[aria-label*="Remove"], [role="button"]')).some(el => {
+      const l = (el.getAttribute('aria-label') || el.innerText || '').toLowerCase();
+      return l.includes('remove') || l.includes('digital creator');
+    });
+  })()`).catch(() => false);
 
-  // Fallback DOM dispatch for Enter
-  await page.evaluate(`(() => {
-    const labels = Array.from(document.querySelectorAll('label'));
-    const catLabel = labels.find(l => (l.innerText || '').includes('Category'));
-    const catInput = catLabel ? catLabel.querySelector('input') : document.querySelector('input[aria-autocomplete="list"], input[role="combobox"]');
-    if (catInput) {
-      catInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      catInput.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      catInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-      catInput.dispatchEvent(new Event('blur', { bubbles: true }));
+  if (!pillEarly || !clickedSuggestion) {
+    onLog('Confirming category selection via keyboard...');
+    if (typeof page.keyboardPress === 'function') {
+      await page.keyboardPress('ArrowDown');
+      await page.waitForTimeout(250);
+      await page.keyboardPress('Enter');
+      await page.waitForTimeout(800);
     }
-  })()`);
+    await page.evaluate(`(() => {
+      const labels = Array.from(document.querySelectorAll('label'));
+      const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+      const catInput = catLabel ? catLabel.querySelector('input') : document.querySelector('input[aria-autocomplete="list"], input[role="combobox"]');
+      if (catInput) {
+        catInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        catInput.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        catInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+        catInput.dispatchEvent(new Event('blur', { bubbles: true }));
+      }
+    })()`);
+  }
 
-  await page.waitForTimeout(2000);
+  await page.waitForTimeout(1500);
 
   // Verify category pill presence
   const categoryVerified = await page.evaluate(`(() => {
@@ -403,29 +492,60 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
         bioInput.dispatchEvent(new Event('blur', { bubbles: true }));
       }
     })(${JSON.stringify(resolvedBio)})`);
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(800);
   }
 
-  // Check Create Page button state
+  // Check visible Create Page button state (prefer enabled visible button over hidden duplicates)
   onLog('Checking "Create Page" button readiness...');
   let buttonReady = false;
-  for (let attempt = 0; attempt < 8; attempt++) {
+  let createBtnCoords = null;
+  for (let attempt = 0; attempt < 12; attempt++) {
     const btnState = await page.evaluate(`(() => {
-      const btn = document.querySelector('div[role="button"][aria-label="Create Page"], [aria-label="Create page"], [aria-label*="Create Page"]');
-      if (!btn) return { exists: false, disabled: true };
-      const ariaDisabled = btn.getAttribute('aria-disabled') === 'true';
-      return { exists: true, disabled: ariaDisabled };
-    })()`);
+      const nodes = Array.from(document.querySelectorAll('div[role="button"], button, input[type="submit"]'));
+      const candidates = [];
+      for (const el of nodes) {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 20) continue;
+        const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const txt = (el.innerText || el.value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const isMatch = aria === 'create page' || txt === 'create page' || aria.includes('create page') || txt === 'create a page';
+        if (!isMatch) continue;
+        const isDisabled = el.getAttribute('aria-disabled') === 'true' || !!el.disabled || !!el.closest('[aria-disabled="true"]');
+        candidates.push({ el, isDisabled, exact: aria === 'create page' || txt === 'create page' });
+      }
+      if (!candidates.length) return { exists: false, disabled: true };
+      candidates.sort((a, b) => (Number(a.isDisabled) - Number(b.isDisabled)) || (Number(b.exact) - Number(a.exact)));
+      const best = candidates[0];
+      best.el.scrollIntoView({ block: 'center', inline: 'nearest' });
+      const rect = best.el.getBoundingClientRect();
+      return {
+        exists: true,
+        disabled: best.isDisabled,
+        x: rect.left + rect.width / 2,
+        y: rect.top + rect.height / 2
+      };
+    })()`).catch(() => ({ exists: false, disabled: true }));
 
     if (btnState.exists && !btnState.disabled) {
       buttonReady = true;
+      createBtnCoords = btnState.x > 0 ? { x: btnState.x, y: btnState.y } : null;
       break;
     }
-    await page.waitForTimeout(1500);
+
+    // Halfway nudge: close any open dropdown & scroll form into view in case narrow parallel viewport hid/paused button state
+    if (attempt === 2 || attempt === 5) {
+      await page.evaluate(`(() => {
+        document.activeElement?.blur?.();
+        document.querySelector('h1, h2, [role="heading"]')?.click?.();
+        window.scrollTo(0, document.body.scrollHeight);
+      })()`).catch(() => {});
+    }
+    await page.waitForTimeout(1200);
   }
 
   if (!buttonReady) {
-    // Log visible validation messages for diagnosis
     const validationText = await page.evaluate(`(() => {
       return Array.from(document.querySelectorAll('[role="alert"], [aria-invalid], [id*="error"]')).map(el => el.innerText).filter(Boolean).join('; ');
     })()`);
@@ -433,43 +553,88 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
   }
 
   onLog('Clicking "Create Page" button...');
-  await page.evaluate(`(() => {
-    const btn = document.querySelector('div[role="button"][aria-label="Create Page"], [aria-label="Create page"], [aria-label*="Create Page"]');
-    if (btn) {
-      btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
-      btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
-      btn.click();
-    }
-  })()`);
+  if (createBtnCoords && typeof page.mouseClick === 'function') {
+    await page.mouseClick(createBtnCoords.x, createBtnCoords.y);
+  } else {
+    await page.evaluate(`(() => {
+      const nodes = Array.from(document.querySelectorAll('div[role="button"], button, input[type="submit"]'));
+      const candidates = nodes.filter(el => {
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden') return false;
+        const r = el.getBoundingClientRect();
+        if (r.width < 40 || r.height < 20) return false;
+        const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const txt = (el.innerText || el.value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        return (aria === 'create page' || txt === 'create page' || aria.includes('create page')) &&
+          el.getAttribute('aria-disabled') !== 'true' && !el.disabled;
+      });
+      const btn = candidates[0];
+      if (btn) {
+        btn.scrollIntoView({ block: 'center', inline: 'nearest' });
+        btn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+        btn.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+        btn.click();
+      }
+    })()`);
+  }
 
+  // Check Create Page button & rate-limit toasts dynamically (1s per poll up to ~20s)
   onLog('Waiting for Facebook to process Page creation...');
   let creationSuccess = false;
   let pageId = null;
 
-  for (let w = 0; w < 12; w++) {
-    signal?.throwIfAborted();
-    await page.waitForTimeout(2500);
+  for (let w = 0; w < 10; w++) {
+    signal?.throwIfAborted?.();
+    await page.waitForTimeout(2000);
 
     const postClickStatus = await page.evaluate(`(() => {
       const text = document.body.innerText || '';
+      const lower = text.toLowerCase();
       const url = location.href;
 
-      // Rate limit check
-      if (text.includes('You have created too many Pages in a short time')) {
-        return { error: 'Meta rate-limit: You have created too many Pages in a short time.' };
-      }
-      if (text.includes('An error occurred while creating your Page') || text.includes('Action Blocked')) {
-        return { error: 'Meta action blocked or error occurred during Page creation.' };
+      if (/\\/checkpoint(\\/|\\?|$)|\\/login(\\/|\\?|\\.php|$)/i.test(url) ||
+          lower.includes("confirm you're human") ||
+          lower.includes('we suspended your account') ||
+          lower.includes('your account has been suspended') ||
+          lower.includes('your account has been disabled') ||
+          lower.includes('your account has been locked') ||
+          lower.includes('account has been locked') ||
+          lower.includes("help us confirm it's you") ||
+          lower.includes('confirm your identity')) {
+        return { checkpoint: true, url };
       }
 
-      // Success indicators:
-      // 1. "Page created" or "Set up your Page" banner
-      const createdBanner = text.includes('created') || text.includes('Set up your Page') || text.includes('Page was created');
-      // 2. URL redirection to new page or setup steps
-      const urlChanged = url.includes('/setup/') || url.includes('asset_id') || (!url.includes('/pages/create') && !url.includes('/pages/?'));
+      if (lower.includes('cannot create page') ||
+          lower.includes('too many attempts to create a page') ||
+          lower.includes('you have made too many attempts') ||
+          lower.includes('you have created too many pages') ||
+          lower.includes('an error occurred while creating your page') ||
+          lower.includes('cannot be created') ||
+          lower.includes('action blocked') ||
+          lower.includes('temporarily blocked')) {
+        const toastNode = Array.from(document.querySelectorAll('[role="alert"], [role="status"], div, span')).find(n => {
+          if (!n.offsetWidth || !n.offsetHeight) return false;
+          const nt = (n.innerText || '').trim();
+          return nt.length >= 16 && nt.length <= 220 && /cannot create page|too many attempts|too many pages|error occurred|action blocked/i.test(nt);
+        });
+        return { error: toastNode ? toastNode.innerText.replace(/\\s+/g, ' ').trim() : 'Meta rate-limit: Too many attempts to create a Page recently.' };
+      }
+
+      const createdBanner =
+        lower.includes('page was created') ||
+        lower.includes('page created') ||
+        lower.includes('set up your page') ||
+        lower.includes('welcome to your new page');
+      const urlChanged = !/\\/checkpoint|\\/login/i.test(url) &&
+        (url.includes('/setup/') || url.includes('asset_id') || (!url.includes('/pages/create') && !url.includes('/pages/?')));
 
       return { success: createdBanner || urlChanged, url, textSnippet: text.slice(0, 300) };
-    })()`);
+    })()`).catch(() => ({}));
+
+    if (postClickStatus.checkpoint) {
+      onLog(`⛔ Checkpoint detected while creating Page (${postClickStatus.url || 'checkpoint'})!`);
+      return { success: false, checkpoint: true, error: 'Account hit Facebook Checkpoint during Page creation.', profileName };
+    }
 
     if (postClickStatus.error) {
       throw new Error(postClickStatus.error);
@@ -477,28 +642,49 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
 
     if (postClickStatus.success) {
       creationSuccess = true;
+      const mUrl = /[?&]asset_id=(\d+)|facebook\.com\/(?:profile\.php\?id=)?(\d{8,})/i.exec(postClickStatus.url || '');
+      if (mUrl) pageId = mUrl[1] || mUrl[2] || null;
       onLog(`Page creation confirmed! (${postClickStatus.url})`);
       break;
     }
   }
 
   if (!creationSuccess) {
-    onLog('Proceeding to account status scan to verify if Page was created in the background...');
+    onLog('Proceeding to check if Page was created in the background...');
   }
 
-  // Scan account status to discover the new Page ID and update profile JSON
-  onLog('Scanning Facebook pages for profile to update database...');
-  try {
-    const scanResult = await scanAccountStatus(profileName);
-    if (scanResult && Array.isArray(scanResult.pages)) {
-      const match = scanResult.pages.find(p => p.name.toLowerCase() === resolvedName.toLowerCase());
-      if (match) {
-        pageId = match.pageId;
-        onLog(`Discovered new Page in profile: "${match.name}" (ID: ${match.pageId})`);
+  if (!skipStatusScan && !pageId) {
+    onLog('Scanning Facebook pages for profile to update database...');
+    try {
+      const scanResult = await scanAccountStatus(page, null, 25000);
+      if (scanResult && Array.isArray(scanResult.pages)) {
+        const match = scanResult.pages.find(p => p.name.toLowerCase() === resolvedName.toLowerCase());
+        if (match) {
+          pageId = match.pageId;
+          onLog(`Discovered new Page in profile: "${match.name}" (ID: ${match.pageId})`);
+        }
       }
+    } catch (err) {
+      onLog(`Note during scan: ${err.message}`);
     }
-  } catch (err) {
-    onLog(`Note during scan: ${err.message}`);
+  }
+
+  // Final checkpoint verification & creation check before reporting Page success
+  try {
+    const finalState = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 4000).catch(() => ({ url: '', lower: '' }));
+    if (isCheckpointState(finalState.url, finalState.lower)) {
+      return { success: false, checkpoint: true, error: 'Account hit Facebook Checkpoint right after Page creation.', profileName };
+    }
+    if (!creationSuccess && !pageId) {
+      throw new Error('Page creation did not confirm on /pages/create/ (still on form or blocked).');
+    }
+  } catch (chkErr) {
+    if (chkErr && /Page creation did not confirm/i.test(chkErr.message)) {
+      throw chkErr;
+    }
   }
 
   return {
@@ -508,6 +694,36 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
     pageId: pageId || 'created',
     profileName
   };
+}
+
+/**
+ * Creates a single Facebook Page for a given profile (launches browser & logs in)
+ */
+async function createFacebookPage(profileName, { pageName, category = 'Digital creator', bio = '', onLog = () => {}, signal } = {}) {
+  const profile = loadProfile(profileName);
+  if (!profile) throw new Error(`Profile ${profileName} not found.`);
+
+  onLog(`Starting profile ${profileName}...`);
+  await startProfile(profileName, { startMaximized: true });
+
+  const session = getSession(profileName);
+  if (!session || !session.cdpPort) {
+    throw new Error(`Profile ${profileName} running but no CDP port detected.`);
+  }
+
+  const connection = await connectOverCDP(session.cdpPort);
+  const page = connection.page || (await connection.context.newPage());
+
+  onLog('Navigating to Facebook to check login session...');
+  await page.goto('https://www.facebook.com/', { timeout: 45000 }).catch(() => {});
+  await page.waitForTimeout(4000);
+
+  const loginState = await ensureFacebookLogin(page, profile, { onLog });
+  if (!loginState || (!loginState.ok && !loginState.loggedIn)) {
+    throw new Error(`Profile ${profileName} is not logged in: ${loginState ? (loginState.error || loginState.status || 'unknown') : 'unknown'}`);
+  }
+
+  return createFacebookPageOnPage(page, { profileName, pageName, category, bio, onLog, signal, skipStatusScan: false });
 }
 
 /**
@@ -726,6 +942,8 @@ function cancelAllPageCreationJobs() {
 
 module.exports = {
   createFacebookPage,
+  createFacebookPageOnPage,
+  generateRandomPageName,
   runBatchPageCreation,
   startPageCreationJob,
   getPageCreationJob,

@@ -19,7 +19,8 @@
     sheetUrl: 'reels-fc-sheet-url',
     autoPic: 'reels-fc-auto-pic',
     picFolder: 'reels-fc-pic-folder',
-    aiPicFallback: 'reels-fc-ai-pic-fallback'
+    aiPicFallback: 'reels-fc-ai-pic-fallback',
+    autoCreatePage: 'reels-fc-auto-create-page'
   };
 
   async function apiGet(subPath) {
@@ -43,6 +44,8 @@
   let pollTimer = null;
   let cachedReports = [];
   let lastReportSettledCount = -1;
+  const consumedItemIndices = new Set();
+  let sessionUsedCount = 0;
 
   function $(id) {
     return document.getElementById(id);
@@ -161,14 +164,18 @@
       ? `🔒 Password: <b style="color:#60a5fa;">Saved (${password.length} chars)</b>`
       : '🔒 Password: <i>Not set</i>';
 
+    const usedBadge = sessionUsedCount > 0
+      ? ` · ✅ Used: <b style="color:#4ade80;">${sessionUsedCount}</b>`
+      : '';
+
     if (!accounts.length) {
-      previewEl.innerHTML = `📋 Accounts: <i>0 lines (will open 1 blank browser)</i> &nbsp;·&nbsp; ${passText}`;
+      previewEl.innerHTML = `📋 Remaining: <i>0 lines (will open 1 blank browser)</i>${usedBadge} &nbsp;·&nbsp; ${passText}`;
       return;
     }
 
     const first = accounts[0];
     const otpCount = accounts.filter(a => a.otp).length;
-    previewEl.innerHTML = `📋 <b>${accounts.length}</b> account(s) queued (<b>${otpCount}</b> with OTP) · First: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}`;
+    previewEl.innerHTML = `📋 Remaining: <b>${accounts.length}</b> (<b>${otpCount}</b> with OTP)${usedBadge} · Next: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}`;
   }
 
   let proxyGeoCache = { key: '', status: '', data: null };
@@ -426,6 +433,12 @@
       if ($('fc-ai-pic-fallback') && savedAiPicFallback !== null) {
         $('fc-ai-pic-fallback').checked = savedAiPicFallback === 'true';
       }
+
+      const savedAutoCreatePage = localStorage.getItem(STORAGE_KEYS.autoCreatePage);
+      if ($('fc-auto-create-page') && savedAutoCreatePage !== null) {
+        $('fc-auto-create-page').checked = savedAutoCreatePage === 'true';
+      }
+      updateCreatorModeHint();
     } catch {}
   }
 
@@ -469,6 +482,7 @@
           ${it.otp ? ` · <span style="color:#fbbf24;">OTP:${escapeHtml(it.otp)}</span>` : ''}
           ${it.uid ? ` · <span style="color:#60a5fa;">UID:${escapeHtml(it.uid)}</span>` : ''}
           ${it.twoFactorSecret ? ` · <span style="color:#c084fc;">2FA:${escapeHtml(it.twoFactorSecret)}</span>` : ''}
+          ${it.createdPageName ? ` · <span style="color:#38bdf8;">📄 ${escapeHtml(it.createdPageName)}</span>` : ''}
           ${it.sheetSynced ? ` · <span style="color:#4ade80;">Sheet ✓</span>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -565,9 +579,12 @@
         sheetUrl,
         autoProfilePic,
         profilePicFolder,
-        aiPicFallback
+        aiPicFallback,
+        autoCreatePage: $('fc-auto-create-page')?.checked === true
       };
       lastReportSettledCount = 0;
+      consumedItemIndices.clear();
+      sessionUsedCount = 0;
       const res = await apiPost('/fb-creator/start', payload);
 
       if (!res.ok || !res.jobId) {
@@ -588,6 +605,63 @@
     }
   }
 
+  function removeConsumedNumbersFromList(job) {
+    const ta = $('fc-phone-otp-list');
+    if (!ta || !job || !Array.isArray(job.items)) return;
+
+    const newlyUsed = [];
+    for (const it of job.items) {
+      if (!it || !it.phone) continue;
+      if (!['running', 'completed', 'failed'].includes(it.state)) continue;
+      if (consumedItemIndices.has(it.index)) continue;
+      consumedItemIndices.add(it.index);
+      newlyUsed.push(it);
+    }
+    if (!newlyUsed.length) return;
+
+    const autoPlus = $('fc-auto-plus')?.checked !== false;
+    const normalizeDigits = (v) => String(v || '').replace(/[^\d]/g, '');
+    const lines = String(ta.value || '').split(/\r?\n/);
+    let changed = false;
+
+    for (const it of newlyUsed) {
+      const targetDigits = normalizeDigits(it.phone);
+      const targetOtp = String(it.otp || '').trim();
+      if (!targetDigits) continue;
+
+      let matchIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        const parsed = parseSingleLine(lines[i], autoPlus);
+        if (!parsed) continue;
+        const lineDigits = normalizeDigits(parsed.phone);
+        if (lineDigits === targetDigits && (!targetOtp || parsed.otp === targetOtp)) {
+          matchIdx = i;
+          break;
+        }
+      }
+      if (matchIdx === -1) {
+        matchIdx = lines.findIndex(ln => {
+          const parsed = parseSingleLine(ln, autoPlus);
+          return parsed && normalizeDigits(parsed.phone) === targetDigits;
+        });
+      }
+      if (matchIdx !== -1) {
+        lines.splice(matchIdx, 1);
+        sessionUsedCount++;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      const prevScroll = ta.scrollTop;
+      const nextVal = lines.join('\n').replace(/^\n+/, '');
+      ta.value = nextVal;
+      ta.scrollTop = prevScroll;
+      try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, nextVal); } catch {}
+      updateCredPreview();
+    }
+  }
+
   function startPolling(jobId) {
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
@@ -597,6 +671,8 @@
           : await fetch(`/api/fb-creator/status?id=${encodeURIComponent(jobId)}`).then(r => r.json());
         if (!res.ok || !res.job) return;
         const job = res.job;
+
+        removeConsumedNumbersFromList(job);
 
         if ($('fc-live-logs') && Array.isArray(job.logs)) {
           $('fc-live-logs').innerHTML = '';
@@ -802,10 +878,12 @@
     const hint = $('fc-mode-hint');
     if (!hint) return;
     const isWith2fa = getSelectedAuto2fa();
+    const withPage = $('fc-auto-create-page')?.checked === true;
+    const pageStep = withPage ? ' → 📄 Random Page' : '';
     hint.style.color = isWith2fa ? '#93c5fd' : '#fbbf24';
     hint.textContent = isWith2fa
-      ? 'Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic → Sheet (Number | UID | Pass | 2FA | Cookies) → Auto Close'
-      : 'Flow: Signup → OTP → সরাসরি Profile Pic (2FA স্কিপ) → Sheet (Number | UID | Pass | Cookies) → Auto Close';
+      ? `Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic${pageStep} → Sheet (with Page Status) → Auto Close`
+      : `Flow: Signup → OTP → সরাসরি Profile Pic (2FA স্কিপ)${pageStep} → Sheet (with Page Status) → Auto Close`;
   }
 
   async function runManual2faForItem(btn) {
@@ -832,7 +910,8 @@
         auto2fa,
         autoProfilePic,
         profilePicFolder,
-        aiPicFallback
+        aiPicFallback,
+        autoCreatePage: $('fc-auto-create-page')?.checked === true
       });
       if (Array.isArray(res?.logs)) {
         res.logs.forEach(appendLog);
@@ -1065,11 +1144,13 @@
       });
 
       $('fc-phone-otp-list')?.addEventListener('input', (e) => {
+        if (!activeJobId) sessionUsedCount = 0;
         try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, e.target.value); } catch {}
         updateCredPreview();
       });
 
       $('fc-phone-clear')?.addEventListener('click', () => {
+        if (!activeJobId) sessionUsedCount = 0;
         if ($('fc-phone-otp-list')) {
           $('fc-phone-otp-list').value = '';
           try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, ''); } catch {}
@@ -1160,6 +1241,11 @@
 
       $('fc-sheet-url')?.addEventListener('input', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.sheetUrl, e.target.value); } catch {}
+      });
+
+      $('fc-auto-create-page')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.autoCreatePage, e.target.checked); } catch {}
+        updateCreatorModeHint();
       });
 
       $('btn-test-sheet')?.addEventListener('click', testSheetConnection);
