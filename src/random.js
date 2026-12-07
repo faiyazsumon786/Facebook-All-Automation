@@ -180,7 +180,7 @@ function generateRandomProfile(opts = {}) {
   const isMobile = platform === 'Android' || platform === 'iPhone';
   const seed = crypto.randomBytes(8).toString('hex');
 
-  const locale = platform === 'Windows' ? 'en-US' : rnd(LOCALES);
+  const locale = opts.locale || 'en-US';
 
   const profile = {
     engine: 'kernel',

@@ -20,8 +20,22 @@ const FEMALE_FIRST_NAMES = [
   'Camila', 'Aria', 'Scarlett', 'Victoria', 'Madison', 'Luna', 'Grace', 'Chloe',
   'Penelope', 'Layla', 'Riley', 'Zoey', 'Nora', 'Lily', 'Hannah', 'Hazel',
   'Violet', 'Aurora', 'Savannah', 'Brooklyn', 'Bella', 'Claire', 'Skylar', 'Lucy',
-  'Natalie', 'Audrey', 'Zoe', 'Stella', 'Elena', 'Maya', 'Leah', 'Allison'
-];
+  'Natalie', 'Audrey', 'Zoe', 'Stella', 'Elena', 'Maya', 'Leah', 'Allison',
+  'Samantha', 'Sarah', 'Anna', 'Caroline', 'Genesis', 'Kennedy', 'Sadie', 'Hailey',
+  'Autumn', 'Quinn', 'Piper', 'Ruby', 'Serenity', 'Alice', 'Cora', 'Ariana',
+  'Julia', 'Clara', 'Vivian', 'Madeleine', 'Sophie', 'Lydia', 'Brianna', 'Naomi',
+  'Aubrey', 'Jasmine', 'Kinsley', 'Eleanor', 'Maria', 'Gabriella', 'Valeria', 'Peyton',
+  'Melanie', 'Katherine', 'Ashley', 'Andrea', 'Kimberly', 'Rachel', 'Rebecca', 'Laura',
+  'Lauren', 'Jessica', 'Michelle', 'Amanda', 'Stephanie', 'Nicole', 'Jennifer', 'Megan',
+  'Amber', 'Kayla', 'Danielle', 'Alyssa', 'Vanessa', 'Erica', 'Erin', 'Kristen',
+  'Chelsea', 'Monica', 'Tiffany', 'Courtney', 'Lindsay', 'Christina', 'Brooke', 'Paige',
+  'Jenna', 'Morgan', 'Sydney', 'Mackenzie', 'Kendall', 'Summer', 'Sienna', 'Daisy',
+  'Molly', 'Tessa', 'Josie', 'Lola', 'Elise', 'Camille', 'Margot', 'Phoebe',
+  'Iris', 'June', 'Georgia', 'Olive', 'Adelaide', 'Genevieve', 'Josephine', 'Valerie',
+  'Fiona', 'Cecilia', 'Juliette', 'Vera', 'Miriam', 'Esther', 'Delilah', 'Isla',
+  'Clara', 'Lillian', 'Addison', 'Eloise', 'Lyla', 'Adeline', 'Rylee', 'Eliza',
+  'Brielle', 'Lyla', 'Emery', 'Alina', 'Diana', 'Celine', 'Sloane', 'Freya'
+].filter((v, i, a) => a.indexOf(v) === i);
 
 const LAST_NAMES = [
   'Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis',
@@ -29,8 +43,49 @@ const LAST_NAMES = [
   'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin', 'Lee', 'Perez', 'Thompson',
   'White', 'Harris', 'Sanchez', 'Clark', 'Ramirez', 'Lewis', 'Robinson', 'Walker',
   'Young', 'Allen', 'Collins', 'Wright', 'Scott', 'Torres', 'Nguyen', 'Hill', 'Adams',
-  'Baker', 'Hall', 'Rivera', 'Campbell', 'Mitchell', 'Carter', 'Roberts', 'Evans'
-];
+  'Baker', 'Hall', 'Rivera', 'Campbell', 'Mitchell', 'Carter', 'Roberts', 'Evans',
+  'Turner', 'Phillips', 'Parker', 'Edwards', 'Stewart', 'Flores', 'Morris', 'Murphy',
+  'Cook', 'Rogers', 'Peterson', 'Cooper', 'Reed', 'Bailey', 'Bell', 'Gomez',
+  'Kelly', 'Howard', 'Ward', 'Cox', 'Diaz', 'Richardson', 'Wood', 'Watson',
+  'Brooks', 'Bennett', 'Gray', 'James', 'Reyes', 'Cruz', 'Hughes', 'Price',
+  'Myers', 'Long', 'Foster', 'Sanders', 'Ross', 'Morales', 'Powell', 'Sullivan',
+  'Russell', 'Ortiz', 'Jenkins', 'Gutierrez', 'Perry', 'Butler', 'Barnes', 'Fisher',
+  'Henderson', 'Coleman', 'Simmons', 'Patterson', 'Reynolds', 'Hamilton', 'Graham', 'Kim',
+  'Gonzales', 'Alexander', 'Ramos', 'Wallace', 'Griffin', 'West', 'Cole', 'Hayes',
+  'Bryant', 'Herrera', 'Gibson', 'Ellis', 'Tran', 'Medina', 'Aguilar', 'Stevens',
+  'Murray', 'Ford', 'Castro', 'Marshall', 'Owens', 'Harrison', 'Fernandez', 'Woods',
+  'Washington', 'Wells', 'Vargas', 'Henry', 'Chen', 'Freeman', 'Webb', 'Tucker',
+  'Guzman', 'Burns', 'Crawford', 'Olson', 'Simpson', 'Porter', 'Hunter', 'Gordon',
+  'Mendez', 'Silva', 'Shaw', 'Snyder', 'Mason', 'Dixon', 'Munoz', 'Hunt',
+  'Hicks', 'Holmes', 'Palmer', 'Wagner', 'Black', 'Robertson', 'Boyd', 'Stone',
+  'Salazar', 'Fox', 'Warren', 'Mills', 'Meyer', 'Rice', 'Schmidt', 'Garza',
+  'Daniels', 'Ferguson', 'Nichols', 'Stephens', 'Soto', 'Weaver', 'Ryan', 'Gardner',
+  'Payne', 'Grant', 'Dunn', 'Kelley', 'Spencer', 'Hawkins', 'Arnold', 'Pierce',
+  'Vazquez', 'Hansen', 'Peters', 'Santos', 'Hart', 'Bradley', 'Elliott', 'Cunningham',
+  'Duncan', 'Armstrong', 'Hudson', 'Carroll', 'Lane', 'Andrews', 'Alvarado', 'Ray',
+  'Delgado', 'Berry', 'Perkins', 'Hoffman', 'Johnston', 'Matthews', 'Pena', 'Richards',
+  'Contreras', 'Willis', 'Carpenter', 'Lawrence', 'Sandoval', 'Guerrero', 'George', 'Chapman',
+  'Rios', 'Estrada', 'Ortega', 'Watkins', 'Greene', 'Nunez', 'Wheeler', 'Valdez',
+  'Burke', 'Larson', 'Santiago', 'Maldonado', 'Morrison', 'Franklin', 'Carlson', 'Austin',
+  'Dominguez', 'Carr', 'Lawson', 'Jacobs', 'Lynch', 'Singh', 'Vega', 'Montgomery'
+].filter((v, i, a) => a.indexOf(v) === i);
+
+const recentFirstNames = [];
+const recentLastNames = [];
+const recentFullNames = new Set();
+
+function pickNonRepeatingFromPool(pool, recentList, windowSize) {
+  const recentSet = new Set(recentList);
+  let candidates = pool.filter(n => !recentSet.has(n));
+  if (!candidates.length) {
+    recentList.length = 0;
+    candidates = pool;
+  }
+  const picked = candidates[crypto.randomInt(0, candidates.length)];
+  recentList.push(picked);
+  if (recentList.length > windowSize) recentList.shift();
+  return picked;
+}
 
 const fbCreatorJobs = new Map();
 const activeCreatorProfiles = new Set();
@@ -60,9 +115,22 @@ function generateRandomBirthday() {
 }
 
 function generateRandomFemaleName() {
-  const firstName = FEMALE_FIRST_NAMES[Math.floor(Math.random() * FEMALE_FIRST_NAMES.length)];
-  const lastName = LAST_NAMES[Math.floor(Math.random() * LAST_NAMES.length)];
-  return { firstName, lastName, fullName: `${firstName} ${lastName}` };
+  const firstWindow = Math.max(10, Math.floor(FEMALE_FIRST_NAMES.length * 0.75));
+  const lastWindow = Math.max(10, Math.floor(LAST_NAMES.length * 0.75));
+  let firstName = '';
+  let lastName = '';
+  let fullName = '';
+
+  for (let attempt = 0; attempt < 8; attempt++) {
+    firstName = pickNonRepeatingFromPool(FEMALE_FIRST_NAMES, recentFirstNames, firstWindow);
+    lastName = pickNonRepeatingFromPool(LAST_NAMES, recentLastNames, lastWindow);
+    fullName = `${firstName} ${lastName}`;
+    if (!recentFullNames.has(fullName)) break;
+  }
+
+  if (recentFullNames.size >= 1000) recentFullNames.clear();
+  recentFullNames.add(fullName);
+  return { firstName, lastName, fullName };
 }
 
 /**
@@ -218,11 +286,14 @@ const FB_SIGNUP_URL = 'https://www.facebook.com/reg/';
 async function locateNameInputs(page) {
   return page.evaluate(`(() => {
     function isVisibleInput(el) {
-      if (!el) return false;
+      if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
       const t = (el.getAttribute('type') || 'text').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image'].includes(t)) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 20 && r.height > 14 && el.offsetParent !== null;
+      if (r.width <= 20 || r.height <= 14) return false;
+      if (r.right <= 0 || r.left >= window.innerWidth) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
     }
 
     function getAssociatedText(el) {
@@ -268,7 +339,7 @@ async function locateNameInputs(page) {
 
     if ((!fn || !ln) && inputs.length >= 2) {
       const bodyText = (document.body?.innerText || '').toLowerCase();
-      if (bodyText.includes('first name') && bodyText.includes('last name')) {
+      if (bodyText.includes('first name') && (bodyText.includes('last name') || bodyText.includes('surname'))) {
         const withRect = inputs.map(el => ({ el, r: el.getBoundingClientRect() }));
         for (let i = 0; i < withRect.length - 1; i++) {
           const a = withRect[i];
@@ -302,7 +373,7 @@ async function locateNameInputs(page) {
 
 async function waitForSignupForm(page, log) {
   const deadline = Date.now() + 45000;
-  let clickedCreateAt = 0;
+  let lastClickAt = 0;
   let netRetries = 0;
 
   while (Date.now() < deadline) {
@@ -334,8 +405,8 @@ async function waitForSignupForm(page, log) {
       return located;
     }
 
-    // If not already on /reg or /r.php, see if "Create new account" button is shown
-    if (!clickedCreateAt) {
+    // Handle desktop landing ("Create new account") AND mobile Meta splash ("Get started")
+    if (Date.now() - lastClickAt > 3500) {
       const btnInfo = await page.evaluate(`(() => {
         const selectors = [
           'a[data-testid="open-registration-form-button"]',
@@ -345,10 +416,13 @@ async function waitForSignupForm(page, log) {
           'a[role="button"]',
           'button'
         ];
+        const hits = [];
         for (const sel of selectors) {
           for (const el of document.querySelectorAll(sel)) {
             if (!el.offsetWidth || !el.offsetHeight) continue;
+            if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
             const txt = (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            let priority = 0;
             if (
               el.matches('a[data-testid="open-registration-form-button"]') ||
               txt === 'create new account' ||
@@ -356,13 +430,22 @@ async function waitForSignupForm(page, log) {
               txt === 'create account' ||
               txt.includes('create new account')
             ) {
-              el.scrollIntoView({ block: 'center' });
+              priority = 1;
+            } else if (txt === 'get started' || txt === 'sign up for facebook') {
+              priority = 2;
+            }
+            if (priority > 0) {
               const r = el.getBoundingClientRect();
-              return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: txt };
+              hits.push({ el, priority, area: r.width * r.height, text: txt });
             }
           }
         }
-        return null;
+        if (!hits.length) return null;
+        hits.sort((a, b) => (a.priority !== b.priority ? a.priority - b.priority : b.area - a.area));
+        const chosen = hits[0].el;
+        chosen.scrollIntoView({ block: 'center' });
+        const r = chosen.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: hits[0].text };
       })()`).catch(() => null);
 
       if (btnInfo && btnInfo.x > 0) {
@@ -370,8 +453,8 @@ async function waitForSignupForm(page, log) {
         if (typeof page.mouseMove === 'function') await page.mouseMove(btnInfo.x, btnInfo.y);
         await page.waitForTimeout(150);
         await page.mouseClick(btnInfo.x, btnInfo.y);
-        clickedCreateAt = Date.now();
-        await page.waitForTimeout(2000);
+        lastClickAt = Date.now();
+        await page.waitForTimeout(1800);
         continue;
       }
     }
@@ -465,14 +548,18 @@ async function selectMetaDropdown(page, {
   }
 
   // 2. Locate Meta custom React dropdown / combobox trigger
-  const triggerRect = await page.evaluate(`((labels) => {
-    const primaryEls = Array.from(document.querySelectorAll('[role="combobox"], [role="button"], button, [aria-haspopup], [tabindex]'));
-    const allEls = primaryEls.length ? [...primaryEls, ...Array.from(document.querySelectorAll('div, span, label'))] : Array.from(document.querySelectorAll('div, span, label'));
+  const interactiveOnly = triggerLabels.some(l => l.includes('gender'));
+  const triggerRect = await page.evaluate(`((labels, interactiveOnly) => {
+    const primaryEls = Array.from(document.querySelectorAll('[role="combobox"], select, [aria-haspopup], [role="button"], button, [tabindex]'));
+    const allEls = interactiveOnly
+      ? primaryEls
+      : (primaryEls.length ? [...primaryEls, ...Array.from(document.querySelectorAll('div, span, label'))] : Array.from(document.querySelectorAll('div, span, label')));
     const matches = [];
     for (const el of allEls) {
-      if (!el.offsetWidth || !el.offsetHeight) continue;
+      if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 55 || r.height < 24 || r.height > 95) continue;
+      if (r.right <= 0 || r.left >= window.innerWidth) continue;
       const txt = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       const isExact = labels.some(lbl => txt === lbl || aria === lbl);
@@ -492,7 +579,7 @@ async function selectMetaDropdown(page, {
     target.scrollIntoView({ block: 'center' });
     const r = target.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  })(${JSON.stringify(triggerLabels.map(s => String(s).toLowerCase()))})`).catch(() => null);
+  })(${JSON.stringify(triggerLabels.map(s => String(s).toLowerCase()))}, ${Boolean(interactiveOnly)})`).catch(() => null);
 
   if (!triggerRect) return false;
 
@@ -580,52 +667,208 @@ async function selectMetaDropdown(page, {
   return true;
 }
 
+async function fillBirthdaySmart(page, birthday) {
+  // Handle native HTML5 <input type="date"> if rendered by Android Mobile signup UI
+  const dateInputDone = await page.evaluate(`((isoDate) => {
+    const el = document.querySelector('input[type="date"]');
+    if (!el || !el.offsetWidth || !el.offsetHeight) return false;
+    el.scrollIntoView({ block: 'center' });
+    el.focus();
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (setter) setter.call(el, isoDate);
+    else el.value = isoDate;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return el.value === isoDate;
+  })(${JSON.stringify(`${birthday.year}-${String(birthday.monthNum).padStart(2, '0')}-${String(birthday.day).padStart(2, '0')}`)})`).catch(() => false);
+
+  if (dateInputDone) {
+    await clickButtonByTexts(page, ['set'], ['set']).catch(() => {});
+    return { monthOk: true, dayOk: true, yearOk: true };
+  }
+
+  const monthOk = await selectMetaDropdown(page, {
+    triggerLabels: ['month', 'birth month'],
+    optionTokens: [birthday.monthName, birthday.monthAbbr, String(birthday.monthNum), String(birthday.monthNum).padStart(2, '0')],
+    nativeSelector: 'select[name="birthday_month"], #month',
+    nativeValueCandidates: [String(birthday.monthNum), birthday.monthName, birthday.monthAbbr]
+  });
+  await page.waitForTimeout(250 + Math.floor(Math.random() * 200));
+  const dayOk = await selectMetaDropdown(page, {
+    triggerLabels: ['day', 'birth day'],
+    optionTokens: [String(birthday.day), String(birthday.day).padStart(2, '0')],
+    nativeSelector: 'select[name="birthday_day"], #day',
+    nativeValueCandidates: [String(birthday.day)]
+  });
+  await page.waitForTimeout(250 + Math.floor(Math.random() * 200));
+  const yearOk = await selectMetaDropdown(page, {
+    triggerLabels: ['year', 'birth year'],
+    optionTokens: [String(birthday.year)],
+    nativeSelector: 'select[name="birthday_year"], #year',
+    nativeValueCandidates: [String(birthday.year)]
+  });
+  return { monthOk, dayOk, yearOk };
+}
+
+async function detectSignupControls(page) {
+  return page.evaluate(`(() => {
+    const isVis = (el) => {
+      if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) return false;
+      if (r.right <= 0 || r.left >= window.innerWidth) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+    };
+    const hasBirthday =
+      isVis(document.querySelector('input[type="date"], select[name="birthday_month"], #month, select[name="birthday_day"], #day')) ||
+      Array.from(document.querySelectorAll('[role="combobox"], [role="button"], button, label, input')).some(el => {
+        if (!isVis(el)) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || el.placeholder || '').trim().toLowerCase();
+        return txt === 'month' || txt === 'day' || txt === 'year' || txt.includes('birthday');
+      });
+    const hasGender =
+      isVis(document.querySelector('input[type="radio"][name="sex"], select[name="preferred_pronoun"]')) ||
+      Array.from(document.querySelectorAll('[role="combobox"], [role="radio"], [role="button"], label, button, div, span')).some(el => {
+        if (!isVis(el)) return false;
+        const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        return txt === 'female' || txt === 'select your gender' || txt === 'gender';
+      });
+    const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      return !['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image'].includes(t) && isVis(el);
+    });
+    const hasPassword = inputs.some(el => (el.type || '').toLowerCase() === 'password' || (el.name || '').includes('passwd'));
+    const hasPhone = inputs.some(el => {
+      const meta = [el.name, el.placeholder, el.getAttribute('aria-label')].join(' ').toLowerCase();
+      return el.name === 'reg_email__' || el.type === 'tel' || meta.includes('mobile') || meta.includes('phone') || meta.includes('email');
+    });
+    return { hasBirthday, hasGender, hasPhone, hasPassword };
+  })()`).catch(() => ({ hasBirthday: false, hasGender: false, hasPhone: false, hasPassword: false }));
+}
+
+async function advanceWizardStepIfNeeded(page, log, stepLabel, checkFn) {
+  let state = await detectSignupControls(page);
+  if (checkFn(state)) return state;
+
+  let nextClicked = null;
+  for (let tryIdx = 0; tryIdx < 3 && !nextClicked; tryIdx++) {
+    nextClicked = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
+    if (!nextClicked) await page.waitForTimeout(450);
+  }
+  if (!nextClicked) return state;
+
+  log(`Mobile/wizard step: clicked "${nextClicked}" -> waiting for ${stepLabel}...`);
+  const waitDeadline = Date.now() + 9000;
+  while (Date.now() < waitDeadline) {
+    await page.waitForTimeout(450);
+    await dismissCookieBanner(page);
+    state = await detectSignupControls(page);
+    if (checkFn(state)) return state;
+  }
+  return state;
+}
+
 async function selectFemaleGender(page) {
-  // 1. Try Meta Account dropdown ("Select your gender")
+  // 1. Direct radio / card option FIRST (handles Mobile "What's your gender?" & classic radio cleanly)
+  const radioTarget = await page.evaluate(`(() => {
+    const isVis = (el) => {
+      if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) return false;
+      if (r.right <= 0 || r.left >= window.innerWidth) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+    };
+
+    const radio = document.querySelector('input[type="radio"][name="sex"][value="1"]');
+    if (radio && isVis(radio)) {
+      radio.scrollIntoView({ block: 'center' });
+      const r = radio.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, mode: 'classic' };
+    }
+
+    const interactive = Array.from(document.querySelectorAll('[role="radio"], label, [role="button"], button, div'));
+    const hits = [];
+    for (const el of interactive) {
+      if (!isVis(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.height < 22 || r.height > 110 || r.width < 45) continue;
+      const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (txt === 'female') {
+        const isRole = el.matches('[role="radio"], label, [role="button"], button') || !!el.querySelector('input[type="radio"], [role="radio"]');
+        hits.push({ el, isRole, area: r.width * r.height });
+      }
+    }
+    if (!hits.length) return null;
+    hits.sort((a, b) => {
+      if (a.isRole !== b.isRole) return a.isRole ? -1 : 1;
+      return b.area - a.area;
+    });
+    const chosen = hits[0].el;
+    chosen.setAttribute('data-fc-female-target', '1');
+    chosen.scrollIntoView({ block: 'center' });
+    const r = chosen.getBoundingClientRect();
+    const clickX = r.width > 180 ? (r.left + Math.min(r.width * 0.65, r.width - 28)) : (r.left + r.width / 2);
+    return { x: clickX, y: r.top + r.height / 2, mode: 'row' };
+  })()`).catch(() => null);
+
+  if (radioTarget) {
+    if (typeof page.mouseMove === 'function') await page.mouseMove(radioTarget.x, radioTarget.y);
+    await page.waitForTimeout(120);
+    await page.mouseClick(radioTarget.x, radioTarget.y);
+    await page.waitForTimeout(300);
+
+    // Ensure React/Bloks registered the selection on mobile cards
+    const isChecked = await page.evaluate(`(() => {
+      const target = document.querySelector('[data-fc-female-target="1"]');
+      const radioInp = target?.querySelector('input[type="radio"]') || document.querySelector('input[type="radio"][name="sex"][value="1"]');
+      if (radioInp && radioInp.checked) return true;
+      if (target && (target.getAttribute('aria-checked') === 'true' || target.querySelector('[aria-checked="true"]'))) return true;
+      if (target) {
+        const clickEl = radioInp || target.querySelector('[role="radio"]') || target;
+        clickEl.click();
+      }
+      const nextDisabled = Array.from(document.querySelectorAll('[role="button"], button')).some(b => {
+        const t = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
+        return (t === 'next' || t === 'continue') && (b.disabled || b.getAttribute('aria-disabled') === 'true');
+      });
+      return !nextDisabled;
+    })()`).catch(() => true);
+
+    await page.evaluate(`(() => {
+      const target = document.querySelector('[data-fc-female-target="1"]');
+      if (target) target.removeAttribute('data-fc-female-target');
+    })()`).catch(() => {});
+
+    if (isChecked) {
+      await page.waitForTimeout(250);
+      return true;
+    }
+  }
+
+  // 2. Desktop Meta Account dropdown ("Select your gender")
   const dropdownOk = await selectMetaDropdown(page, {
     triggerLabels: ['select your gender', 'gender'],
     optionTokens: ['female'],
     nativeSelector: 'select[name="preferred_pronoun"]',
     nativeValueCandidates: []
   });
-  if (dropdownOk) return true;
-
-  // 2. Fallback: classic Facebook Female radio button (input[name="sex"][value="1"])
-  const radioRect = await page.evaluate(`(() => {
-    const radio = document.querySelector('input[type="radio"][name="sex"][value="1"]');
-    if (radio && radio.offsetWidth > 0) {
-      radio.scrollIntoView({ block: 'center' });
-      const r = radio.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
-    const labels = Array.from(document.querySelectorAll('label, [role="radio"]'));
-    const femaleLbl = labels.find(l => (l.innerText || '').trim().toLowerCase() === 'female' && l.offsetWidth > 0);
-    if (femaleLbl) {
-      femaleLbl.scrollIntoView({ block: 'center' });
-      const r = femaleLbl.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    }
-    return null;
-  })()`).catch(() => null);
-
-  if (radioRect) {
-    if (typeof page.mouseMove === 'function') await page.mouseMove(radioRect.x, radioRect.y);
-    await page.waitForTimeout(100);
-    await page.mouseClick(radioRect.x, radioRect.y);
-    return true;
-  }
-  return false;
+  return !!dropdownOk;
 }
 
 async function locateInputByMeta(page, { tag, preferredSelectors = [], metaKeywords = [], excludeTags = [], allowPassword = false }) {
   return page.evaluate(`((tag, prefSels, keywords, exclTags, allowPass) => {
     function isVisible(el) {
-      if (!el) return false;
+      if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
       const t = (el.getAttribute('type') || 'text').toLowerCase();
       if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image'].includes(t)) return false;
       if (!allowPass && t === 'password') return false;
       const r = el.getBoundingClientRect();
-      return r.width > 20 && r.height > 14 && el.offsetParent !== null;
+      if (r.width <= 20 || r.height <= 14) return false;
+      if (r.right <= 0 || r.left >= window.innerWidth) return false;
+      const st = getComputedStyle(el);
+      return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
     }
 
     function metaText(el) {
@@ -702,10 +945,12 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
     const els = Array.from(document.querySelectorAll('button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"]'));
     const matches = [];
     for (const el of els) {
-      if (!el.offsetWidth || !el.offsetHeight) continue;
+      if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
       if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 45 || r.height < 22) continue;
+      if (r.width < 45 || r.height < 22 || r.right <= 0 || r.left >= window.innerWidth) continue;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
       const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       if (!txt) continue;
       const isExact = exactList.includes(txt);
@@ -771,6 +1016,7 @@ async function waitAndFillOtp(page, job, log) {
   let stuckOnRegStreak = 0;
   let formErrorLogged = '';
   let regRetryUsed = false;
+  let lastMobileConsentAt = 0;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -812,7 +1058,7 @@ async function waitAndFillOtp(page, job, log) {
           hasOtpField
         );
 
-      const isOnRegForm = !isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(url) || (hasFirst && hasPass));
+      const isOnRegForm = !isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php|\\/ig\\/login_vi/i.test(url) || (hasFirst && hasPass));
       const hasVisibleBusy = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(el => {
         if (!el || el.getAttribute('aria-hidden') === 'true') return false;
         const r = el.getBoundingClientRect();
@@ -951,8 +1197,25 @@ async function waitAndFillOtp(page, job, log) {
         return txt === 'submit' || txt === 'sign up';
       });
 
-      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false }));
+      const bodyLowerAll = (document.body?.innerText || '').toLowerCase();
+      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && (
+        bodyLowerAll.includes("agree to facebook's terms") ||
+        bodyLowerAll.includes('terms and privacy policy') ||
+        bodyLowerAll.includes('save your login info')
+      );
+
+      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt };
+    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false }));
+
+    if (screenState.hasMobileConsentPrompt && Date.now() - lastMobileConsentAt > 2500) {
+      const consentBtn = await clickButtonByTexts(page, ['i agree', 'agree', 'sign up', 'not now'], ['i agree']);
+      if (consentBtn) {
+        lastMobileConsentAt = Date.now();
+        log(`Mobile consent step: clicked "${consentBtn}"...`);
+        await page.waitForTimeout(1600);
+        continue;
+      }
+    }
 
     if (screenState.formError) {
       formErrorStreak++;
@@ -1381,7 +1644,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       ? (Math.random() > 0.3 ? 'Windows' : 'Android')
       : (['Windows', 'macOS', 'Linux', 'Android'].includes(platform) ? platform : 'Windows');
 
-    const profile = generateRandomProfile({ platforms: [targetPlatform] });
+    const profile = generateRandomProfile({ platforms: [targetPlatform], locale: 'en-US' });
+    profile.locale = 'en-US';
     if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1) {
       if (!job._recentUas) job._recentUas = new Set();
       if (job._recentUas.size >= 8) job._recentUas.clear();
@@ -1396,7 +1660,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     item.userAgent = profile.userAgent;
     job.userAgent = profile.userAgent;
-    log(`Generated random User-Agent (${targetPlatform}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB · Win:${profile.clientHints?.platform_version || '15.0.0'} · Build:${profile.clientHints?.build_patch || 'auto'}]`);
+    log(`Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
 
     // 2. Assign Folder, Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
@@ -1497,7 +1761,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       while (Date.now() < warmDeadline) {
         if (job.controller.signal.aborted) throw new Error('Cancelled by user');
         await dismissCookieBanner(page);
-        clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account'], ['create new account']);
+        clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'get started'], ['create new account', 'get started']);
         if (clickedBtn) break;
         await page.waitForTimeout(350);
       }
@@ -1522,7 +1786,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     } else {
       log(`Opening signup page: ${FB_SIGNUP_URL}`);
       const currentUrl = await page.evaluate(() => location.href, 4000).catch(() => '');
-      if (!currentUrl || (!currentUrl.includes('/reg') && !currentUrl.includes('/r.php'))) {
+      if (!currentUrl || (!currentUrl.includes('/reg') && !currentUrl.includes('/r.php') && !currentUrl.includes('/ig/login_view'))) {
         await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
       }
       await page.waitForTimeout(450);
@@ -1556,56 +1820,73 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       throw new Error('Signup form opened, but could not fill name fields cleanly.');
     }
 
-    // 7. Random Birthday (Month, Day, Year 1997-2002)
+    // 7. Random Birthday (Month, Day, Year 1997-2002) — advances wizard step if on Mobile UI
+    await advanceWizardStepIfNeeded(page, log, 'Birthday step', s => s.hasBirthday || s.hasGender || s.hasPhone || s.hasPassword);
     log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
     await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
-    const monthOk = await selectMetaDropdown(page, {
-      triggerLabels: ['month'],
-      optionTokens: [birthday.monthName, birthday.monthAbbr, String(birthday.monthNum), String(birthday.monthNum).padStart(2, '0')],
-      nativeSelector: 'select[name="birthday_month"], #month',
-      nativeValueCandidates: [String(birthday.monthNum), birthday.monthName, birthday.monthAbbr]
-    });
-    await page.waitForTimeout(250 + Math.floor(Math.random() * 200));
-    const dayOk = await selectMetaDropdown(page, {
-      triggerLabels: ['day'],
-      optionTokens: [String(birthday.day), String(birthday.day).padStart(2, '0')],
-      nativeSelector: 'select[name="birthday_day"], #day',
-      nativeValueCandidates: [String(birthday.day)]
-    });
-    await page.waitForTimeout(250 + Math.floor(Math.random() * 200));
-    const yearOk = await selectMetaDropdown(page, {
-      triggerLabels: ['year'],
-      optionTokens: [String(birthday.year)],
-      nativeSelector: 'select[name="birthday_year"], #year',
-      nativeValueCandidates: [String(birthday.year)]
-    });
+    const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
     log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
 
-    // 8. Always Select Gender = Female
+    // 8. Always Select Gender = Female — advances wizard step if on Mobile UI
+    await advanceWizardStepIfNeeded(page, log, 'Gender step', s => s.hasGender || s.hasPhone || s.hasPassword);
     await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
     const genderOk = await selectFemaleGender(page);
     log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
 
-    // 9. Fill Mobile Number
+    // 9. Fill Mobile Number — advances wizard step if on Mobile UI
+    await advanceWizardStepIfNeeded(page, log, 'Mobile number step', s => s.hasPhone || s.hasPassword);
     let phoneOk = false;
     const cleanPhone = String(item.phone || '').trim();
     if (cleanPhone) {
       await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-      log(`Human-typing phone: "${cleanPhone}"...`);
-      const phoneLoc = await locateInputByMeta(page, {
+      let phoneLoc = await locateInputByMeta(page, {
         tag: 'phone',
-        preferredSelectors: ['input[name="reg_email__"]'],
+        preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
         metaKeywords: ['mobile number or email', 'mobile number', 'phone number', 'email or mobile'],
         excludeTags: ['first', 'last', 'password'],
         allowPassword: false
       });
+      if (!phoneLoc || !phoneLoc.found) {
+        const switchMobile = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number'], ['mobile number']);
+        if (switchMobile) {
+          log(`Clicked "${switchMobile}" to enter mobile number...`);
+          await page.waitForTimeout(1600);
+          phoneLoc = await locateInputByMeta(page, {
+            tag: 'phone',
+            preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+            metaKeywords: ['mobile number', 'phone number', 'mobile number or email'],
+            excludeTags: ['first', 'last', 'password'],
+            allowPassword: false
+          });
+        }
+      }
+      if (!phoneLoc || !phoneLoc.found) {
+        phoneLoc = await page.evaluate(`(() => {
+          const lower = (document.body?.innerText || '').toLowerCase();
+          if (!lower.includes('mobile') && !lower.includes('phone')) return { found: false };
+          const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+            if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+            const t = (el.getAttribute('type') || 'text').toLowerCase();
+            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
+          });
+          if (inputs.length === 1) {
+            inputs[0].setAttribute('data-fc-target', 'phone');
+            return { found: true };
+          }
+          return { found: false };
+        })()`).catch(() => ({ found: false }));
+      }
+      log(`Human-typing phone: "${cleanPhone}"...`);
       if (phoneLoc && phoneLoc.found) {
         phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
       }
       log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
     }
 
-    // 10. Fill Fixed Password
+    // 10. Fill Fixed Password — advances wizard step if on Mobile UI
+    await advanceWizardStepIfNeeded(page, log, 'Password step', s => s.hasPassword);
     let passOk = false;
     const cleanPassword = String(password || '');
     if (cleanPassword) {
@@ -1622,6 +1903,32 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
       }
       log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
+    }
+
+    // Check if Mobile wizard blocked/rejected on Phone/Password step before Submit
+    if (phoneOk && !passOk && cleanPassword) {
+      const mobileErr = await page.evaluate(`(() => {
+        const lower = (document.body?.innerText || '').toLowerCase();
+        const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|try a different number|an error occurred)/i);
+        return m ? m[0] : '';
+      })()`).catch(() => '');
+      if (mobileErr) {
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: '',
+          stage: 'Number Rejected',
+          reason: `Mobile signup rejected number ("${mobileErr}") before password step.`,
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        return;
+      }
     }
 
     if (cleanPhone || cleanPassword) {

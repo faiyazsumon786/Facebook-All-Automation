@@ -1913,10 +1913,12 @@ if (window.fsApp?.integratedTitleBar) {
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <select id="fc-report-filter" style="width:auto;padding:4px 8px;font-size:11.5px;">
               <option value="all" selected>All</option>
-              <option value="failed">Failed / Issues Only</option>
-              <option value="success">Success Only</option>
+              <option value="checkpoint">⛔ Checkpoint Only</option>
+              <option value="number_problem">📵 Number Problem Only</option>
+              <option value="failed">❌ Failed / Issues Only</option>
+              <option value="success">✅ Success Only</option>
             </select>
-            <button type="button" id="btn-copy-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;" title="Copy visible report to clipboard">📋 Copy</button>
+            <button type="button" id="btn-copy-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;" title="Copy filtered Number|OTP lines to clipboard">📋 Copy</button>
             <button type="button" id="btn-download-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;color:#60a5fa;" title="Download report as CSV">⬇️ CSV</button>
             <button type="button" id="btn-clear-fc-report" class="btn-danger" style="font-size:11.5px;padding:4px 9px;" title="Clear all saved report history">Clear</button>
           </div>

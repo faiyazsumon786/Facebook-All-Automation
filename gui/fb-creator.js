@@ -947,8 +947,52 @@
     } catch {}
   }
 
+  function isCheckpointReport(r) {
+    if (!r || r.status === 'success') return false;
+    const text = `${r.stage || ''} ${r.reason || ''}`.toLowerCase();
+    return text.includes('checkpoint') ||
+      text.includes("confirm you're human") ||
+      text.includes('captcha') ||
+      text.includes('suspended') ||
+      text.includes('disabled') ||
+      text.includes('locked');
+  }
+
+  function isNumberProblemReport(r) {
+    if (!r || r.status === 'success') return false;
+    if (isCheckpointReport(r)) return false;
+    const stage = String(r.stage || '').toLowerCase();
+    const reason = String(r.reason || '').toLowerCase();
+    const text = `${stage} ${reason}`;
+    return stage.includes('number rejected') ||
+      stage.includes('otp') ||
+      stage.includes('account confirmation') ||
+      text.includes('mobile number') ||
+      text.includes('phone') ||
+      text.includes('number rejected') ||
+      text.includes('recently used') ||
+      text.includes('different account') ||
+      text.includes('already in use') ||
+      text.includes('already registered') ||
+      text.includes('already an account') ||
+      text.includes('associated with') ||
+      text.includes('silent rejection') ||
+      text.includes('no_cookie') ||
+      text.includes('confirmemail') ||
+      text.includes('valid mobile') ||
+      text.includes('valid phone') ||
+      text.includes('invalid') ||
+      text.includes('expired');
+  }
+
   function getFilteredReports() {
     const filter = $('fc-report-filter')?.value || 'all';
+    if (filter === 'checkpoint') {
+      return cachedReports.filter(isCheckpointReport);
+    }
+    if (filter === 'number_problem') {
+      return cachedReports.filter(isNumberProblemReport);
+    }
     if (filter === 'failed') {
       return cachedReports.filter(r => r.status !== 'success');
     }
@@ -965,11 +1009,24 @@
 
     const total = cachedReports.length;
     const okCount = cachedReports.filter(r => r.status === 'success').length;
-    const partialCount = cachedReports.filter(r => r.status === 'partial').length;
+    const cpCount = cachedReports.filter(isCheckpointReport).length;
+    const numProbCount = cachedReports.filter(isNumberProblemReport).length;
     const failCount = cachedReports.filter(r => r.status === 'failed' || r.status === 'cancelled').length;
+    const activeFilter = $('fc-report-filter')?.value || 'all';
 
     if (summaryEl) {
-      summaryEl.innerHTML = `Total Tracked: <b>${total}</b> · <span style="color:#4ade80;">✅ Success: ${okCount}</span> · <span style="color:#fbbf24;">⚠️ Partial: ${partialCount}</span> · <span style="color:#f87171;">❌ Failed: ${failCount}</span>`;
+      const pill = (key, label, color) => {
+        const isActive = activeFilter === key;
+        const border = isActive ? `border:1px solid ${color};background:rgba(255,255,255,0.08);` : 'border:1px solid transparent;';
+        return `<span data-report-filter="${key}" style="cursor:pointer;color:${color};padding:1px 6px;border-radius:5px;${border}" title="Click to filter: ${label}">${label}</span>`;
+      };
+      summaryEl.innerHTML = [
+        pill('all', `Total: <b>${total}</b>`, '#e2e8f0'),
+        pill('success', `✅ Success: ${okCount}`, '#4ade80'),
+        pill('checkpoint', `⛔ Checkpoint: ${cpCount}`, '#fb923c'),
+        pill('number_problem', `📵 Number Prob: ${numProbCount}`, '#fbbf24'),
+        pill('failed', `❌ Failed: ${failCount}`, '#f87171')
+      ].join(' · ');
     }
 
     const visible = getFilteredReports();
@@ -1019,24 +1076,10 @@
     } catch {}
   }
 
-  async function copyFcReports() {
-    const visible = getFilteredReports();
-    if (!visible.length) {
-      if (window.toast) window.toast('No report entries to copy!', true);
-      return;
-    }
-    const text = visible
-      .map((r) => {
-        const num = String(r.number || '').trim();
-        const otp = String(r.otp || '').trim();
-        if (!num && !otp) return '';
-        return otp ? `${num}|${otp}` : num;
-      })
-      .filter(Boolean)
-      .join('\n');
+  async function writeClipboardText(text, successMsg) {
     try {
       await navigator.clipboard.writeText(text);
-      if (window.toast) window.toast(`Copied ${visible.length} Number|OTP row(s)!`);
+      if (window.toast) window.toast(successMsg);
     } catch {
       const ta = document.createElement('textarea');
       ta.value = text;
@@ -1044,8 +1087,29 @@
       ta.select();
       document.execCommand('copy');
       ta.remove();
-      if (window.toast) window.toast(`Copied ${visible.length} Number|OTP row(s)!`);
+      if (window.toast) window.toast(successMsg);
     }
+  }
+
+  async function copyFcReports() {
+    const visible = getFilteredReports();
+    if (!visible.length) {
+      if (window.toast) window.toast('No report entries to copy!', true);
+      return;
+    }
+    const rows = visible
+      .map((r) => {
+        const num = String(r.number || '').trim();
+        const otp = String(r.otp || '').trim();
+        if (!num && !otp) return '';
+        return otp ? `${num}|${otp}` : num;
+      })
+      .filter(Boolean);
+    if (!rows.length) {
+      if (window.toast) window.toast('No numbers found in visible report!', true);
+      return;
+    }
+    await writeClipboardText(rows.join('\n'), `Copied ${rows.length} Number|OTP row(s)!`);
   }
 
   function downloadFcReportsCsv() {
@@ -1282,6 +1346,14 @@
 
       $('fc-refresh-ua')?.addEventListener('click', refreshRandomUa);
       $('fc-report-filter')?.addEventListener('change', renderFcReports);
+      $('fc-report-summary')?.addEventListener('click', (e) => {
+        const pill = e.target.closest('[data-report-filter]');
+        const val = pill?.getAttribute('data-report-filter');
+        if (val && $('fc-report-filter')) {
+          $('fc-report-filter').value = val;
+          renderFcReports();
+        }
+      });
       $('btn-copy-fc-report')?.addEventListener('click', copyFcReports);
       $('btn-download-fc-report')?.addEventListener('click', downloadFcReportsCsv);
       $('btn-clear-fc-report')?.addEventListener('click', clearFcReports);
