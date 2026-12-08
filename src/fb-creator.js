@@ -15,64 +15,220 @@ const { createFacebookPageOnPage, generateRandomPageName } = require('./page-cre
 const { storageRoot } = require('./storage');
 
 const FEMALE_FIRST_NAMES = [
-  'Emma', 'Olivia', 'Ava', 'Sophia', 'Isabella', 'Mia', 'Amelia', 'Harper',
-  'Evelyn', 'Abigail', 'Emily', 'Elizabeth', 'Mila', 'Ella', 'Avery', 'Sofia',
-  'Camila', 'Aria', 'Scarlett', 'Victoria', 'Madison', 'Luna', 'Grace', 'Chloe',
-  'Penelope', 'Layla', 'Riley', 'Zoey', 'Nora', 'Lily', 'Hannah', 'Hazel',
-  'Violet', 'Aurora', 'Savannah', 'Brooklyn', 'Bella', 'Claire', 'Skylar', 'Lucy',
-  'Natalie', 'Audrey', 'Zoe', 'Stella', 'Elena', 'Maya', 'Leah', 'Allison',
-  'Samantha', 'Sarah', 'Anna', 'Caroline', 'Genesis', 'Kennedy', 'Sadie', 'Hailey',
-  'Autumn', 'Quinn', 'Piper', 'Ruby', 'Serenity', 'Alice', 'Cora', 'Ariana',
-  'Julia', 'Clara', 'Vivian', 'Madeleine', 'Sophie', 'Lydia', 'Brianna', 'Naomi',
-  'Aubrey', 'Jasmine', 'Kinsley', 'Eleanor', 'Maria', 'Gabriella', 'Valeria', 'Peyton',
-  'Melanie', 'Katherine', 'Ashley', 'Andrea', 'Kimberly', 'Rachel', 'Rebecca', 'Laura',
-  'Lauren', 'Jessica', 'Michelle', 'Amanda', 'Stephanie', 'Nicole', 'Jennifer', 'Megan',
-  'Amber', 'Kayla', 'Danielle', 'Alyssa', 'Vanessa', 'Erica', 'Erin', 'Kristen',
-  'Chelsea', 'Monica', 'Tiffany', 'Courtney', 'Lindsay', 'Christina', 'Brooke', 'Paige',
-  'Jenna', 'Morgan', 'Sydney', 'Mackenzie', 'Kendall', 'Summer', 'Sienna', 'Daisy',
-  'Molly', 'Tessa', 'Josie', 'Lola', 'Elise', 'Camille', 'Margot', 'Phoebe',
-  'Iris', 'June', 'Georgia', 'Olive', 'Adelaide', 'Genevieve', 'Josephine', 'Valerie',
-  'Fiona', 'Cecilia', 'Juliette', 'Vera', 'Miriam', 'Esther', 'Delilah', 'Isla',
-  'Clara', 'Lillian', 'Addison', 'Eloise', 'Lyla', 'Adeline', 'Rylee', 'Eliza',
-  'Brielle', 'Lyla', 'Emery', 'Alina', 'Diana', 'Celine', 'Sloane', 'Freya'
+  'Abigail', 'Ada', 'Adelaide', 'Adeline', 'Adriana', 'Adrienne', 'Agnes', 'Aileen',
+  'Aimee', 'Alana', 'Alberta', 'Alejandra', 'Alexandra', 'Alexandria', 'Alexis', 'Alice',
+  'Alicia', 'Alina', 'Alison', 'Allison', 'Alma', 'Alyssa', 'Amanda', 'Amelia',
+  'Amelie', 'Amy', 'Ana', 'Anastasia', 'Andrea', 'Angela', 'Angelina', 'Anita',
+  'Ann', 'Anna', 'Annabelle', 'Anne', 'Annette', 'Antonia', 'Ariana', 'Arianna',
+  'Ariel', 'Arlene', 'Ashley', 'Astrid', 'Athena', 'Aubrey', 'Audrey', 'Aurora',
+  'Ava', 'Avery', 'Barbara', 'Beatrice', 'Beatriz', 'Becky', 'Belinda', 'Bella',
+  'Bernadette', 'Beth', 'Bethany', 'Betsy', 'Betty', 'Beverly', 'Bianca', 'Blair',
+  'Blanca', 'Bonnie', 'Brenda', 'Brianna', 'Bridget', 'Brielle', 'Brittany', 'Brooke',
+  'Brooklyn', 'Caitlin', 'Caitlyn', 'Camila', 'Camille', 'Candace', 'Candice', 'Cara',
+  'Carla', 'Carly', 'Carmen', 'Carol', 'Carolina', 'Caroline', 'Carolyn', 'Carrie',
+  'Casey', 'Cassandra', 'Catalina', 'Catherine', 'Cecilia', 'Celeste', 'Celia', 'Celine',
+  'Charlene', 'Charlotte', 'Chelsea', 'Cheryl', 'Cheyenne', 'Chloe', 'Christina', 'Christine',
+  'Cindy', 'Claire', 'Clara', 'Clarissa', 'Claudia', 'Colleen', 'Connie', 'Constance',
+  'Cora', 'Courtney', 'Cristina', 'Cynthia', 'Dahlia', 'Dana', 'Daniela', 'Danielle',
+  'Daphne', 'Darlene', 'Deborah', 'Debra', 'Delilah', 'Denise', 'Desiree', 'Diana',
+  'Diane', 'Dolores', 'Dominique', 'Donna', 'Doreen', 'Doris', 'Dorothy', 'Edith',
+  'Eileen', 'Elaine', 'Eleanor', 'Elena', 'Elisa', 'Elisabeth', 'Elise', 'Eliza',
+  'Elizabeth', 'Ella', 'Ellen', 'Ellie', 'Eloise', 'Elsa', 'Emily', 'Emma',
+  'Erica', 'Erika', 'Erin', 'Esmeralda', 'Estelle', 'Esther', 'Ethel', 'Eva',
+  'Evelyn', 'Fatima', 'Felicia', 'Fernanda', 'Fiona', 'Florence', 'Frances', 'Francesca',
+  'Freya', 'Gabriela', 'Gabrielle', 'Gail', 'Gemma', 'Genevieve', 'Georgia', 'Geraldine',
+  'Gillian', 'Gina', 'Giselle', 'Gladys', 'Glenda', 'Gloria', 'Grace', 'Gracie',
+  'Greta', 'Guadalupe', 'Gwen', 'Gwendolyn', 'Hailey', 'Hannah', 'Harper', 'Harriet',
+  'Heather', 'Heidi', 'Helen', 'Helena', 'Hilary', 'Holly', 'Ida', 'Ilene',
+  'Ingrid', 'Irene', 'Iris', 'Irma', 'Isabel', 'Isabella', 'Isabelle', 'Isla',
+  'Jacqueline', 'Jamie', 'Jana', 'Jane', 'Janet', 'Janice', 'Janine', 'Jasmine',
+  'Jean', 'Jeanette', 'Jeanne', 'Jenna', 'Jennifer', 'Jenny', 'Jessica', 'Jessie',
+  'Jill', 'Jillian', 'Joan', 'Joanna', 'Joanne', 'Jocelyn', 'Jodi', 'Jodie',
+  'Josephine', 'Joyce', 'Judith', 'Judy', 'Julia', 'Juliana', 'Julianna', 'Julie',
+  'Juliet', 'Juliette', 'Kaitlyn', 'Karen', 'Karina', 'Karla', 'Kate', 'Katelyn',
+  'Katharine', 'Katherine', 'Kathleen', 'Kathryn', 'Kathy', 'Katie', 'Katrina', 'Kayla',
+  'Kaylee', 'Keira', 'Kelly', 'Kelsey', 'Kendall', 'Kendra', 'Kennedy', 'Kerry',
+  'Kimberly', 'Kirsten', 'Kristen', 'Kristin', 'Kristina', 'Kylie', 'Lacey', 'Lara',
+  'Larissa', 'Laura', 'Lauren', 'Laurie', 'Layla', 'Leah', 'Leanne', 'Lena',
+  'Leslie', 'Leticia', 'Lia', 'Lillian', 'Lily', 'Linda', 'Lindsay', 'Lindsey',
+  'Lisa', 'Lizbeth', 'Lois', 'Lola', 'Lora', 'Lorelei', 'Lorraine', 'Louise',
+  'Lucia', 'Luciana', 'Lucille', 'Lucy', 'Luisa', 'Luna', 'Lydia', 'Lynda',
+  'Lynn', 'Mackenzie', 'Madeleine', 'Madeline', 'Madelyn', 'Madison', 'Maeve', 'Magdalena',
+  'Maggie', 'Marcia', 'Margaret', 'Margarita', 'Margot', 'Maria', 'Mariah', 'Mariana',
+  'Marianne', 'Marie', 'Marilyn', 'Marina', 'Marion', 'Marisa', 'Marisol', 'Marissa',
+  'Marjorie', 'Marlene', 'Marsha', 'Martha', 'Martina', 'Mary', 'Matilda', 'Maura',
+  'Maureen', 'Maya', 'Megan', 'Meghan', 'Melanie', 'Melinda', 'Melissa', 'Mercedes',
+  'Meredith', 'Mia', 'Michaela', 'Michele', 'Michelle', 'Mila', 'Mildred', 'Miranda',
+  'Miriam', 'Molly', 'Monica', 'Monique', 'Morgan', 'Nadia', 'Nadine', 'Nancy',
+  'Naomi', 'Natalia', 'Natalie', 'Natasha', 'Nicole', 'Nina', 'Noelle', 'Nora',
+  'Norma', 'Olga', 'Olivia', 'Paige', 'Pamela', 'Paola', 'Patricia', 'Paula',
+  'Pauline', 'Penelope', 'Penny', 'Peyton', 'Phoebe', 'Phyllis', 'Priscilla', 'Quinn',
+  'Rachel', 'Raquel', 'Rebecca', 'Regina', 'Renee', 'Rhonda', 'Riley', 'Rita',
+  'Roberta', 'Robin', 'Rochelle', 'Rosa', 'Rosalie', 'Rosalind', 'Rosemary', 'Roxanne',
+  'Ruth', 'Rylee', 'Sabrina', 'Sadie', 'Sally', 'Samantha', 'Sandra', 'Sandy',
+  'Sara', 'Sarah', 'Savannah', 'Scarlett', 'Selena', 'Serena', 'Shannon', 'Sharon',
+  'Sheila', 'Shelby', 'Shelley', 'Sherry', 'Shirley', 'Sienna', 'Sierra', 'Silvia',
+  'Simone', 'Sloane', 'Sofia', 'Sonia', 'Sonja', 'Sophia', 'Sophie', 'Stacey',
+  'Stacy', 'Stella', 'Stephanie', 'Susan', 'Susanna', 'Suzanne', 'Sydney', 'Sylvia',
+  'Tabitha', 'Tamara', 'Tammy', 'Tanya', 'Tara', 'Tatiana', 'Teresa', 'Tessa',
+  'Theresa', 'Tiffany', 'Tina', 'Toni', 'Tonya', 'Tracy', 'Tricia', 'Valeria',
+  'Valerie', 'Vanessa', 'Vera', 'Veronica', 'Vicki', 'Vicky', 'Victoria', 'Virginia',
+  'Vivian', 'Wanda', 'Wendy', 'Whitney', 'Yolanda', 'Yvette', 'Yvonne', 'Zoe', 'Zoey'
 ].filter((v, i, a) => a.indexOf(v) === i);
 
 const LAST_NAMES = [
-  'Smith', 'Johnson', 'Williams', 'Brown', 'Jones', 'Garcia', 'Miller', 'Davis',
-  'Rodriguez', 'Martinez', 'Hernandez', 'Lopez', 'Gonzalez', 'Wilson', 'Anderson',
-  'Thomas', 'Taylor', 'Moore', 'Jackson', 'Martin', 'Lee', 'Perez', 'Thompson',
-  'White', 'Harris', 'Sanchez', 'Clark', 'Ramirez', 'Lewis', 'Robinson', 'Walker',
-  'Young', 'Allen', 'Collins', 'Wright', 'Scott', 'Torres', 'Nguyen', 'Hill', 'Adams',
-  'Baker', 'Hall', 'Rivera', 'Campbell', 'Mitchell', 'Carter', 'Roberts', 'Evans',
-  'Turner', 'Phillips', 'Parker', 'Edwards', 'Stewart', 'Flores', 'Morris', 'Murphy',
-  'Cook', 'Rogers', 'Peterson', 'Cooper', 'Reed', 'Bailey', 'Bell', 'Gomez',
-  'Kelly', 'Howard', 'Ward', 'Cox', 'Diaz', 'Richardson', 'Wood', 'Watson',
-  'Brooks', 'Bennett', 'Gray', 'James', 'Reyes', 'Cruz', 'Hughes', 'Price',
-  'Myers', 'Long', 'Foster', 'Sanders', 'Ross', 'Morales', 'Powell', 'Sullivan',
-  'Russell', 'Ortiz', 'Jenkins', 'Gutierrez', 'Perry', 'Butler', 'Barnes', 'Fisher',
-  'Henderson', 'Coleman', 'Simmons', 'Patterson', 'Reynolds', 'Hamilton', 'Graham', 'Kim',
-  'Gonzales', 'Alexander', 'Ramos', 'Wallace', 'Griffin', 'West', 'Cole', 'Hayes',
-  'Bryant', 'Herrera', 'Gibson', 'Ellis', 'Tran', 'Medina', 'Aguilar', 'Stevens',
-  'Murray', 'Ford', 'Castro', 'Marshall', 'Owens', 'Harrison', 'Fernandez', 'Woods',
-  'Washington', 'Wells', 'Vargas', 'Henry', 'Chen', 'Freeman', 'Webb', 'Tucker',
-  'Guzman', 'Burns', 'Crawford', 'Olson', 'Simpson', 'Porter', 'Hunter', 'Gordon',
-  'Mendez', 'Silva', 'Shaw', 'Snyder', 'Mason', 'Dixon', 'Munoz', 'Hunt',
-  'Hicks', 'Holmes', 'Palmer', 'Wagner', 'Black', 'Robertson', 'Boyd', 'Stone',
-  'Salazar', 'Fox', 'Warren', 'Mills', 'Meyer', 'Rice', 'Schmidt', 'Garza',
-  'Daniels', 'Ferguson', 'Nichols', 'Stephens', 'Soto', 'Weaver', 'Ryan', 'Gardner',
-  'Payne', 'Grant', 'Dunn', 'Kelley', 'Spencer', 'Hawkins', 'Arnold', 'Pierce',
-  'Vazquez', 'Hansen', 'Peters', 'Santos', 'Hart', 'Bradley', 'Elliott', 'Cunningham',
-  'Duncan', 'Armstrong', 'Hudson', 'Carroll', 'Lane', 'Andrews', 'Alvarado', 'Ray',
-  'Delgado', 'Berry', 'Perkins', 'Hoffman', 'Johnston', 'Matthews', 'Pena', 'Richards',
-  'Contreras', 'Willis', 'Carpenter', 'Lawrence', 'Sandoval', 'Guerrero', 'George', 'Chapman',
-  'Rios', 'Estrada', 'Ortega', 'Watkins', 'Greene', 'Nunez', 'Wheeler', 'Valdez',
-  'Burke', 'Larson', 'Santiago', 'Maldonado', 'Morrison', 'Franklin', 'Carlson', 'Austin',
-  'Dominguez', 'Carr', 'Lawson', 'Jacobs', 'Lynch', 'Singh', 'Vega', 'Montgomery'
+  'Abbott', 'Acevedo', 'Acosta', 'Adams', 'Adkins', 'Aguilar', 'Aguirre', 'Albert',
+  'Alexander', 'Alford', 'Allen', 'Allison', 'Alvarado', 'Alvarez', 'Andersen', 'Anderson',
+  'Andrews', 'Anthony', 'Armstrong', 'Arnold', 'Ashley', 'Atkins', 'Atkinson', 'Austin',
+  'Avery', 'Avila', 'Ayala', 'Ayers', 'Bailey', 'Baird', 'Baker', 'Baldwin',
+  'Ball', 'Ballard', 'Banks', 'Barber', 'Barker', 'Barlow', 'Barnes', 'Barnett',
+  'Barr', 'Barrera', 'Barrett', 'Barron', 'Barry', 'Bartlett', 'Barton', 'Bass',
+  'Bates', 'Bauer', 'Baxter', 'Beach', 'Bean', 'Beard', 'Beasley', 'Beck',
+  'Becker', 'Bell', 'Bender', 'Benjamin', 'Bennett', 'Benson', 'Bentley', 'Benton',
+  'Berg', 'Berger', 'Bernard', 'Berry', 'Best', 'Bird', 'Blackburn', 'Blackwell',
+  'Blair', 'Blake', 'Blanchard', 'Blankenship', 'Blevins', 'Bolton', 'Bond', 'Bonner',
+  'Booker', 'Boone', 'Booth', 'Bowen', 'Bowers', 'Bowman', 'Boyd', 'Boyer',
+  'Boyle', 'Bradford', 'Bradley', 'Bradshaw', 'Brady', 'Branch', 'Bray', 'Brennan',
+  'Brewer', 'Bridges', 'Briggs', 'Bright', 'Britt', 'Brock', 'Brooks', 'Brown',
+  'Browning', 'Bruce', 'Bryan', 'Bryant', 'Buchanan', 'Buck', 'Buckley', 'Buckner',
+  'Bullock', 'Burch', 'Burgess', 'Burke', 'Burks', 'Burnett', 'Burns', 'Burris',
+  'Burt', 'Burton', 'Bush', 'Butler', 'Byers', 'Byrd', 'Cabrera', 'Cain',
+  'Calderon', 'Caldwell', 'Calhoun', 'Callahan', 'Camacho', 'Cameron', 'Campbell', 'Campos',
+  'Cannon', 'Cantrell', 'Cantu', 'Cardenas', 'Carey', 'Carlson', 'Carney', 'Carpenter',
+  'Carr', 'Carrillo', 'Carroll', 'Carson', 'Carter', 'Carver', 'Case', 'Casey',
+  'Cash', 'Castaneda', 'Castillo', 'Castro', 'Cervantes', 'Chambers', 'Chan', 'Chandler',
+  'Chaney', 'Chang', 'Chapman', 'Charles', 'Chase', 'Chavez', 'Chen', 'Cherry',
+  'Christensen', 'Christian', 'Church', 'Clark', 'Clarke', 'Clay', 'Clayton', 'Clements',
+  'Clemons', 'Cleveland', 'Cline', 'Cobb', 'Cochran', 'Coffey', 'Cohen', 'Cole',
+  'Coleman', 'Collier', 'Collins', 'Colon', 'Combs', 'Compton', 'Conley', 'Conner',
+  'Conrad', 'Contreras', 'Conway', 'Cook', 'Cooke', 'Cooley', 'Cooper', 'Copeland',
+  'Cortez', 'Cote', 'Cotton', 'Cox', 'Craft', 'Craig', 'Crane', 'Crawford',
+  'Crosby', 'Cross', 'Cruz', 'Cummings', 'Cunningham', 'Curry', 'Curtis', 'Dale',
+  'Dalton', 'Daniel', 'Daniels', 'Daugherty', 'Davenport', 'David', 'Davidson', 'Davis',
+  'Dawson', 'Decker', 'Dejesus', 'Delacruz', 'Delgado', 'Dennis', 'Diaz', 'Dickerson',
+  'Dickson', 'Dillard', 'Dillon', 'Dixon', 'Dodson', 'Dominguez', 'Donaldson', 'Donovan',
+  'Dorsey', 'Dotson', 'Douglas', 'Downs', 'Doyle', 'Drake', 'Dudley', 'Duffy',
+  'Dunlap', 'Dunn', 'Duran', 'Durham', 'Dyer', 'Eaton', 'Edwards', 'Elliott',
+  'Ellis', 'Ellison', 'Emerson', 'England', 'English', 'Erickson', 'Espinoza', 'Estes',
+  'Estrada', 'Evans', 'Everett', 'Ewing', 'Farley', 'Farmer', 'Farrell', 'Faulkner',
+  'Ferguson', 'Fernandez', 'Ferrell', 'Fields', 'Figueroa', 'Finch', 'Finley', 'Fischer',
+  'Fitzgerald', 'Fitzpatrick', 'Fleming', 'Fletcher', 'Flores', 'Flowers', 'Floyd', 'Flynn',
+  'Foley', 'Forbes', 'Ford', 'Foreman', 'Foster', 'Fowler', 'Francis', 'Franco',
+  'Frank', 'Franklin', 'Franks', 'Frazier', 'Frederick', 'Freeman', 'French', 'Frost',
+  'Fry', 'Frye', 'Fuentes', 'Fuller', 'Fulton', 'Gaines', 'Gallagher', 'Gallegos',
+  'Galloway', 'Gamble', 'Garcia', 'Gardner', 'Garner', 'Garrett', 'Garrison', 'Garza',
+  'Gates', 'Gay', 'Gentry', 'George', 'Gibbs', 'Gibson', 'Gilbert', 'Giles',
+  'Gill', 'Gillespie', 'Gilliam', 'Gilmore', 'Glass', 'Glenn', 'Glover', 'Goff',
+  'Golden', 'Gomez', 'Gonzales', 'Gonzalez', 'Good', 'Goodman', 'Goodwin', 'Gordon',
+  'Gould', 'Graham', 'Grant', 'Graves', 'Gray', 'Green', 'Greene', 'Greer',
+  'Gregory', 'Griffin', 'Griffith', 'Grimes', 'Gross', 'Guerra', 'Guerrero', 'Guthrie',
+  'Gutierrez', 'Guy', 'Guzman', 'Hahn', 'Hale', 'Haley', 'Hall', 'Hamilton',
+  'Hammond', 'Hampton', 'Hancock', 'Haney', 'Hansen', 'Hanson', 'Hardin', 'Harding',
+  'Hardy', 'Harmon', 'Harper', 'Harrell', 'Harrington', 'Harris', 'Harrison', 'Hart',
+  'Hartman', 'Harvey', 'Hatfield', 'Hawkins', 'Hayden', 'Hayes', 'Haynes', 'Hays',
+  'Head', 'Heath', 'Hebert', 'Henderson', 'Hendricks', 'Hendrix', 'Henry', 'Hensley',
+  'Henson', 'Herman', 'Hernandez', 'Herrera', 'Herring', 'Hess', 'Hester', 'Hewitt',
+  'Hickman', 'Hicks', 'Higgins', 'Hill', 'Hines', 'Hinton', 'Hobbs', 'Hodge',
+  'Hodges', 'Hoffman', 'Hogan', 'Holcomb', 'Holden', 'Holder', 'Holland', 'Holloway',
+  'Holman', 'Holmes', 'Holt', 'Hood', 'Hooper', 'Hoover', 'Hopkins', 'Hopper',
+  'Horn', 'Horne', 'Horton', 'House', 'Houston', 'Howard', 'Howe', 'Howell',
+  'Hubbard', 'Huber', 'Hudson', 'Huff', 'Huffman', 'Hughes', 'Hull', 'Humphrey',
+  'Hunt', 'Hurley', 'Hurst', 'Hutchinson', 'Hyde', 'Ingram', 'Irwin', 'Jackson',
+  'Jacobs', 'Jacobson', 'James', 'Jarvis', 'Jefferson', 'Jenkins', 'Jennings', 'Jensen',
+  'Jimenez', 'Johns', 'Johnson', 'Johnston', 'Jones', 'Jordan', 'Joseph', 'Joyce',
+  'Joyner', 'Juarez', 'Justice', 'Kane', 'Kaufman', 'Keith', 'Keller', 'Kelley',
+  'Kelly', 'Kemp', 'Kennedy', 'Kent', 'Kerr', 'Key', 'Kidd', 'Kim',
+  'Kirby', 'Kirk', 'Kirkland', 'Klein', 'Kline', 'Knapp', 'Knox', 'Koch',
+  'Kramer', 'Lamb', 'Lambert', 'Lancaster', 'Landry', 'Lane', 'Lang', 'Langley',
+  'Lara', 'Larsen', 'Larson', 'Lawrence', 'Lawson', 'Le', 'Leach', 'Leblanc',
+  'Lee', 'Leon', 'Leonard', 'Lester', 'Levine', 'Levy', 'Lewis', 'Lindsay',
+  'Lindsey', 'Little', 'Livingston', 'Lloyd', 'Logan', 'Long', 'Lopez', 'Lott',
+  'Love', 'Lowe', 'Lowery', 'Lucas', 'Luna', 'Lynch', 'Lynn', 'Lyons',
+  'Macdonald', 'Macias', 'Mack', 'Madden', 'Maddox', 'Maldonado', 'Malone', 'Mann',
+  'Manning', 'Marks', 'Marquez', 'Marsh', 'Marshall', 'Martin', 'Martinez', 'Massey',
+  'Mathews', 'Mathis', 'Matthews', 'Maxwell', 'May', 'Mayer', 'Maynard', 'Mayo',
+  'Mays', 'Mcbride', 'Mccall', 'Mccarthy', 'Mccarty', 'Mcclain', 'Mcclure', 'Mcconnell',
+  'Mccormick', 'Mccoy', 'Mccray', 'Mccullough', 'Mcdaniel', 'Mcdonald', 'Mcdowell', 'Mcfadden',
+  'Mcfarland', 'Mcgee', 'Mcgowan', 'Mcguire', 'Mcintosh', 'Mcintyre', 'Mckay', 'Mckee',
+  'Mckenzie', 'Mckinney', 'Mclaughlin', 'Mclean', 'Mcleod', 'Mcmahon', 'Mcmillan', 'Mcneil',
+  'Mcpherson', 'Meadows', 'Medina', 'Mejia', 'Melendez', 'Melton', 'Mendez', 'Mendoza',
+  'Mercado', 'Mercer', 'Merrill', 'Merritt', 'Meyer', 'Meyers', 'Michael', 'Middleton',
+  'Miles', 'Miller', 'Mills', 'Miranda', 'Mitchell', 'Molina', 'Monroe', 'Montgomery',
+  'Montoya', 'Moody', 'Moore', 'Morales', 'Moran', 'Moreno', 'Morgan', 'Morin',
+  'Morris', 'Morrison', 'Morrow', 'Morse', 'Morton', 'Moses', 'Mosley', 'Moss',
+  'Mueller', 'Mullen', 'Mullins', 'Munoz', 'Murphy', 'Murray', 'Myers', 'Nash',
+  'Navarro', 'Neal', 'Nelson', 'Newman', 'Newton', 'Nguyen', 'Nichols', 'Nicholson',
+  'Nielsen', 'Nieves', 'Nixon', 'Nolan', 'Norman', 'Norris', 'Norton', 'Nunez',
+  'Obrien', 'Ochoa', 'Oconnell', 'Oconnor', 'Odom', 'Odonnell', 'Oliver', 'Olsen',
+  'Olson', 'Oneal', 'Oneil', 'Oneill', 'Orr', 'Ortega', 'Ortiz', 'Osborn',
+  'Osborne', 'Owen', 'Owens', 'Pace', 'Pacheco', 'Padilla', 'Palmer', 'Park',
+  'Parker', 'Parks', 'Parrish', 'Parsons', 'Patel', 'Patrick', 'Patterson', 'Patton',
+  'Paul', 'Payne', 'Pearson', 'Peck', 'Pena', 'Pennington', 'Perez', 'Perkins',
+  'Perry', 'Peters', 'Petersen', 'Peterson', 'Petty', 'Phelps', 'Phillips', 'Pickett',
+  'Pierce', 'Pittman', 'Pitts', 'Pollard', 'Poole', 'Porter', 'Potter', 'Potts',
+  'Powell', 'Powers', 'Pratt', 'Preston', 'Price', 'Pruitt', 'Puckett', 'Pugh',
+  'Quinn', 'Ramirez', 'Ramos', 'Ramsey', 'Randall', 'Randolph', 'Rasmussen', 'Ratliff',
+  'Ray', 'Raymond', 'Reed', 'Reese', 'Reeves', 'Reid', 'Reilly', 'Reyes',
+  'Reynolds', 'Rhodes', 'Rice', 'Rich', 'Richard', 'Richards', 'Richardson', 'Richmond',
+  'Riddle', 'Riggs', 'Riley', 'Rios', 'Rivas', 'Rivera', 'Rivers', 'Roach',
+  'Robbins', 'Roberson', 'Roberts', 'Robertson', 'Robinson', 'Robles', 'Rocha', 'Rodgers',
+  'Rodriguez', 'Rodriquez', 'Rogers', 'Rojas', 'Rollins', 'Roman', 'Romero', 'Rosa',
+  'Rosales', 'Rosario', 'Ross', 'Roth', 'Rowe', 'Rowland', 'Roy', 'Ruiz',
+  'Rush', 'Russell', 'Russo', 'Rutledge', 'Ryan', 'Salas', 'Salazar', 'Salinas',
+  'Sampson', 'Sanchez', 'Sanders', 'Sandoval', 'Sanford', 'Santana', 'Santiago', 'Santos',
+  'Sargent', 'Saunders', 'Sawyer', 'Schmidt', 'Schneider', 'Schroeder', 'Schultz', 'Schwartz',
+  'Scott', 'Sears', 'Sellers', 'Serrano', 'Sexton', 'Shaffer', 'Shannon', 'Sharp',
+  'Shaw', 'Shelton', 'Shepard', 'Shepherd', 'Sheppard', 'Sherman', 'Shields', 'Short',
+  'Silva', 'Simmons', 'Simon', 'Simpson', 'Sims', 'Singh', 'Singleton', 'Skinner',
+  'Slater', 'Sloan', 'Small', 'Smith', 'Snider', 'Snyder', 'Solis', 'Solomon',
+  'Sosa', 'Soto', 'Sparks', 'Spears', 'Spence', 'Spencer', 'Stafford', 'Stanley',
+  'Stanton', 'Stark', 'Steele', 'Stein', 'Stephens', 'Stephenson', 'Stevens', 'Stevenson',
+  'Stewart', 'Stokes', 'Stout', 'Strickland', 'Strong', 'Stuart', 'Suarez', 'Sullivan',
+  'Summers', 'Sutton', 'Swanson', 'Sweeney', 'Sykes', 'Talley', 'Tanner', 'Tate',
+  'Taylor', 'Terrell', 'Terry', 'Thomas', 'Thompson', 'Thornton', 'Tillman', 'Todd',
+  'Torres', 'Townsend', 'Tran', 'Travis', 'Trevino', 'Trujillo', 'Tucker', 'Turner',
+  'Tyler', 'Tyson', 'Underwood', 'Valdez', 'Valencia', 'Valentine', 'Valenzuela', 'Vance',
+  'Vargas', 'Vasquez', 'Vaughan', 'Vaughn', 'Vazquez', 'Vega', 'Velasquez', 'Velazquez',
+  'Velez', 'Villa', 'Villanueva', 'Villarreal', 'Villegas', 'Vincent', 'Vinson', 'Wade',
+  'Wagner', 'Walker', 'Wall', 'Wallace', 'Waller', 'Walls', 'Walsh', 'Walter',
+  'Walters', 'Walton', 'Wang', 'Ward', 'Ware', 'Warner', 'Warren', 'Washington',
+  'Waters', 'Watkins', 'Watson', 'Watts', 'Weaver', 'Webb', 'Weber', 'Webster',
+  'Weeks', 'Weiss', 'Welch', 'Wells', 'West', 'Wheeler', 'Whitaker', 'White',
+  'Whitehead', 'Whitfield', 'Whitley', 'Whitney', 'Wiggins', 'Wilcox', 'Wilder', 'Wiley',
+  'Wilkerson', 'Wilkins', 'Wilkinson', 'William', 'Williams', 'Williamson', 'Willis', 'Wilson',
+  'Winters', 'Wise', 'Witt', 'Wolfe', 'Wong', 'Woodard', 'Woodruff', 'Woodward',
+  'Workman', 'Wright', 'Wyatt', 'Wynn', 'Yang', 'Yates', 'York', 'Young',
+  'Zamora', 'Zavala', 'Zhang', 'Zimmerman', 'Zuniga'
 ].filter((v, i, a) => a.indexOf(v) === i);
 
+const USED_NAMES_FILE = path.join(storageRoot, 'data', 'used-names.json');
+let usedNamesLoaded = false;
 const recentFirstNames = [];
 const recentLastNames = [];
 const recentFullNames = new Set();
+
+function loadUsedNamesHistory() {
+  if (usedNamesLoaded) return;
+  usedNamesLoaded = true;
+  try {
+    if (!fs.existsSync(USED_NAMES_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(USED_NAMES_FILE, 'utf8'));
+    if (Array.isArray(raw?.first)) recentFirstNames.push(...raw.first.slice(-340));
+    if (Array.isArray(raw?.last)) recentLastNames.push(...raw.last.slice(-550));
+    if (Array.isArray(raw?.full)) raw.full.slice(-2000).forEach(n => recentFullNames.add(n));
+  } catch {}
+}
+
+function saveUsedNamesHistory() {
+  try {
+    fs.mkdirSync(path.dirname(USED_NAMES_FILE), { recursive: true });
+    fs.writeFileSync(USED_NAMES_FILE, JSON.stringify({
+      first: recentFirstNames.slice(-340),
+      last: recentLastNames.slice(-550),
+      full: Array.from(recentFullNames).slice(-2000)
+    }));
+  } catch {}
+}
 
 function pickNonRepeatingFromPool(pool, recentList, windowSize) {
   const recentSet = new Set(recentList);
@@ -115,21 +271,27 @@ function generateRandomBirthday() {
 }
 
 function generateRandomFemaleName() {
-  const firstWindow = Math.max(10, Math.floor(FEMALE_FIRST_NAMES.length * 0.75));
-  const lastWindow = Math.max(10, Math.floor(LAST_NAMES.length * 0.75));
+  loadUsedNamesHistory();
+  const firstWindow = Math.max(10, Math.floor(FEMALE_FIRST_NAMES.length * 0.85));
+  const lastWindow = Math.max(10, Math.floor(LAST_NAMES.length * 0.85));
   let firstName = '';
   let lastName = '';
   let fullName = '';
 
-  for (let attempt = 0; attempt < 8; attempt++) {
+  for (let attempt = 0; attempt < 12; attempt++) {
     firstName = pickNonRepeatingFromPool(FEMALE_FIRST_NAMES, recentFirstNames, firstWindow);
     lastName = pickNonRepeatingFromPool(LAST_NAMES, recentLastNames, lastWindow);
     fullName = `${firstName} ${lastName}`;
     if (!recentFullNames.has(fullName)) break;
   }
 
-  if (recentFullNames.size >= 1000) recentFullNames.clear();
+  if (recentFullNames.size >= 2000) {
+    const kept = Array.from(recentFullNames).slice(-1000);
+    recentFullNames.clear();
+    kept.forEach(n => recentFullNames.add(n));
+  }
   recentFullNames.add(fullName);
+  saveUsedNamesHistory();
   return { firstName, lastName, fullName };
 }
 
@@ -210,12 +372,20 @@ function applyProxyStickySession(proxy, sessionToken) {
   const token = String(sessionToken || crypto.randomBytes(4).toString('hex')).replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
   if (!token) return proxy;
 
+  const isProxiesFood = /proxiesfood/i.test(String(proxy.host || ''));
   let nextUser = String(proxy.username);
+  if (isProxiesFood) {
+    // ProxiesFood expects lowercase country codes (e.g. -country-us)
+    nextUser = nextUser.replace(/-(country|geo|region|state|city)-([A-Za-z0-9]+)/gi, (_, k, v) => `-${k.toLowerCase()}-${v.toLowerCase()}`);
+  }
   if (/([_-])(session|sessid)[_-][a-zA-Z0-9]+/i.test(nextUser)) {
     nextUser = nextUser.replace(/([_-])(session|sessid)[_-][a-zA-Z0-9]+/ig, `$1$2-${token}`);
   } else {
     nextUser = nextUser.replace(/-(?:rotate|rotating)\b/ig, '');
     nextUser = `${nextUser}-session-${token}`;
+  }
+  if (isProxiesFood && !/-time-[a-zA-Z0-9]+/i.test(nextUser)) {
+    nextUser = `${nextUser}-time-10m`;
   }
   return { ...proxy, username: nextUser };
 }
@@ -232,7 +402,11 @@ async function probeStickyProxySupport(parsedProxy, log) {
     return { enabled: false, reason: 'Proxy username unchanged' };
   }
   log('Checking sticky proxy session (-session-...) support for parallel isolation...');
-  const stickyRes = await inspectProxyLocation(probeProxy).catch(err => ({ ok: false, error: err.message }));
+  let stickyRes = await inspectProxyLocation(probeProxy).catch(err => ({ ok: false, error: err.message }));
+  if ((!stickyRes || !stickyRes.ok) && /timed out/i.test(String(stickyRes?.error || ''))) {
+    // Residential proxy tunnel handshake can exceed first cold attempt; retry once before falling back
+    stickyRes = await inspectProxyLocation(probeProxy).catch(err => ({ ok: false, error: err.message }));
+  }
   if (stickyRes && stickyRes.ok) {
     log(`🔒 Sticky Session IP active! Each browser gets a unique IP (Sample: ${stickyRes.ip || '?'} · ${stickyRes.countryCode || '?'})`);
     return { enabled: true, sample: stickyRes };
@@ -256,25 +430,156 @@ function logJob(job, msg) {
   console.log(`[FBCreator:${job.id}] ${msg}`);
 }
 
-async function dismissCookieBanner(page) {
+async function dismissCookieBanner(page, log = null) {
   try {
     const clicked = await page.evaluate(`(() => {
-      const buttons = Array.from(document.querySelectorAll('button, div[role="button"]'));
-      const btn = buttons.find(el => {
-        if (!el.offsetWidth && !el.offsetHeight) return false;
-        const txt = (el.innerText || el.getAttribute('aria-label') || '').trim().toLowerCase();
-        return txt === 'allow all cookies' || txt === 'allow essential and optional cookies' || txt === 'accept all';
-      });
-      if (btn) {
-        const r = btn.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: btn.innerText };
+      const isVis = (el) => {
+        if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
+        const r = el.getBoundingClientRect();
+        if (r.width <= 1 || r.height <= 1) return false;
+        if (r.right <= 0 || r.left >= window.innerWidth || r.bottom <= 0 || r.top >= window.innerHeight) return false;
+        const st = getComputedStyle(el);
+        return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
+      };
+
+      const explicitCookieBtns = [
+        'allow all cookies',
+        'allow essential and optional cookies',
+        'accept all cookies',
+        'accept all',
+        'allow cookies',
+        'use free of charge',
+        'consenti tutti i cookie',
+        'consenti cookie essenziali e facoltativi',
+        'accetta tutti i cookie',
+        'accetta tutto',
+        'usa gratis'
+      ];
+
+      // Scroll any cookie/consent modal container down so sticky footer buttons are unclipped & enabled
+      for (const dlg of document.querySelectorAll('[role="dialog"], div')) {
+        if (!dlg || dlg.scrollHeight <= dlg.clientHeight + 20) continue;
+        const t = (dlg.innerText || '').toLowerCase();
+        if (t.includes('allow the use of cookies') || t.includes('cookies from facebook') || t.includes('essential cookies')) {
+          try { dlg.scrollTop = dlg.scrollHeight; } catch {}
+        }
+      }
+
+      const scanDocument = (doc, offsetX = 0, offsetY = 0) => {
+        const urlLower = (doc.location?.href || location.href).toLowerCase();
+        const bodyLower = (doc.body?.innerText || '').toLowerCase();
+        const clickables = Array.from(doc.querySelectorAll('button, [role="button"], a[role="button"], a[href], [tabindex="0"], input[type="submit"], input[type="button"], [role="radio"], label, span, div'));
+        const directMatches = [];
+
+        for (const rawEl of clickables) {
+          if (!isVis(rawEl)) continue;
+          const el = rawEl.matches('button, [role="button"], [tabindex="0"], a, input')
+            ? rawEl
+            : (rawEl.closest('button, [role="button"], [tabindex="0"], a') || rawEl);
+          if (!isVis(el)) continue;
+          if (el.disabled || el.closest('[aria-disabled="true"]')) continue;
+          const txt = (el.innerText || el.value || el.getAttribute('aria-label') || rawEl.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          if (!txt) continue;
+          const exactIdx = explicitCookieBtns.indexOf(txt);
+          if (exactIdx !== -1) {
+            const r = el.getBoundingClientRect();
+            const isInteractive = el.matches('button, [role="button"], [tabindex="0"], a, input');
+            directMatches.push({ el, score: exactIdx, isInteractive, area: r.width * r.height, text: txt });
+          }
+        }
+
+        if (directMatches.length) {
+          directMatches.sort((a, b) => {
+            if (a.score !== b.score) return a.score - b.score;
+            if (a.isInteractive !== b.isInteractive) return a.isInteractive ? -1 : 1;
+            return a.area - b.area;
+          });
+          const chosen = directMatches[0].el;
+          chosen.setAttribute('data-fc-cookie-target', '1');
+          try { chosen.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+          const r = chosen.getBoundingClientRect();
+          const cx = Math.min(window.innerWidth - 4, Math.max(4, offsetX + r.left + r.width / 2));
+          const cy = Math.min(window.innerHeight - 4, Math.max(4, offsetY + r.top + r.height / 2));
+          return { x: cx, y: cy, text: directMatches[0].text };
+        }
+
+        const hasOtpWords = bodyLower.includes('confirmation code') || bodyLower.includes('enter the code') || !!doc.querySelector('input[name="code"], input[id="code_in_cliff"]');
+        const hasCookieContext = !hasOtpWords && (
+          urlLower.includes('cookie') ||
+          urlLower.includes('consent') ||
+          bodyLower.includes('use of cookies') ||
+          bodyLower.includes('essential and optional cookies') ||
+          bodyLower.includes('cookies from meta') ||
+          bodyLower.includes('free of charge with ads') ||
+          bodyLower.includes('subscribe to use without ads') ||
+          bodyLower.includes('utilizzo dei cookie') ||
+          bodyLower.includes('cookie essenziali')
+        );
+        if (!hasCookieContext) return null;
+
+        const ctxBtns = ['agree', 'confirm', 'continue', 'save', 'ok', 'continua', 'conferma', 'accetta', 'consenti', 'salva'];
+        for (const el of doc.querySelectorAll('button, [role="button"], [tabindex="0"], input[type="submit"], input[type="button"]')) {
+          if (!isVis(el)) continue;
+          if (el.disabled || el.closest('[aria-disabled="true"]')) continue;
+          const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          if (ctxBtns.includes(txt)) {
+            const r = el.getBoundingClientRect();
+            if (r.width >= 45 && r.height >= 20) {
+              el.setAttribute('data-fc-cookie-target', '1');
+              try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+              const cr = el.getBoundingClientRect();
+              const cx = Math.min(window.innerWidth - 4, Math.max(4, offsetX + cr.left + cr.width / 2));
+              const cy = Math.min(window.innerHeight - 4, Math.max(4, offsetY + cr.top + cr.height / 2));
+              return { x: cx, y: cy, text: txt };
+            }
+          }
+        }
+        return null;
+      };
+
+      const mainHit = scanDocument(document, 0, 0);
+      if (mainHit) return mainHit;
+
+      for (const frame of document.querySelectorAll('iframe')) {
+        try {
+          if (!frame.contentDocument) continue;
+          const fr = frame.getBoundingClientRect();
+          if (fr.width < 100 || fr.height < 100) continue;
+          const hit = scanDocument(frame.contentDocument, fr.left, fr.top);
+          if (hit) return hit;
+        } catch {}
       }
       return null;
     })()`).catch(() => null);
 
     if (clicked && clicked.x > 0) {
+      if (typeof page.mouseMove === 'function') await page.mouseMove(clicked.x, clicked.y);
+      await page.waitForTimeout(120);
       await page.mouseClick(clicked.x, clicked.y);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(350);
+
+      // Backup DOM click if sticky/clipped modal didn't dismiss on mouse coordinates alone
+      await page.evaluate(`(() => {
+        const targets = [];
+        const mainEl = document.querySelector('[data-fc-cookie-target="1"]');
+        if (mainEl) targets.push(mainEl);
+        for (const frame of document.querySelectorAll('iframe')) {
+          try {
+            const fe = frame.contentDocument?.querySelector('[data-fc-cookie-target="1"]');
+            if (fe) targets.push(fe);
+          } catch {}
+        }
+        for (const el of targets) {
+          el.removeAttribute('data-fc-cookie-target');
+          const r = el.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            try { el.click(); } catch {}
+          }
+        }
+      })()`).catch(() => {});
+
+      if (typeof log === 'function') log(`🍪 Cookie / EU consent: clicked "${clicked.text}"...`);
+      await page.waitForTimeout(1200);
       return true;
     }
   } catch {}
@@ -368,7 +673,7 @@ async function locateNameInputs(page) {
     const fnBox = boxInfo(fn, 'first');
     const lnBox = boxInfo(ln, 'last');
     return { found: !!(fnBox && lnBox), fn: fnBox, ln: lnBox };
-  })()`).catch(() => ({ found: false, fn: null, ln: null }));
+  })()`, 3500).catch(() => ({ found: false, fn: null, ln: null }));
 }
 
 async function waitForSignupForm(page, log) {
@@ -942,7 +1247,7 @@ async function locateInputByMeta(page, { tag, preferredSelectors = [], metaKeywo
 
 async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
   const rect = await page.evaluate(`((exactList, partialList) => {
-    const els = Array.from(document.querySelectorAll('button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"]'));
+    const els = Array.from(document.querySelectorAll('a[data-testid="open-registration-form-button"], a[href*="/r.php"], a[href*="/reg"], button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"]'));
     const matches = [];
     for (const el of els) {
       if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
@@ -1021,6 +1326,13 @@ async function waitAndFillOtp(page, job, log) {
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
       throw new Error('Cancelled by user');
+    }
+
+    const dismissedCookie = await dismissCookieBanner(page, log);
+    if (dismissedCookie) {
+      stuckOnRegStreak = 0;
+      formErrorStreak = 0;
+      continue;
     }
 
     const screenState = await page.evaluate(`(() => {
@@ -1332,6 +1644,7 @@ async function waitAndFillOtp(page, job, log) {
             let confirmed = false;
             while (Date.now() < confirmDeadline && !job.controller.signal.aborted) {
               await page.waitForTimeout(1000);
+              await dismissCookieBanner(page, log);
               const postState = await page.evaluate(`(() => {
                 const u = location.href;
                 const txt = (document.body?.innerText || '').toLowerCase();
@@ -1709,7 +2022,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     job.gender = 'Female';
 
     // 4. Launch Chrome Browser with Proxy, Matched Timezone/Geo & Random UA
-    const initialUrl = warmupFirst !== false ? 'https://www.facebook.com/' : FB_SIGNUP_URL;
+    const warmSites = ['https://en.wikipedia.org/wiki/Main_Page', 'https://www.google.com/', 'https://www.bing.com/'];
+    const warmSite = warmSites[Math.floor(Math.random() * warmSites.length)];
+    const initialUrl = warmupFirst !== false ? warmSite : FB_SIGNUP_URL;
     const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds);
     log(tileBounds
       ? `Launching Chrome browser window [Slot ${slotIndex + 1}/${parallelSlots}: ${tileBounds.width}x${tileBounds.height} @ ${tileBounds.x},${tileBounds.y}]...`
@@ -1754,34 +2069,48 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     if (warmupFirst !== false) {
-      log('Warming up facebook.com homepage (building initial cookies)...');
-      // Smart wait: proceed as soon as homepage interactive buttons render (up to 2.5s)
-      const warmDeadline = Date.now() + 2500;
+      log(`Pre-warming browser cookies & history (${warmSite.replace(/^https?:\/\//, '').split('/')[0]})...`);
+      await page.waitForTimeout(1200 + Math.floor(Math.random() * 800));
+      await page.evaluate(() => { try { window.scrollBy(0, 140); } catch {} }).catch(() => {});
+      if (typeof page.mouseMove === 'function') {
+        await page.mouseMove(280 + Math.floor(Math.random() * 260), 220 + Math.floor(Math.random() * 180)).catch(() => {});
+      }
+
+      log('Warming up facebook.com homepage (building unique datr cookie & session)...');
+      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      const warmDeadline = Date.now() + 5500;
       let clickedBtn = null;
+      await page.waitForTimeout(1800 + Math.floor(Math.random() * 900));
+      await page.evaluate(() => { try { window.scrollBy(0, 90); } catch {} }).catch(() => {});
       while (Date.now() < warmDeadline) {
         if (job.controller.signal.aborted) throw new Error('Cancelled by user');
         await dismissCookieBanner(page);
         clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'get started'], ['create new account', 'get started']);
         if (clickedBtn) break;
-        await page.waitForTimeout(350);
+        await page.waitForTimeout(450);
       }
       if (typeof page.mouseMove === 'function') {
         await page.mouseMove(300 + Math.floor(Math.random() * 350), 240 + Math.floor(Math.random() * 200)).catch(() => {});
       }
       if (clickedBtn) {
         log(`Clicked "${clickedBtn}" on homepage...`);
-        const formDeadline = Date.now() + 2200;
+        await page.waitForTimeout(900);
+        const formDeadline = Date.now() + 8000;
         while (Date.now() < formDeadline) {
+          await dismissCookieBanner(page, log);
           const check = await locateNameInputs(page);
           if (check && check.found) break;
-          await page.waitForTimeout(350);
+          await page.waitForTimeout(450);
         }
       }
       const alreadyForm = await locateNameInputs(page);
       if (!alreadyForm || !alreadyForm.found) {
-        log(`Opening signup page: ${FB_SIGNUP_URL}`);
-        await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        const curSignupUrl = await page.evaluate(() => location.href, 2500).catch(() => '');
+        if (!curSignupUrl || !/\/reg(\/|\?|$)|\/r\.php|\/ig\/login_vi/i.test(curSignupUrl)) {
+          log(`Opening signup page: ${FB_SIGNUP_URL}`);
+          await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+          await page.waitForTimeout(600);
+        }
       }
     } else {
       log(`Opening signup page: ${FB_SIGNUP_URL}`);
@@ -2023,6 +2352,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           fs.writeFileSync(profileFile, JSON.stringify(confirmedProfile, null, 2));
         } catch {}
         log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
+        await dismissCookieBanner(page, log);
         await clickButtonByTexts(page, ['ok', 'not now'], ['ok']).catch(() => {});
         if (shouldRun2fa || !shouldUploadPic) {
           const curHostUrl = await page.evaluate(() => location.href).catch(() => '');

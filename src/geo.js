@@ -49,7 +49,7 @@ function decodeChunked(raw) {
   return out;
 }
 
-function httpsViaProxy(proxyUrl, host, port, request) {
+function httpsViaProxy(proxyUrl, host, port, request, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
     const u = new URL(proxyUrl);
     if (!['http:', 'https:'].includes(u.protocol)) return reject(new Error('Geo lookup does not support this proxy scheme'));
@@ -100,7 +100,7 @@ function httpsViaProxy(proxyUrl, host, port, request) {
       }
       socket.write(connectLine + '\r\n');
     });
-    socket.setTimeout(3500, () => fail(new Error('Proxy lookup timed out')));
+    socket.setTimeout(Math.max(3500, Number(timeoutMs) || 8000), () => fail(new Error('Proxy lookup timed out')));
     socket.on('data', onConnectData);
     socket.on('error', fail);
   });
@@ -147,10 +147,10 @@ function inferCountryFromProxy(proxyUrl) {
   return COUNTRY_DEFAULTS[code] || (LOCALES[code] ? { countryCode: code, locale: LOCALES[code], timezone: 'UTC', geolocation: null } : { countryCode: code, locale: 'en-US', timezone: 'UTC', geolocation: null });
 }
 
-async function fetchIpInfo(proxyUrl, timeoutMs = 3500) {
+async function fetchIpInfo(proxyUrl, timeoutMs = 8000) {
   if (proxyUrl) {
     const request = `GET / HTTP/1.1\r\nHost: ipwho.is\r\nUser-Agent: Mozilla/5.0\r\nAccept: application/json\r\nConnection: close\r\n\r\n`;
-    const text = await withTimeout(httpsViaProxy(proxyUrl, 'ipwho.is', 443, request), timeoutMs, 'geo lookup via proxy timed out');
+    const text = await withTimeout(httpsViaProxy(proxyUrl, 'ipwho.is', 443, request, timeoutMs), timeoutMs, 'geo lookup via proxy timed out');
     const data = JSON.parse(text.trim());
     if (data && data.success) {
       return {
@@ -206,7 +206,7 @@ async function resolveGeo(profile) {
       return { ...inferred, ip: null };
     }
 
-    const info = await fetchIpInfo(proxyStr, isRotating ? 2800 : 4000);
+    const info = await fetchIpInfo(proxyStr, isRotating ? 4500 : 6500);
     if (info.status !== 'success') {
       return inferred || fallback;
     }
@@ -239,7 +239,7 @@ async function inspectProxyLocation(proxyInput) {
     const proxy = parseProxy(proxyInput);
     proxyStr = proxy ? proxy.toString() : null;
     if (!proxyStr) return { ok: false, error: 'Empty proxy' };
-    const info = await fetchIpInfo(proxyStr, 6000);
+    const info = await fetchIpInfo(proxyStr, 8500);
     if (info && info.status === 'success') {
       return {
         ok: true,

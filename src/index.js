@@ -68,7 +68,9 @@ function buildUaMetadata(p) {
   }
   const full = rawFull.endsWith('.0.0.0') ? `${major}.0.${fallbackBp}` : rawFull;
   const edgeFull = edgeMatch ? `${edgeMatch[1]}.${edgeMatch[2]}` : full;
-  const ram = p.hardware && p.hardware.ram ? Number(p.hardware.ram) : 8;
+  const rawRam = p.hardware && p.hardware.ram ? Number(p.hardware.ram) : 8;
+  // W3C Device Memory spec & Chrome cap navigator.deviceMemory at 8
+  const ram = Math.min(8, Math.max(2, Number.isFinite(rawRam) ? rawRam : 8));
   const cpu = p.hardware && p.hardware.cpu ? Number(p.hardware.cpu) : 8;
   const dnt = p.dnt ? '1' : null;
   const platform = p.browserPlatform || (p.isMobile ? 'Android' : 'Windows');
@@ -124,7 +126,7 @@ function buildUaMetadata(p) {
   return { major, full, ram, cpu, dnt, uaMeta, navPlatform };
 }
 
-function kernelUaDataPatch(p, { spoofChromeFp = false } = {}) {
+function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false } = {}) {
   const { major, full, ram, cpu, dnt, uaMeta, navPlatform } = buildUaMetadata(p);
   const seedKey = String(p.id || p.name || `${Date.now()}`);
   const glVendor = p.webgl && p.webgl.vendor ? String(p.webgl.vendor) : '';
@@ -133,36 +135,56 @@ function kernelUaDataPatch(p, { spoofChromeFp = false } = {}) {
   return `(function(){
     var major=${JSON.stringify(major)}, full=${JSON.stringify(full)}, ram=${Number(ram)}, cpu=${Number(cpu)}, dnt=${dnt ? JSON.stringify(dnt) : 'null'};
     var meta=${JSON.stringify(uaMeta)}, navPlatform=${JSON.stringify(navPlatform)};
-    var spoofFp=${Boolean(spoofChromeFp)}, seedKey=${JSON.stringify(seedKey)};
+    var spoofFp=${Boolean(spoofChromeFp)}, hasCdpUa=${Boolean(hasCdpUaOverride)}, seedKey=${JSON.stringify(seedKey)};
     var glVendor=${JSON.stringify(glVendor)}, glRenderer=${JSON.stringify(glRenderer)};
-    try {
-      var uad = {
-        brands: meta.brands,
-        mobile: meta.mobile,
-        platform: meta.platform,
-        model: meta.model,
-        getHighEntropyValues: function(hints) {
-          return Promise.resolve({
-            architecture: meta.architecture, bitness: meta.bitness, model: meta.model,
-            platform: meta.platform, platformVersion: meta.platformVersion,
-            uaFullVersion: full,
-            brands: meta.brands,
-            mobile: meta.mobile,
-            fullVersionList: meta.fullVersionList,
-            wow64: meta.wow64
-          });
-        },
-        toJSON: function() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; }
-      };
-      Object.defineProperty(navigator, 'userAgentData', { get: function(){ return uad; }, configurable: true });
-    } catch(e) {}
-    try { Object.defineProperty(navigator, 'platform', { get: function(){ return navPlatform; }, configurable: true }); } catch(e) {}
-    try { Object.defineProperty(navigator, 'deviceMemory', { get: function(){ return ram; }, configurable: true }); } catch(e) {}
-    try { Object.defineProperty(navigator, 'hardwareConcurrency', { get: function(){ return cpu; }, configurable: true }); } catch(e) {}
-    try { Object.defineProperty(navigator, 'webdriver', { get: function(){ return undefined; }, configurable: true }); } catch(e) {}
+
+    var nativeNames = new WeakMap();
+    var origToString = Function.prototype.toString;
+    var maskNative = function(fn, label) {
+      if (typeof fn === 'function') nativeNames.set(fn, 'function ' + (label || '') + '() { [native code] }');
+      return fn;
+    };
+
+    var patchProtoGetter = function(proto, prop, val) {
+      try {
+        var getter = maskNative(function(){ return val; }, 'get ' + prop);
+        Object.defineProperty(proto, prop, { get: getter, enumerable: true, configurable: true });
+      } catch(e) {}
+    };
+
+    if (!hasCdpUa) {
+      try {
+        var uad = {
+          brands: meta.brands,
+          mobile: meta.mobile,
+          platform: meta.platform,
+          model: meta.model,
+          getHighEntropyValues: maskNative(function(hints) {
+            return Promise.resolve({
+              architecture: meta.architecture, bitness: meta.bitness, model: meta.model,
+              platform: meta.platform, platformVersion: meta.platformVersion,
+              uaFullVersion: full,
+              brands: meta.brands,
+              mobile: meta.mobile,
+              fullVersionList: meta.fullVersionList,
+              wow64: meta.wow64
+            });
+          }, 'getHighEntropyValues'),
+          toJSON: maskNative(function() { return { brands: this.brands, mobile: this.mobile, platform: this.platform }; }, 'toJSON')
+        };
+        patchProtoGetter(Navigator.prototype, 'userAgentData', uad);
+      } catch(e) {}
+      patchProtoGetter(Navigator.prototype, 'platform', navPlatform);
+      patchProtoGetter(Navigator.prototype, 'deviceMemory', ram);
+      patchProtoGetter(Navigator.prototype, 'hardwareConcurrency', cpu);
+    }
+
+    if (navigator.webdriver === true) {
+      patchProtoGetter(Navigator.prototype, 'webdriver', false);
+    }
     try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
-    if (dnt) {
-      try { Object.defineProperty(navigator, 'doNotTrack', { get: function(){ return dnt; }, configurable: true }); } catch(e) {}
+    if (!hasCdpUa && dnt) {
+      patchProtoGetter(Navigator.prototype, 'doNotTrack', dnt);
     }
     if (spoofFp) {
       var hash = 2166136261;
@@ -175,23 +197,25 @@ function kernelUaDataPatch(p, { spoofChromeFp = false } = {}) {
       var nG = (((hash >>> 2) & 3) % 3) - 1;
       var nB = (((hash >>> 4) & 3) % 3) - 1;
       var audioBias = ((hash % 97) + 1) * 1e-7;
+      var noisedCanvases = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+      var patchedAudioBufs = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
 
       // 1. WebGL Vendor/Renderer per profile
       if (glVendor || glRenderer) {
         var patchWebGL = function(Proto) {
           if (!Proto || !Proto.prototype || !Proto.prototype.getParameter) return;
           var origGetParam = Proto.prototype.getParameter;
-          Proto.prototype.getParameter = function(param) {
+          Proto.prototype.getParameter = maskNative(function(param) {
             if (param === 37445 && glVendor) return glVendor;
             if (param === 37446 && glRenderer) return glRenderer;
             return origGetParam.apply(this, arguments);
-          };
+          }, 'getParameter');
         };
         try { patchWebGL(window.WebGLRenderingContext); } catch(e) {}
         try { patchWebGL(window.WebGL2RenderingContext); } catch(e) {}
       }
 
-      // 2. Deterministic subtle Canvas 2D noise (visually imperceptible, distinct hash per profile)
+      // 2. Deterministic subtle Canvas 2D noise (zero extra DOM properties)
       try {
         var origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
         var origToDataURL = HTMLCanvasElement.prototype.toDataURL;
@@ -215,40 +239,40 @@ function kernelUaDataPatch(p, { spoofChromeFp = false } = {}) {
             }
           }
         };
-        HTMLCanvasElement.prototype.toDataURL = function() {
+        HTMLCanvasElement.prototype.toDataURL = maskNative(function() {
           try {
-            if (this.width && this.height && this.width <= 512 && this.height <= 512 && !this.__fpNoised) {
-              this.__fpNoised = true;
+            if (this.width && this.height && this.width <= 512 && this.height <= 512 && noisedCanvases && !noisedCanvases.has(this)) {
+              noisedCanvases.add(this);
               applyNoiseToCanvas(this);
             }
           } catch(e) {}
           return origToDataURL.apply(this, arguments);
-        };
-        HTMLCanvasElement.prototype.toBlob = function() {
+        }, 'toDataURL');
+        HTMLCanvasElement.prototype.toBlob = maskNative(function() {
           try {
-            if (this.width && this.height && this.width <= 512 && this.height <= 512 && !this.__fpNoised) {
-              this.__fpNoised = true;
+            if (this.width && this.height && this.width <= 512 && this.height <= 512 && noisedCanvases && !noisedCanvases.has(this)) {
+              noisedCanvases.add(this);
               applyNoiseToCanvas(this);
             }
           } catch(e) {}
           return origToBlob.apply(this, arguments);
-        };
+        }, 'toBlob');
       } catch(e) {}
 
-      // 3. Deterministic subtle AudioContext noise
+      // 3. Deterministic subtle AudioContext noise (zero extra properties)
       try {
         var origGetChannelData = AudioBuffer.prototype.getChannelData;
-        AudioBuffer.prototype.getChannelData = function() {
+        AudioBuffer.prototype.getChannelData = maskNative(function() {
           var ch = origGetChannelData.apply(this, arguments);
-          if (ch && ch.length > 0 && !ch.__fpAudioPatched) {
-            try { Object.defineProperty(ch, '__fpAudioPatched', { value: true }); } catch(e) {}
+          if (ch && ch.length > 0 && patchedAudioBufs && !patchedAudioBufs.has(ch)) {
+            patchedAudioBufs.add(ch);
             var step = Math.max(1, Math.floor(ch.length / 8));
             for (var k = 0; k < ch.length; k += step) {
               ch[k] += audioBias * ((k & 1) ? -1 : 1);
             }
           }
           return ch;
-        };
+        }, 'getChannelData');
       } catch(e) {}
     }
   })();`;
@@ -334,7 +358,10 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     if (connection.page && typeof connection.page.applyEmulation === 'function') {
       await connection.page.applyEmulation(emulationPayload).catch(() => {});
     }
-    await connection.context.addInitScript(kernelUaDataPatch(resolved, { spoofChromeFp: !launched.isSunBrowser }));
+    await connection.context.addInitScript(kernelUaDataPatch(resolved, {
+      spoofChromeFp: false,
+      hasCdpUaOverride: !launched.isSunBrowser
+    }));
     signal?.throwIfAborted();
 
     if (resolved.importCookie && connection.page) {
