@@ -43,6 +43,8 @@
   let isInitialized = false;
   let activeJobId = null;
   let pollTimer = null;
+  let clearedLogOffset = 0;
+  let lastPolledLogCount = 0;
   let cachedReports = [];
   let lastReportSettledCount = -1;
   const consumedItemIndices = new Set();
@@ -562,6 +564,8 @@
       cancelBtn.textContent = 'Cancel';
       cancelBtn.classList.remove('hidden');
     }
+    clearedLogOffset = 0;
+    lastPolledLogCount = 0;
     if ($('fc-live-logs')) $('fc-live-logs').innerHTML = '';
     setStatusBadge('Running', 'running');
     appendLog(`[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile · iPhone' : platform} | Parallel: ${parallel}]...`);
@@ -687,9 +691,12 @@
 
         removeConsumedNumbersFromList(job);
 
-        if ($('fc-live-logs') && Array.isArray(job.logs)) {
-          $('fc-live-logs').innerHTML = '';
-          job.logs.forEach(appendLog);
+        if (Array.isArray(job.logs)) {
+          lastPolledLogCount = job.logs.length;
+          if ($('fc-live-logs')) {
+            $('fc-live-logs').innerHTML = '';
+            job.logs.slice(clearedLogOffset).forEach(appendLog);
+          }
         }
         renderSessionInfo(job);
 
@@ -1421,6 +1428,36 @@
           renderFcReports();
         }
       });
+      $('btn-copy-fc-logs')?.addEventListener('click', async () => {
+        const box = $('fc-live-logs');
+        if (!box) return;
+        const text = Array.from(box.children).map(el => el.textContent || '').filter(Boolean).join('\n');
+        if (!text) {
+          if (window.toast) window.toast('No live logs to copy.', true);
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        if (window.toast) window.toast('Live logs copied!');
+      });
+
+      $('btn-clear-fc-logs')?.addEventListener('click', () => {
+        clearedLogOffset = lastPolledLogCount;
+        const box = $('fc-live-logs');
+        if (box) {
+          box.innerHTML = '<div style="color:#64748b;">Logs cleared.</div>';
+        }
+        if (window.toast) window.toast('Live logs cleared!');
+      });
+
       $('btn-copy-fc-report')?.addEventListener('click', copyFcReports);
       $('btn-download-fc-xlsx')?.addEventListener('click', downloadFcReportsXlsx);
       $('btn-download-fc-report')?.addEventListener('click', downloadFcReportsCsv);

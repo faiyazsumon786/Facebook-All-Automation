@@ -412,14 +412,18 @@ async function probeStickyProxySupport(parsedProxy, log) {
     return { enabled: true, sample: stickyRes };
   }
   const errMsg = String(stickyRes?.error || '');
-  // If sticky failed with explicit auth / connect rejection, verify original proxy works and fall back cleanly
-  const origRes = await inspectProxyLocation(parsedProxy).catch(err => ({ ok: false, error: err.message }));
-  if (origRes && origRes.ok) {
-    log(`⚠️ Proxy rejected "-session-" tag (${errMsg || 'not supported'}) — using original proxy (${origRes.ip || '?'} · ${origRes.countryCode || '?'})`);
-    return { enabled: false, reason: errMsg || 'Provider rejected -session- tag' };
+  // Only disable sticky sessions if the original non-sticky proxy works AND sticky specifically got an auth/syntax rejection.
+  // Never silently downgrade to rotating IPs on a transient ipwho.is timeout (that causes mid-signup IP swaps -> checkpoints).
+  const isExplicitRejection = /407|auth|invalid|reject|forbidden|denied/i.test(errMsg);
+  if (isExplicitRejection) {
+    const origRes = await inspectProxyLocation(parsedProxy).catch(err => ({ ok: false, error: err.message }));
+    if (origRes && origRes.ok) {
+      log(`⚠️ Proxy rejected "-session-" tag (${errMsg}) — using original proxy (${origRes.ip || '?'} · ${origRes.countryCode || '?'})`);
+      return { enabled: false, reason: errMsg || 'Provider rejected -session- tag' };
+    }
   }
-  log(`⚠️ Live proxy probe skipped (${errMsg || origRes?.error || 'timeout'}) — using original proxy configuration`);
-  return { enabled: false, reason: errMsg || 'Live probe unavailable' };
+  log(`⚠️ Sticky probe unavailable (${errMsg || 'timeout'}) — keeping -session- active to lock 1 IP per browser`);
+  return { enabled: true, reason: errMsg || 'Probe timeout fallback kept sticky' };
 }
 
 function logJob(job, msg) {
@@ -803,6 +807,8 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
       await page.waitForTimeout(700);
       const afterOkName = await locateNameInputs(page);
       if (!afterOkName || !afterOkName.found) {
+        await page.evaluate('window.onbeforeunload = null; window.addEventListener("beforeunload", function(e){ e.stopImmediatePropagation(); }, true);', 1500).catch(() => {});
+        await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 1500).catch(() => {});
         await page.goto(signupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
         await page.waitForTimeout(800);
       }
@@ -1734,6 +1740,7 @@ async function waitAndFillOtp(page, job, log) {
         job.failStage = 'Signup Error';
         job.failReason = 'Facebook returned error page ("Sorry, something went wrong." on /error).';
         job.hitFormError = true;
+        job.hitRateLimit = true;
         log(`⛔ [Signup Error] ${job.failReason}`);
         return false;
       }
@@ -1838,6 +1845,9 @@ async function waitAndFillOtp(page, job, log) {
       }
       if (formErrorStreak >= 4) {
         job.hitFormError = true;
+        if (!/phone|mobile|number|recently used|different account|already in use|already registered|already an account|associated|name policies|password must/i.test(formErrorLogged)) {
+          job.hitRateLimit = true;
+        }
         return false;
       }
       await page.waitForTimeout(1000);
@@ -1866,7 +1876,15 @@ async function waitAndFillOtp(page, job, log) {
         job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
         log('⛔ Facebook Checkpoint / Captcha detected — verifying before closing browser...');
       }
-      if (captchaStreak >= 5) {
+      if (captchaStreak >= 3) {
+        const { uid: preOtpUid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
+        if (!preOtpUid && !job.otpSubmitted) {
+          job.failStage = 'Pre-OTP Checkpoint';
+          job.failReason = 'IP blocked by Facebook security/captcha before OTP or account creation.';
+          job.hitFormError = true;
+          job.hitRateLimit = true;
+          return false;
+        }
         job.hitCheckpoint = true;
         return false;
       }
@@ -1932,6 +1950,7 @@ async function waitAndFillOtp(page, job, log) {
           await page.waitForTimeout(300);
           const otpOk = await fillNameFieldHuman(page, 'otp', currentOtp);
           if (otpOk) {
+            job.otpSubmitted = true;
             await page.waitForTimeout(450);
             const clickedBtn = await clickButtonByTexts(page, ['continue', 'confirm', 'submit', 'next'], ['continue', 'confirm', 'submit']);
             log(`✅ OTP "${currentOtp}" entered${clickedBtn ? ` & clicked "${clickedBtn}"` : ''}! Waiting for Facebook confirmation to finish...`);
@@ -2290,7 +2309,7 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
   return { x, y, width, height };
 }
 
-async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true } = {}) {
+async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true, preOtpRetryCount = 0, maxPreOtpRetries = 1 } = {}) {
   const {
     platform = 'Windows',
     limitedMode = false,
@@ -2319,6 +2338,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   let page = null;
   let finalName = '';
   let keepProfile = false;
+  let otpSubmitted = false;
 
   try {
     item.state = 'running';
@@ -2456,6 +2476,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     connection = await connectOverCDP(session.cdpPort);
     page = connection.page || await connection.context.newPage();
 
+    if (page?.session) {
+      await page.session.send('Page.enable', {}, 3000).catch(() => {});
+      page.session.on('Page.javascriptDialogOpening', () => {
+        page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 2000).catch(() => {});
+      });
+    }
+
     await page.forceActive().catch(() => {});
     if (tileBounds && typeof page.setWindowBounds === 'function') {
       await page.setWindowBounds({
@@ -2471,7 +2498,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     if (warmupFirst !== false) {
       log(`Pre-warming browser cookies & history (${warmSite.replace(/^https?:\/\//, '').split('/')[0]})...`);
-      await page.waitForTimeout(650 + Math.floor(Math.random() * 450));
+      await page.waitForTimeout(900 + Math.floor(Math.random() * 500));
       await page.evaluate(() => { try { window.scrollBy(0, 140); } catch {} }).catch(() => {});
       if (typeof page.mouseMove === 'function') {
         await page.mouseMove(280 + Math.floor(Math.random() * 260), 220 + Math.floor(Math.random() * 180)).catch(() => {});
@@ -2480,7 +2507,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       if (limitedMode) {
         log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
         await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(450);
+        await page.waitForTimeout(600);
       } else {
         log('Warming up facebook.com homepage (building unique datr cookie & session)...');
         await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
@@ -2539,7 +2566,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       return;
     }
 
-    // 5-11. Signup Form, Wizard & OTP Submission (supports 1 in-browser OK retry + 1 fresh-browser retry with new name)
+    // 5-11. Signup Form, Wizard & OTP Submission (auto-rotates IP in fresh browser on any pre-OTP block/rate-limit)
     const cleanPhone = String(item.phone || '').trim();
     const cleanPassword = String(password || '');
     let phoneOk = false;
@@ -2549,8 +2576,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     let featureLimitRetryUsed = false;
 
     const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false } = {}) => {
-      if (allowRetryRateLimit && allowFreshBrowserRetry && !job.controller.signal.aborted && !job.stopRequested) {
-        log(`🔄 Rate limit ("We limit how often...") persisted — closing browser "${finalName}" and retrying with SAME number (${cleanPhone || 'N/A'}) + NEW random name in a fresh browser...`);
+      if (allowRetryRateLimit && allowFreshBrowserRetry && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
+        log(`🔄 [${stage}] Pre-OTP issue ("${reason}") — OTP unused! Closing browser "${finalName}" and retrying with NEW IP + NEW name (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
+        await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+        page = null;
+        connection = null;
         return 'fresh_retry_rate_limit';
       }
       await handleFatalFailureAndClose({
@@ -2577,7 +2607,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         await page.waitForTimeout(700);
         const postOkName = await locateNameInputs(page);
         if (!postOkName || !postOkName.found) {
-          // Clicking "OK" mid-wizard often leaves /reg/ on Phone/Gender instead of Name — reload fresh signup URL immediately instead of waiting 45s.
+          // Clicking "OK" mid-wizard often leaves /reg/ on Phone/Gender instead of Name — clear beforeunload & reload fresh signup URL immediately.
+          await page.evaluate('window.onbeforeunload = null; window.addEventListener("beforeunload", function(e){ e.stopImmediatePropagation(); }, true);', 1500).catch(() => {});
+          await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 1500).catch(() => {});
           await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
           await page.waitForTimeout(800);
         }
@@ -2594,10 +2626,10 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
       }
       if (!located || !located.found) {
-        if (featureLimitRetryUsed) {
+        if (featureLimitRetryUsed || (allowFreshBrowserRetry && parsedProxy)) {
           const resOutcome = await triggerFatalOrFreshRetry(
             'Signup Form',
-            'Signup form fields did not reload cleanly after rate-limit OK retry.',
+            'Signup form fields did not load cleanly on this IP.',
             { allowRetryRateLimit: true }
           );
           return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
@@ -2627,7 +2659,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
       for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
         const flPre = await handleFeatureLimitScreen(page, log);
-        if (flPre === 'dismissed' && !featureLimitRetryUsed) {
+        if (flPre === 'dismissed' && !featureLimitRetryUsed && !parsedProxy) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
@@ -2635,7 +2667,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         if (flPre !== 'none') {
           const resOutcome = await triggerFatalOrFreshRetry(
             'Signup Form',
-            'Facebook rate limit ("We limit how often you can post, comment or do other things...") failed during signup steps.',
+            'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
             { allowRetryRateLimit: true }
           );
           return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
@@ -2757,7 +2789,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         const flMid = await handleFeatureLimitScreen(page, log);
-        if (flMid === 'dismissed' && !featureLimitRetryUsed) {
+        if (flMid === 'dismissed' && !featureLimitRetryUsed && !parsedProxy) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
@@ -2765,7 +2797,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         if (flMid !== 'none') {
           const resOutcome = await triggerFatalOrFreshRetry(
             'Signup Form',
-            'Facebook rate limit ("We limit how often you can post, comment or do other things...") failed during signup steps.',
+            'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
             { allowRetryRateLimit: true }
           );
           return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
@@ -2777,13 +2809,22 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           return m ? m[0] : '';
         })()`).catch(() => '');
         if (mobileErr) {
+          const isTransientPreOtpErr = /something went wrong|an error occurred|too many attempts|please try again|unable to create|can't create/i.test(mobileErr);
+          if (isTransientPreOtpErr && allowFreshBrowserRetry) {
+            const resOutcome = await triggerFatalOrFreshRetry(
+              'Signup Form',
+              `Mobile signup notice ("${mobileErr}") before OTP.`,
+              { allowRetryRateLimit: true }
+            );
+            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          }
           await handleFatalFailureAndClose({
             item,
             job,
             cleanPhone,
             finalName,
             uid: '',
-            stage: /something went wrong|an error occurred|too many attempts|please try again/i.test(mobileErr) ? 'Signup Form' : 'Number Rejected',
+            stage: isTransientPreOtpErr ? 'Signup Form' : 'Number Rejected',
             reason: `Mobile signup notice ("${mobileErr}") before password step.`,
             page,
             connection,
@@ -2796,13 +2837,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         let nextBtn = null;
-        for (let t = 0; t < 2 && !nextBtn; t++) {
+        for (let t = 0; t < 5 && !nextBtn; t++) {
           nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
-          if (!nextBtn) await page.waitForTimeout(350);
+          if (!nextBtn) await page.waitForTimeout(500);
         }
         if (!nextBtn) break;
         log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-        await page.waitForTimeout(950);
+        await page.waitForTimeout(1150);
         await dismissCookieBanner(page);
       }
 
@@ -2833,9 +2874,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           await page.waitForTimeout(2500);
           const otpProxyJob = {
             controller: job.controller,
-            canRetryFeatureLimit: !featureLimitRetryUsed,
+            canRetryFeatureLimit: !featureLimitRetryUsed && !parsedProxy,
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
+            get otpSubmitted() { return otpSubmitted; },
+            set otpSubmitted(v) { otpSubmitted = !!v; },
             set failStage(v) { item.failStage = v; },
             get failStage() { return item.failStage; },
             set failReason(v) { item.failReason = v; },
@@ -2869,7 +2912,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           item.failStage = 'Signup Form';
           item.failReason = 'Could not find Submit / Sign Up button on signup page.';
           log('⚠️ Could not find Submit button automatically.');
-          if (featureLimitRetryUsed && cleanPhone) {
+          if ((featureLimitRetryUsed || allowFreshBrowserRetry) && cleanPhone) {
             const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
             return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
           }
@@ -2880,7 +2923,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           item.failReason = !phoneOk
             ? 'Phone number input field was not found on signup form.'
             : 'Signup wizard stalled before password step (e.g. stuck on Phone / Gender step).';
-          if (featureLimitRetryUsed) {
+          if (featureLimitRetryUsed || allowFreshBrowserRetry) {
             const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
             return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
           }
@@ -3295,8 +3338,15 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     item.state = 'completed';
     job.completed++;
   } catch (err) {
-    log(`❌ Error: ${err.message}`);
     const isCancel = job.controller.signal.aborted || /cancelled/i.test(err.message);
+    if (!isCancel && !otpSubmitted && !item.uid && allowFreshBrowserRetry && /proxy|tunnel|ERR_|timed out|First name|Last name|signup|CDP/i.test(String(err?.message || ''))) {
+      log(`🔄 Pre-OTP error (${err.message}) — OTP unused! Closing browser "${finalName}" and retrying with NEW IP + NEW name (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
+      await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+      page = null;
+      connection = null;
+      return 'fresh_retry_rate_limit';
+    }
+    log(`❌ Error: ${err.message}`);
     item.state = isCancel ? 'cancelled' : 'failed';
     item.error = err.message;
     if (!isCancel) job.failed++;
@@ -3367,30 +3417,34 @@ async function executeFbCreatorJob(job) {
       while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
         const current = items[cursor++];
         if (!current) break;
-        const outcome = await runSingleAccountItem(job, current, parsedProxy, {
-          slotIndex,
-          parallelSlots: limit,
-          stickySessionsEnabled,
-          allowFreshBrowserRetry: true
-        });
-        if (outcome === 'fresh_retry_rate_limit') {
-          if (!job.stopRequested && !job.controller.signal.aborted) {
+        const maxPreOtpRetries = parsedProxy ? 3 : 1;
+        for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+          if (job.stopRequested || job.controller.signal.aborted) {
+            if (ipAttempt > 0) {
+              current.state = 'cancelled';
+              current.error = 'Cancelled before fresh-browser retry.';
+            }
+            break;
+          }
+          if (ipAttempt > 0) {
             current.state = 'queued';
             current.profileName = null;
             current.uid = null;
             current.failStage = null;
             current.failReason = null;
             current.error = null;
-            await new Promise(r => setTimeout(r, 1200));
-            await runSingleAccountItem(job, current, parsedProxy, {
-              slotIndex,
-              parallelSlots: limit,
-              stickySessionsEnabled,
-              allowFreshBrowserRetry: false
-            });
-          } else {
-            current.state = 'cancelled';
-            current.error = 'Cancelled before fresh-browser retry.';
+            await new Promise(r => setTimeout(r, 900));
+          }
+          const outcome = await runSingleAccountItem(job, current, parsedProxy, {
+            slotIndex,
+            parallelSlots: limit,
+            stickySessionsEnabled,
+            allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
+            preOtpRetryCount: ipAttempt,
+            maxPreOtpRetries
+          });
+          if (outcome !== 'fresh_retry_rate_limit') {
+            break;
           }
         }
       }

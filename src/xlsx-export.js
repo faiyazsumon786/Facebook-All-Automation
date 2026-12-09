@@ -348,11 +348,29 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
     { header: 'Profile', width: 20, style: 3 },
     { header: 'Created At', width: 22, style: 3 }
   ];
+  const without2faColumns = [
+    { header: 'Number', width: 18, style: 2 },
+    { header: 'UID', width: 22, style: 2 },
+    { header: 'Pass', width: 18, style: 3 },
+    { header: 'Cookies', width: 64, style: 5 },
+    { header: 'Page', width: 22, style: 3 },
+    { header: 'Profile', width: 20, style: 3 },
+    { header: 'Created At', width: 22, style: 3 }
+  ];
   const mapAccountRow = (a) => [
     a.number || '',
     a.uid || '',
     a.pass || '',
     a.twoFactor || '',
+    a.cookies || '',
+    a.page || a.pageStatus || 'No Create',
+    a.profileName || '',
+    a.createdAt || ''
+  ];
+  const mapWithout2faRow = (a) => [
+    a.number || '',
+    a.uid || '',
+    a.pass || '',
     a.cookies || '',
     a.page || a.pageStatus || 'No Create',
     a.profileName || '',
@@ -392,8 +410,8 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
     {
       name: 'Without 2FA',
       headerStyle: 1,
-      columns: accountColumns,
-      rows: without2fa.map(mapAccountRow)
+      columns: without2faColumns,
+      rows: without2fa.map(mapWithout2faRow)
     },
     {
       name: 'Checkpoint Id',

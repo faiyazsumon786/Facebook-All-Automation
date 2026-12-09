@@ -66,17 +66,48 @@ function getOrCreateTargetSheet_(ss, candidates, createName, headers, headerBg) 
   return ensureHeaders_(tab, headers, headerBg);
 }
 
+function normalizeHeaderKey_(h) {
+  var k = String(h || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  if (k === "number" || k === "phone" || k === "mobile") return "number";
+  if (k === "uid" || k === "userid") return "uid";
+  if (k === "pass" || k === "password") return "pass";
+  if (k === "2fa" || k === "twofa" || k === "twofactor") return "2fa";
+  if (k === "cookies" || k === "cookie") return "cookies";
+  if (k === "profile" || k === "profilename") return "profile";
+  if (k === "createdat" || k === "createdate" || k === "date") return "createdat";
+  if (k === "page" || k === "pagestatus") return "page";
+  return k;
+}
+
+function getHeaderMap_(sheet) {
+  var lastCol = sheet ? sheet.getLastColumn() : 0;
+  var map = {};
+  if (!sheet || lastCol < 1 || sheet.getLastRow() < 1) return { map: map, count: 0 };
+  var row1 = sheet.getRange(1, 1, 1, lastCol).getValues()[0];
+  var count = 0;
+  for (var i = 0; i < row1.length; i++) {
+    var key = normalizeHeaderKey_(row1[i]);
+    if (String(row1[i] || "").trim()) count = i + 1;
+    if (key && !map[key]) map[key] = i + 1;
+  }
+  return { map: map, count: count };
+}
+
 function deleteMatchingRowsFromSheet_(sheet, targetUid, targetProfile, targetNum) {
   if (!sheet) return 0;
   var deleted = 0;
   var lastRow = sheet.getLastRow();
   if (lastRow >= 2 && (targetUid || targetProfile || targetNum)) {
-    var colsToRead = Math.min(6, Math.max(2, sheet.getLastColumn()));
+    var hdr = getHeaderMap_(sheet);
+    var numIdx = (hdr.map.number || 1) - 1;
+    var uidIdx = (hdr.map.uid || 2) - 1;
+    var profIdx = (hdr.map.profile || 6) - 1;
+    var colsToRead = Math.max(2, hdr.count || sheet.getLastColumn(), uidIdx + 1, profIdx + 1);
     var values = sheet.getRange(2, 1, lastRow - 1, colsToRead).getValues();
     for (var r = values.length - 1; r >= 0; r--) {
-      var rowNum = String(values[r][0] || "").trim();
-      var rowUid = String(values[r][1] || "").trim();
-      var rowProf = colsToRead >= 6 ? String(values[r][5] || "").trim() : "";
+      var rowNum = String(values[r][numIdx] || "").trim();
+      var rowUid = String(values[r][uidIdx] || "").trim();
+      var rowProf = String(values[r][profIdx] || "").trim();
       if ((targetUid && rowUid === targetUid) ||
           (targetProfile && rowProf === targetProfile) ||
           (!targetUid && !targetProfile && targetNum && rowNum === targetNum)) {
@@ -121,7 +152,8 @@ function doPost(e) {
       throw new Error("Script is not attached to any Google Sheet! Open your Sheet -> Extensions -> Apps Script.");
     }
     var action = String(payload.action || "").toLowerCase();
-    var accountHeaders = ["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"];
+    var accountHeadersWith2fa = ["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"];
+    var accountHeadersNo2fa = ["Number", "UID", "Pass", "Cookies", "Profile", "Created At", "Page"];
     var reportHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Stage", "Reason", "Profile", "Time"];
 
     if (action === "delete") {
@@ -189,13 +221,16 @@ function doPost(e) {
     var no2faTab = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
     var targetSheet;
     if (isWithout2fa) {
-      targetSheet = getOrCreateTargetSheet_(ss, ["Without 2FA", "Without 2fa", "No 2FA"], "Without 2FA", accountHeaders, "#0f766e");
+      targetSheet = getOrCreateTargetSheet_(ss, ["Without 2FA", "Without 2fa", "No 2FA"], "Without 2FA", accountHeadersNo2fa, "#0f766e");
     } else {
       targetSheet = createTab;
-      ensureHeaders_(targetSheet, accountHeaders, "#1e293b");
+      ensureHeaders_(targetSheet, accountHeadersWith2fa, "#1e293b");
     }
-    if (targetSheet.getLastRow() >= 1 && targetSheet.getLastColumn() >= 8 && !targetSheet.getRange(1, 8).getValue()) {
-      targetSheet.getRange(1, 8).setValue("Page").setFontWeight("bold");
+    var hdrInfo = getHeaderMap_(targetSheet);
+    if (!hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
+      var pageCol = hdrInfo.count + 1;
+      targetSheet.getRange(1, pageCol).setValue("Page").setFontWeight("bold");
+      hdrInfo = getHeaderMap_(targetSheet);
     }
 
     var accUid = String(payload.uid || "").trim();
@@ -205,21 +240,35 @@ function doPost(e) {
       deleteMatchingRowsFromSheet_(no2faTab, accUid, accProfile, "");
     }
 
-    var existingAccRow = accUid ? findRowByValue_(targetSheet, 2, accUid) : -1;
+    var uidCol = hdrInfo.map.uid || 2;
+    var profCol = hdrInfo.map.profile || (isWithout2fa ? 5 : 6);
+    var existingAccRow = accUid ? findRowByValue_(targetSheet, uidCol, accUid) : -1;
     if (existingAccRow < 2 && accProfile) {
-      existingAccRow = findRowByValue_(targetSheet, 6, accProfile);
+      existingAccRow = findRowByValue_(targetSheet, profCol, accProfile);
     }
 
-    var accRow = [
-      String(payload.number || ""),
-      accUid,
-      String(payload.pass || ""),
-      twoFaVal,
-      String(payload.cookies || ""),
-      accProfile,
-      String(payload.createdAt || new Date().toISOString()),
-      String(payload.page || payload.pageStatus || "No Create")
-    ];
+    var fieldMap = {
+      number: String(payload.number || ""),
+      uid: accUid,
+      pass: String(payload.pass || ""),
+      "2fa": twoFaVal,
+      cookies: String(payload.cookies || ""),
+      profile: accProfile,
+      createdat: String(payload.createdAt || new Date().toISOString()),
+      page: String(payload.page || payload.pageStatus || "No Create")
+    };
+    var accRow = [];
+    if (hdrInfo.count > 0) {
+      var row1Vals = targetSheet.getRange(1, 1, 1, hdrInfo.count).getValues()[0];
+      for (var c = 0; c < row1Vals.length; c++) {
+        var normKey = normalizeHeaderKey_(row1Vals[c]);
+        accRow.push(Object.prototype.hasOwnProperty.call(fieldMap, normKey) ? fieldMap[normKey] : "");
+      }
+    } else {
+      accRow = isWithout2fa
+        ? [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page]
+        : [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap["2fa"], fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page];
+    }
     var accSaved = upsertRow_(targetSheet, existingAccRow, accRow);
 
     return ContentService

@@ -157,6 +157,7 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
     var patchProtoGetter = function(proto, prop, val) {
       try {
         var getter = maskNative(function(){ return val; }, 'get ' + prop);
+        try { Object.defineProperty(getter, 'name', { value: 'get ' + prop, configurable: true }); } catch(e) {}
         Object.defineProperty(proto, prop, { get: getter, enumerable: true, configurable: true });
       } catch(e) {}
     };
@@ -190,21 +191,45 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
     patchProtoGetter(Navigator.prototype, 'hardwareConcurrency', cpu);
     if (isIosSafari) {
       patchProtoGetter(Navigator.prototype, 'vendor', 'Apple Computer, Inc.');
-      patchProtoGetter(Navigator.prototype, 'deviceMemory', undefined);
-      patchProtoGetter(Navigator.prototype, 'userAgentData', undefined);
+      try { if (!delete Navigator.prototype.deviceMemory) patchProtoGetter(Navigator.prototype, 'deviceMemory', undefined); } catch(e) { patchProtoGetter(Navigator.prototype, 'deviceMemory', undefined); }
+      try { if (!delete Navigator.prototype.userAgentData) patchProtoGetter(Navigator.prototype, 'userAgentData', undefined); } catch(e) { patchProtoGetter(Navigator.prototype, 'userAgentData', undefined); }
+      try { if (!delete Navigator.prototype.connection) patchProtoGetter(Navigator.prototype, 'connection', undefined); } catch(e) {}
       try {
-        Object.defineProperty(window, 'chrome', {
-          get: maskNative(function(){ return undefined; }, 'get chrome'),
-          configurable: true
+        var emptyPlugins = Object.create(PluginArray.prototype);
+        Object.defineProperties(emptyPlugins, {
+          length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
+          item: { value: maskNative(function(){ return null; }, 'item'), configurable: true },
+          namedItem: { value: maskNative(function(){ return null; }, 'namedItem'), configurable: true },
+          refresh: { value: maskNative(function(){}, 'refresh'), configurable: true }
         });
+        emptyPlugins[Symbol.iterator] = function() { return { next: function() { return { done: true, value: undefined }; } }; };
+        patchProtoGetter(Navigator.prototype, 'plugins', emptyPlugins);
+        var emptyMimes = Object.create(MimeTypeArray.prototype);
+        Object.defineProperties(emptyMimes, {
+          length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
+          item: { value: maskNative(function(){ return null; }, 'item'), configurable: true },
+          namedItem: { value: maskNative(function(){ return null; }, 'namedItem'), configurable: true }
+        });
+        emptyMimes[Symbol.iterator] = function() { return { next: function() { return { done: true, value: undefined }; } }; };
+        patchProtoGetter(Navigator.prototype, 'mimeTypes', emptyMimes);
+      } catch(e) {}
+      try {
+        if (!delete window.chrome) {
+          Object.defineProperty(window, 'chrome', {
+            get: maskNative(function(){ return undefined; }, 'get chrome'),
+            configurable: true
+          });
+        }
       } catch(e) { try { window.chrome = undefined; } catch(e2) {} }
     } else {
       patchProtoGetter(Navigator.prototype, 'deviceMemory', ram);
       try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     }
 
-    // Always mask navigator.webdriver cleanly without triggering Chrome's unsupported CLI flag banner
-    patchProtoGetter(Navigator.prototype, 'webdriver', false);
+    // Leave native Blink C++ webdriver getter untouched when already false; only mask if true
+    if (navigator.webdriver === true) {
+      patchProtoGetter(Navigator.prototype, 'webdriver', false);
+    }
     if (!hasCdpUa && dnt) {
       patchProtoGetter(Navigator.prototype, 'doNotTrack', dnt);
     }
