@@ -627,6 +627,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     ...(!profile.windowPosition ? ['--window-position=0,0'] : []),
     '--disable-renderer-accessibility',
     '--disable-legacy-window',
+    '--disable-blink-features=AutomationControlled',
     '--fake-variations-channel=stable',
     '--variations-server-url=https://clientservices.googleapis.com/chrome-variations/seed',
     '--component-updater=initial-delay=6e5',

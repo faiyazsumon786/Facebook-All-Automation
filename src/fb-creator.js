@@ -798,7 +798,12 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL) {
       return { found: false, rateLimited: true };
     }
     if (flState === 'dismissed') {
-      await page.waitForTimeout(600);
+      await page.waitForTimeout(700);
+      const afterOkName = await locateNameInputs(page);
+      if (!afterOkName || !afterOkName.found) {
+        await page.goto(signupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(800);
+      }
     }
 
     const located = await locateNameInputs(page);
@@ -1391,7 +1396,7 @@ async function verifyCreatedSessionOnHomepage(page, log) {
       return { status: 'checkpoint', uid: uid || '' };
     }
     const isSaveDevice = /\/login\/save-device/i.test(cur.url);
-    const stillRejected = !isSaveDevice && /confirmemail|\/confirm_?code|\/verify|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
+    const stillRejected = !isSaveDevice && /confirmemail|\/confirm_?code|\/verify|\/caa\/reg\/confirmation|\/confirmation|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
     if (uid && /^\d+$/.test(uid) && cur.url.includes('facebook.com') && !isSaveDevice && !stillRejected) {
       cleanHits++;
       if (cleanHits >= 2) {
@@ -1421,6 +1426,7 @@ async function waitAndFillOtp(page, job, log) {
   let lastWhatsappClickAt = 0;
   let errorPageRetries = 0;
   let errorPageStreak = 0;
+  let loggedInBypassStreak = 0;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -1449,8 +1455,13 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes('we sent a code') ||
         lower.includes('enter the 5-digit') ||
         lower.includes('enter the 6-digit') ||
-        lower.includes('fb-') ||
+        (lower.includes('fb-') && (lower.includes('code') || lower.includes('confirm'))) ||
         lower.includes('check your sms');
+
+      const isHomeFeed = !hasOtpField && (
+        (lower.includes("what's on your mind") && lower.includes('create story')) ||
+        (/\\/\\/(m|www|web)\\.facebook\\.com\\/?(?:home\\.php)?(?:\\?|$)/i.test(url) && lower.includes("what's on your mind"))
+      );
 
       const isCaptcha =
         lower.includes("confirm you're human") ||
@@ -1476,7 +1487,7 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes('save your login info')
       );
 
-      const isNuxSkip = !isCaptcha && !isFeatureLimit && !isSaveDevice && (
+      const isNuxSkip = !isCaptcha && !isFeatureLimit && !isSaveDevice && !isHomeFeed && (
         lower.includes('add a profile picture') ||
         lower.includes('turn on notifications') ||
         lower.includes('find your friends') ||
@@ -1484,7 +1495,7 @@ async function waitAndFillOtp(page, job, log) {
       );
 
       const isConfirmScreen =
-        !isCaptcha && !isSaveDevice && !isFeatureLimit && !isNuxSkip && (
+        !isCaptcha && !isSaveDevice && !isFeatureLimit && !isNuxSkip && !isHomeFeed && (
           /confirm|code|checkpoint|verify/i.test(pathOnly) ||
           hasOtpWords ||
           hasOtpField
@@ -1644,10 +1655,11 @@ async function waitAndFillOtp(page, job, log) {
         bodyLowerAll.includes('terms and privacy policy')
       );
 
-      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice, isFeatureLimit, isNuxSkip };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false, isFeatureLimit: false, isNuxSkip: false }));
+      return { url, lower: lower.slice(0, 4000), bodyLen: bodyText.length, isHomeFeed, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice, isFeatureLimit, isNuxSkip };
+    })()`).catch(() => ({ url: '', lower: '', bodyLen: 0, isHomeFeed: false, isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false, isFeatureLimit: false, isNuxSkip: false }));
 
     if (screenState.isSaveDevice) {
+      loggedInBypassStreak = 0;
       await dismissSaveDeviceWithNotNow(page, log);
       stuckOnRegStreak = 0;
       formErrorStreak = 0;
@@ -1655,6 +1667,7 @@ async function waitAndFillOtp(page, job, log) {
     }
 
     if (screenState.isNuxSkip) {
+      loggedInBypassStreak = 0;
       await dismissOnboardingNux(page, log);
       await page.waitForTimeout(900);
       const postNux = await page.evaluate(() => ({
@@ -1930,10 +1943,11 @@ async function waitAndFillOtp(page, job, log) {
               const postState = await page.evaluate(`(() => {
                 const u = location.href;
                 const txt = (document.body?.innerText || '').toLowerCase();
-                const stillOnConfirm = /confirmemail|\\/confirm_?code|\\/verify/i.test(u) ||
+                const stillOnConfirm = /confirmemail|\\/confirm_?code|\\/verify|\\/caa\\/reg\\/confirmation|\\/confirmation/i.test(u) ||
                   txt.includes('enter the confirmation code') ||
                   txt.includes('to confirm your account') ||
-                  txt.includes('enter the 5-digit code');
+                  txt.includes('enter the 5-digit code') ||
+                  txt.includes('enter the 6-digit code');
                 const numRejectedRe = /recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|cannot create/i;
                 let numberErrText = '';
                 if (numRejectedRe.test(txt)) {
@@ -1949,37 +1963,44 @@ async function waitAndFillOtp(page, job, log) {
                 }
                 const hasOtpError =
                   txt.includes("doesn't match") ||
+                  txt.includes('does not match') ||
                   txt.includes('is invalid') ||
                   txt.includes('has expired') ||
                   txt.includes('invalid code') ||
+                  txt.includes('invalid confirmation code') ||
                   txt.includes('incorrect code') ||
+                  txt.includes('incorrect confirmation code') ||
+                  txt.includes('code is incorrect') ||
+                  txt.includes('code is invalid') ||
+                  txt.includes('code has expired') ||
+                  txt.includes('wrong code') ||
+                  txt.includes('wrong confirmation code') ||
                   txt.includes("isn't valid") ||
+                  txt.includes('is not valid') ||
                   txt.includes('try again');
                 return { u, stillOnConfirm, hasOtpError, numberErrText };
               })()`).catch(() => ({ u: '', stillOnConfirm: true, hasOtpError: false, numberErrText: '' }));
 
               if (postState.numberErrText || postState.hasOtpError) {
                 const isNumReject = !!postState.numberErrText;
-                const noticeLabel = isNumReject
-                  ? `"${postState.numberErrText}"`
-                  : `OTP "${currentOtp}" invalid/expired`;
-                log(`⚠️ Facebook showed ${noticeLabel} on confirmemail — checking if account actually created...`);
-
-                const verified = await verifyCreatedSessionOnHomepage(page, log);
-                if (verified.status === 'created') {
-                  log(`✅ Confirmed: ID WAS created (UID: ${verified.uid})! Continuing automatically...`);
-                  return true;
-                }
-                if (verified.status === 'checkpoint') {
-                  job.failStage = 'Checkpoint';
-                  job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
-                  job.hitCheckpoint = true;
-                  return false;
+                if (isNumReject) {
+                  log(`⚠️ Facebook showed "${postState.numberErrText}" on confirmemail — checking if account actually created...`);
+                  const verified = await verifyCreatedSessionOnHomepage(page, log);
+                  if (verified.status === 'created') {
+                    log(`✅ Confirmed: ID WAS created (UID: ${verified.uid})! Continuing automatically...`);
+                    return true;
+                  }
+                  if (verified.status === 'checkpoint') {
+                    job.failStage = 'Checkpoint';
+                    job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+                    job.hitCheckpoint = true;
+                    return false;
+                  }
                 }
                 job.failStage = isNumReject ? 'Number Rejected' : 'OTP Invalid / Expired';
                 job.failReason = isNumReject
                   ? postState.numberErrText
-                  : `OTP "${currentOtp}" is invalid or has expired.`;
+                  : `OTP "${currentOtp}" is invalid, incorrect, or has expired.`;
                 job.hitFormError = true;
                 log(`⛔ Account was NOT created (${job.failReason}) — closing browser...`);
                 return false;
@@ -2017,6 +2038,36 @@ async function waitAndFillOtp(page, job, log) {
           }
         }
       }
+    }
+
+    const canCheckDirectLogin =
+      !screenState.isFeatureLimit &&
+      !screenState.isErrorPage &&
+      !screenState.isWhatsAppDeliveryPrompt &&
+      !screenState.hasMobileConsentPrompt &&
+      !screenState.formError &&
+      !screenState.isOnRegForm &&
+      !screenState.isCaptcha &&
+      !screenState.isConfirmScreen &&
+      !screenState.hasVisibleBusy &&
+      screenState.bodyLen >= 20 &&
+      screenState.url.includes('facebook.com') &&
+      !isCheckpointState(screenState.url, screenState.lower) &&
+      !/\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)|confirmemail|\/confirm_?code|\/verify|\/caa\/reg\/confirmation|\/confirmation|\/error(\/|\?|$)|error\.php/i.test(screenState.url);
+
+    if (canCheckDirectLogin) {
+      const { uid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
+      if (uid && /^\d+$/.test(uid)) {
+        loggedInBypassStreak++;
+        if (loggedInBypassStreak >= 3) {
+          log(`✅ Account confirmed directly on Facebook (skipped OTP prompt, UID: ${uid}) — continuing...`);
+          return true;
+        }
+      } else {
+        loggedInBypassStreak = 0;
+      }
+    } else {
+      loggedInBypassStreak = 0;
     }
 
     await page.waitForTimeout(1000);
@@ -2354,10 +2405,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     if (isMobileIphone) {
       const winW = tileBounds?.width || 504;
       const winH = tileBounds?.height || 860;
+      const devDpr = Number(profile.dpr || 3);
+      const [rw, rh] = String(profile.screenResolution || '1170_2532').split('_').map(Number);
+      const devW = rw > 0 ? Math.round(rw / devDpr) : 390;
+      const devH = rh > 0 ? Math.round(rh / devDpr) : 844;
       profile.mobileDeviceMetrics = {
-        width: Math.min(484, Math.max(390, winW - 18)),
-        height: Math.min(820, Math.max(600, winH - 120)),
-        deviceScaleFactor: 3,
+        width: Math.min(devW, Math.max(390, winW - 18)),
+        height: Math.min(devH, Math.max(660, winH - 120)),
+        screenWidth: devW,
+        screenHeight: devH,
+        deviceScaleFactor: devDpr,
         mobile: true
       };
       try { fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2)); } catch {}
@@ -2515,11 +2572,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       if (signupAttempt > 0) {
         log('🔄 Re-filling signup form (Name, Birthday, Gender, Phone, Password) cleanly after clicking "OK"...');
         await page.waitForTimeout(700);
-        const postOkInfo = await page.evaluate(() => ({
-          url: location.href,
-          hasInput: document.querySelectorAll('input').length > 0
-        }), 3000).catch(() => ({ url: '', hasInput: false }));
-        if (!postOkInfo.hasInput && !/\/reg(\/|\?|$)|\/r\.php/i.test(postOkInfo.url)) {
+        const postOkName = await locateNameInputs(page);
+        if (!postOkName || !postOkName.found) {
+          // Clicking "OK" mid-wizard often leaves /reg/ on Phone/Gender instead of Name — reload fresh signup URL immediately instead of waiting 45s.
           await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
           await page.waitForTimeout(800);
         }
@@ -2567,6 +2622,21 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let retryAfterFeatureLimit = false;
 
       for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
+        const flPre = await handleFeatureLimitScreen(page, log);
+        if (flPre === 'dismissed' && !featureLimitRetryUsed) {
+          featureLimitRetryUsed = true;
+          retryAfterFeatureLimit = true;
+          break;
+        }
+        if (flPre !== 'none') {
+          const resOutcome = await triggerFatalOrFreshRetry(
+            'Signup Form',
+            'Facebook rate limit ("We limit how often you can post, comment or do other things...") failed during signup steps.',
+            { allowRetryRateLimit: true }
+          );
+          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+        }
+
         let ctrl = await detectSignupControls(page);
 
         if (!birthdayDone && ctrl.hasBirthday) {
@@ -2758,12 +2828,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             continue;
           }
           if (!otpFinished && (hitCheckpointDuringSignup || hitFormErrorDuringSignup)) {
+            const isHardReject = hitCheckpointDuringSignup || item.failStage === 'OTP Invalid / Expired' || item.failStage === 'Number Rejected';
             const resOutcome = await triggerFatalOrFreshRetry(
               hitCheckpointDuringSignup ? 'Checkpoint' : (item.failStage || 'Number Rejected'),
               item.failReason || (hitCheckpointDuringSignup
                 ? 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").'
                 : 'Number rejected by Facebook signup form.'),
-              { allowRetryRateLimit: !hitCheckpointDuringSignup && (hitRateLimitDuringSignup || featureLimitRetryUsed) }
+              { allowRetryRateLimit: !isHardReject && (hitRateLimitDuringSignup || featureLimitRetryUsed) }
             );
             return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
           }
@@ -2806,6 +2877,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       });
       if (loginInfo.ok && loginInfo.uid) {
         keepProfile = true;
+        item.failStage = null;
+        item.failReason = null;
         item.uid = loginInfo.uid;
         job.uid = loginInfo.uid;
         try {

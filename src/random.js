@@ -14,7 +14,7 @@ const MOBILE_CPU = [4, 6, 8, 8, 8, 10, 10, 12];
 const MOBILE_RAM = [3, 4, 4, 6, 6, 8, 8, 8, 12];
 const ANDROID_VERSIONS = ['10', '11', '12', '13', '14', '15'];
 const KERNEL_MAJOR = '153';
-const IOS_SAFARI_VERSIONS = ['18_5', '18_4', '18_3_2', '18_2', '18_1_1', '17_6_1'];
+const IOS_SAFARI_VERSIONS = ['18_5', '18_4_1', '18_4', '18_3_2', '18_3_1', '18_3', '18_2_1', '18_2', '18_1_1', '18_1', '18_0_1', '17_7', '17_6_1', '17_5_1'];
 const IPHONE_DEVICES = [
   { name: 'iPhone 16 Pro Max', model: 'iPhone17,2', width: 440, height: 956, dpr: 3 },
   { name: 'iPhone 15 Pro Max', model: 'iPhone16,2', width: 430, height: 932, dpr: 3 },
@@ -240,7 +240,7 @@ function generateRandomProfile(opts = {}) {
     profile.speechVoices = voicesFor(locale);
   }
 
-  const webgl = pickWebgl(platform === 'iPhone' ? 'MacOS' : platform, randInt(0, 100000));
+  const webgl = pickWebgl(platform, randInt(0, 100000));
   profile.webgl = chance(0.5)
     ? { mode: 'noise', vendor: webgl.vendor, renderer: webgl.renderer, architecture: webgl.architecture }
     : { mode: 'real', vendor: webgl.vendor, renderer: webgl.renderer, architecture: webgl.architecture };

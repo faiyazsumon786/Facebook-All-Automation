@@ -3,8 +3,8 @@ const LIB = require(path.join(__dirname, 'assets', 'fingerprint-library.json'));
 
 function webglPresets(platform) {
   const p = String(platform || '').toLowerCase();
-  if (p === 'iphone' || p === 'macos' || p === 'macintel') return LIB.webglPresets.macos;
-  if (p === 'android' || p === 'iphone') return LIB.webglPresets.mobile;
+  if (p === 'iphone') return [{ UNMASKED_VENDOR_WEBGL: 'Apple Inc.', UNMASKED_RENDERER_WEBGL: 'Apple GPU' }];
+  if (p === 'macos' || p === 'macintel') return LIB.webglPresets.macos;
   if (p === 'android') return LIB.webglPresets.mobile;
   return LIB.webglPresets.windows;
 }

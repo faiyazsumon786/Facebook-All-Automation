@@ -84,6 +84,10 @@ function isSaveDevicePromptState(url = '', lower = '') {
 
 function isOnboardingNuxState(lower = '') {
   const t = String(lower || '').toLowerCase();
+  // Once the main Facebook feed composer/story bar is visible, inline cards like "Find your friends" are feed cards, not a blocking NUX step.
+  if (t.includes("what's on your mind") && t.includes('create story')) {
+    return false;
+  }
   return (
     t.includes('add a profile picture') ||
     t.includes('turn on notifications') ||
@@ -265,10 +269,11 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
     const onCheckpoint = isCheckpointState(state.url, state.lower);
     const isSaveDevicePrompt = isSaveDevicePromptState(state.url, state.lower);
     const onConfirm = !isSaveDevicePrompt && (
-      /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
+      /confirmemail|\/confirm_?code|\/verify|\/caa\/reg\/confirmation|\/confirmation/i.test(state.url) ||
       state.lower.includes('enter the confirmation code') ||
       state.lower.includes('to confirm your account') ||
-      state.lower.includes('enter the 5-digit code')
+      state.lower.includes('enter the 5-digit code') ||
+      state.lower.includes('enter the 6-digit code')
     );
     const onRegOrLogin = !isSaveDevicePrompt && /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
 

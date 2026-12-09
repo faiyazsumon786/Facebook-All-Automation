@@ -128,7 +128,7 @@ function buildUaMetadata(p) {
 }
 
 function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false } = {}) {
-  const { major, full, ram, cpu, dnt, uaMeta, navPlatform } = buildUaMetadata(p);
+  const { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari } = buildUaMetadata(p);
   const seedKey = String(p.id || p.name || `${Date.now()}`);
   const glVendor = p.webgl && p.webgl.vendor ? String(p.webgl.vendor) : '';
   const glRenderer = p.webgl && p.webgl.renderer ? String(p.webgl.renderer) : '';
@@ -136,7 +136,7 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
   return `(function(){
     var major=${JSON.stringify(major)}, full=${JSON.stringify(full)}, ram=${Number(ram)}, cpu=${Number(cpu)}, dnt=${dnt ? JSON.stringify(dnt) : 'null'};
     var meta=${JSON.stringify(uaMeta)}, navPlatform=${JSON.stringify(navPlatform)};
-    var spoofFp=${Boolean(spoofChromeFp)}, hasCdpUa=${Boolean(hasCdpUaOverride)}, seedKey=${JSON.stringify(seedKey)};
+    var spoofFp=${Boolean(spoofChromeFp)}, hasCdpUa=${Boolean(hasCdpUaOverride)}, isIosSafari=${Boolean(isIosSafari)}, seedKey=${JSON.stringify(seedKey)};
     var glVendor=${JSON.stringify(glVendor)}, glRenderer=${JSON.stringify(glRenderer)};
 
     var nativeNames = new WeakMap();
@@ -145,6 +145,14 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
       if (typeof fn === 'function') nativeNames.set(fn, 'function ' + (label || '') + '() { [native code] }');
       return fn;
     };
+    try {
+      var patchedToString = function toString() {
+        if (typeof this === 'function' && nativeNames.has(this)) return nativeNames.get(this);
+        return origToString.call(this);
+      };
+      nativeNames.set(patchedToString, 'function toString() { [native code] }');
+      Object.defineProperty(Function.prototype, 'toString', { value: patchedToString, writable: true, configurable: true });
+    } catch(e) {}
 
     var patchProtoGetter = function(proto, prop, val) {
       try {
@@ -175,15 +183,29 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
         };
         patchProtoGetter(Navigator.prototype, 'userAgentData', uad);
       } catch(e) {}
-      patchProtoGetter(Navigator.prototype, 'platform', navPlatform);
+    }
+
+    // Ensure navigator.platform, hardwareConcurrency, deviceMemory, vendor, and iOS Safari invariants stay consistent across CDP sessions
+    patchProtoGetter(Navigator.prototype, 'platform', navPlatform);
+    patchProtoGetter(Navigator.prototype, 'hardwareConcurrency', cpu);
+    if (isIosSafari) {
+      patchProtoGetter(Navigator.prototype, 'vendor', 'Apple Computer, Inc.');
+      patchProtoGetter(Navigator.prototype, 'deviceMemory', undefined);
+      patchProtoGetter(Navigator.prototype, 'userAgentData', undefined);
+      try {
+        Object.defineProperty(window, 'chrome', {
+          get: maskNative(function(){ return undefined; }, 'get chrome'),
+          configurable: true
+        });
+      } catch(e) { try { window.chrome = undefined; } catch(e2) {} }
+    } else {
       patchProtoGetter(Navigator.prototype, 'deviceMemory', ram);
-      patchProtoGetter(Navigator.prototype, 'hardwareConcurrency', cpu);
+      try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     }
 
     if (navigator.webdriver === true) {
       patchProtoGetter(Navigator.prototype, 'webdriver', false);
     }
-    try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     if (!hasCdpUa && dnt) {
       patchProtoGetter(Navigator.prototype, 'doNotTrack', dnt);
     }
@@ -341,7 +363,7 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     signal?.throwIfAborted();
     const { uaMeta, navPlatform, isIosSafari } = buildUaMetadata(resolved);
     const primaryLocale = resolved.locale && resolved.locale !== 'auto' ? resolved.locale : 'en-US';
-    const acceptLang = primaryLocale.startsWith('en') ? `${primaryLocale},en;q=0.9` : `${primaryLocale},${primaryLocale.split('-')[0]};q=0.9,en;q=0.8`;
+    const acceptLang = primaryLocale.startsWith('en') ? `${primaryLocale},en` : `${primaryLocale},${primaryLocale.split('-')[0]},en`;
     let deviceMetrics = resolved.mobileDeviceMetrics || null;
     if (!deviceMetrics && resolved.isMobile && resolved.browserPlatform === 'iPhone') {
       const [rw, rh] = String(resolved.screenResolution || '1320_2868').split('_').map(Number);
@@ -373,10 +395,14 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     if (connection.page && typeof connection.page.applyEmulation === 'function') {
       await connection.page.applyEmulation(emulationPayload).catch(() => {});
     }
-    await connection.context.addInitScript(kernelUaDataPatch(resolved, {
-      spoofChromeFp: false,
+    const uaPatchScript = kernelUaDataPatch(resolved, {
+      spoofChromeFp: !launched.isSunBrowser,
       hasCdpUaOverride: !launched.isSunBrowser
-    }));
+    });
+    await connection.context.addInitScript(uaPatchScript);
+    if (connection.page && typeof connection.page.addInitScript === 'function') {
+      await connection.page.addInitScript(uaPatchScript).catch(() => {});
+    }
     signal?.throwIfAborted();
 
     if (resolved.importCookie && connection.page) {
