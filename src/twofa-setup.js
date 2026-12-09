@@ -67,98 +67,121 @@ function isSaveDevicePromptState(url = '', lower = '') {
   );
 }
 
+function isOnboardingNuxState(lower = '') {
+  const t = String(lower || '').toLowerCase();
+  return (
+    t.includes('add a profile picture') ||
+    t.includes('turn on notifications') ||
+    t.includes('find your friends') ||
+    t.includes('upload your contacts')
+  );
+}
+
+async function clickOverlayActionTarget(page, { exactTexts = ['not now'], partialTexts = [], hrefToken = '', minWidth = 24, maxTextLen = 24, submitForm = false, attrName = 'data-fc-action' } = {}) {
+  const targetInfo = await page.evaluate(`((exactList, partialList, hTok, minW, maxLen, attr) => {
+    const candidates = [];
+    const sel = hTok
+      ? 'a[href*="' + hTok + '"], button, [role="button"], a, input[type="submit"], input[type="button"], [tabindex], span, div'
+      : 'a, button, [role="button"], input[type="submit"], input[type="button"], [tabindex], span, div';
+    for (const raw of document.querySelectorAll(sel)) {
+      if (!raw.offsetWidth || !raw.offsetHeight || raw.closest('[aria-hidden="true"], [hidden]')) continue;
+      if (raw.disabled || raw.getAttribute('aria-disabled') === 'true') continue;
+      const txt = (raw.innerText || raw.value || raw.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const href = (raw.getAttribute('href') || '').toLowerCase();
+      const isExact = exactList.includes(txt);
+      const isPartial = !isExact && txt.length <= maxLen && partialList.some(p => txt.includes(p));
+      const isHref = !!(hTok && href.includes(hTok));
+      if (isExact || isPartial || isHref) {
+        const clickable = raw.closest('a, button, [role="button"], input[type="submit"], input[type="button"]') || raw;
+        const r = clickable.getBoundingClientRect();
+        if (r.width >= minW && r.height >= 16 && r.right > 0 && r.left < window.innerWidth) {
+          const isInteractive = clickable.matches('a, button, [role="button"], input[type="submit"], input[type="button"]');
+          candidates.push({ el: clickable, exact: isExact, isInteractive, area: r.width * r.height });
+        }
+      }
+    }
+    if (!candidates.length) return null;
+    candidates.sort((a, b) => {
+      if (a.exact !== b.exact) return a.exact ? -1 : 1;
+      if (a.isInteractive !== b.isInteractive) return a.isInteractive ? -1 : 1;
+      return a.area - b.area;
+    });
+    const chosen = candidates[0].el;
+    chosen.setAttribute(attr, '1');
+    chosen.scrollIntoView({ block: 'center' });
+    const r = chosen.getBoundingClientRect();
+    return {
+      x: r.left + r.width / 2,
+      y: r.top + r.height / 2,
+      tag: chosen.tagName,
+      text: (chosen.innerText || chosen.value || '').trim()
+    };
+  })(${JSON.stringify(exactTexts)}, ${JSON.stringify(partialTexts)}, ${JSON.stringify(hrefToken)}, ${minWidth}, ${maxTextLen}, ${JSON.stringify(attrName)})`).catch(() => null);
+
+  if (targetInfo && targetInfo.x > 0) {
+    if (typeof page.touchTap === 'function') {
+      await page.touchTap(targetInfo.x, targetInfo.y);
+      await page.waitForTimeout(110);
+    }
+    if (typeof page.mouseMove === 'function') {
+      await page.mouseMove(targetInfo.x, targetInfo.y);
+      await page.waitForTimeout(80);
+    }
+    await page.mouseClick(targetInfo.x, targetInfo.y);
+    await page.waitForTimeout(220);
+  }
+
+  await page.evaluate(`((attr, tx, ty, allowSubmit, hTok) => {
+    const el = document.querySelector('[' + attr + '="1"]');
+    const hit = (tx > 0 && ty > 0) ? document.elementFromPoint(tx, ty) : null;
+    for (const node of [hit, el]) {
+      if (!node) continue;
+      for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+        try {
+          const EvCtor = evType.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+          node.dispatchEvent(new EvCtor(evType, { bubbles: true, cancelable: true, view: window, clientX: tx || 0, clientY: ty || 0 }));
+        } catch {}
+      }
+      try { if (typeof node.click === 'function') node.click(); } catch {}
+    }
+    if (el) {
+      if (allowSubmit) {
+        const form = el.closest('form');
+        if (form) {
+          try {
+            if (typeof form.requestSubmit === 'function' && el.matches('button, input[type="submit"]')) form.requestSubmit(el);
+            else form.submit();
+            return;
+          } catch {}
+        }
+        if (el.tagName === 'A' && el.href) { location.href = el.href; return; }
+      }
+      el.removeAttribute(attr);
+    } else if (allowSubmit && hTok) {
+      const link = document.querySelector('a[href*="' + hTok + '"]');
+      if (link && link.href) location.href = link.href;
+    }
+  })(${JSON.stringify(attrName)}, ${Math.round(targetInfo?.x || 0)}, ${Math.round(targetInfo?.y || 0)}, ${!!submitForm}, ${JSON.stringify(hrefToken)})`).catch(() => {});
+
+  return targetInfo;
+}
+
 async function dismissSaveDeviceWithNotNow(page, log) {
   if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "Not Now" first...');
   let dismissed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    const targetInfo = await page.evaluate(`(() => {
-      const candidates = [];
-      for (const raw of document.querySelectorAll('a[href*="save-device/cancel"], button, [role="button"], a, input[type="submit"], input[type="button"], [tabindex], span, div')) {
-        if (!raw.offsetWidth || !raw.offsetHeight) continue;
-        if (raw.disabled || raw.getAttribute('aria-disabled') === 'true') continue;
-        const txt = (raw.innerText || raw.value || raw.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const href = (raw.getAttribute('href') || '').toLowerCase();
-        if (txt === 'not now' || (txt.includes('not now') && txt.length <= 20) || href.includes('save-device/cancel')) {
-          const clickable = raw.closest('a, button, [role="button"], input[type="submit"], input[type="button"]') || raw;
-          const r = clickable.getBoundingClientRect();
-          if (r.width >= 30 && r.height >= 16) {
-            const isInteractive = clickable.matches('a, button, [role="button"], input[type="submit"], input[type="button"]');
-            candidates.push({ el: clickable, exact: txt === 'not now', isInteractive, area: r.width * r.height });
-          }
-        }
-      }
-      if (!candidates.length) return null;
-      candidates.sort((a, b) => {
-        if (a.exact !== b.exact) return a.exact ? -1 : 1;
-        if (a.isInteractive !== b.isInteractive) return a.isInteractive ? -1 : 1;
-        return a.area - b.area;
-      });
-      const chosen = candidates[0].el;
-      chosen.setAttribute('data-fc-notnow', '1');
-      chosen.scrollIntoView({ block: 'center' });
-      const r = chosen.getBoundingClientRect();
-      return {
-        x: r.left + r.width / 2,
-        y: r.top + r.height / 2,
-        tag: chosen.tagName,
-        href: chosen.tagName === 'A' ? (chosen.href || '') : ''
-      };
-    })()`).catch(() => null);
-
-    if (targetInfo && targetInfo.x > 0) {
-      if (attempt === 0 && typeof log === 'function') {
-        log(`👆 Tapping "Not Now" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
-      }
-      if (typeof page.touchTap === 'function') {
-        await page.touchTap(targetInfo.x, targetInfo.y);
-        await page.waitForTimeout(120);
-      }
-      if (typeof page.mouseMove === 'function') {
-        await page.mouseMove(targetInfo.x, targetInfo.y);
-        await page.waitForTimeout(90);
-      }
-      await page.mouseClick(targetInfo.x, targetInfo.y);
-      await page.waitForTimeout(250);
+    const targetInfo = await clickOverlayActionTarget(page, {
+      exactTexts: ['not now'],
+      partialTexts: ['not now'],
+      hrefToken: 'save-device/cancel',
+      minWidth: 30,
+      maxTextLen: 20,
+      submitForm: attempt >= 1,
+      attrName: 'data-fc-notnow'
+    });
+    if (attempt === 0 && targetInfo && typeof log === 'function') {
+      log(`👆 Tapping "Not Now" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
     }
-
-    // Dispatch full Pointer/Mouse + DOM click on both target element & hit-test layer if still on save-device
-    await page.evaluate(`((attemptIdx, tx, ty) => {
-      const onPrompt = /\\/login\\/save-device/i.test(location.href) ||
-        (document.body?.innerText || '').toLowerCase().includes('log in with one tap');
-      if (!onPrompt) return;
-      const el = document.querySelector('[data-fc-notnow="1"]');
-      const hit = (tx > 0 && ty > 0) ? document.elementFromPoint(tx, ty) : null;
-      for (const node of [hit, el]) {
-        if (!node) continue;
-        for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
-          try {
-            const EvCtor = evType.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
-            node.dispatchEvent(new EvCtor(evType, { bubbles: true, cancelable: true, view: window, clientX: tx || 0, clientY: ty || 0 }));
-          } catch {}
-        }
-        try { if (typeof node.click === 'function') node.click(); } catch {}
-      }
-      if (el) {
-        if (attemptIdx >= 1) {
-          const form = el.closest('form');
-          if (form) {
-            try {
-              if (typeof form.requestSubmit === 'function' && el.matches('button, input[type="submit"]')) {
-                form.requestSubmit(el);
-              } else {
-                form.submit();
-              }
-              return;
-            } catch {}
-          }
-          if (el.tagName === 'A' && el.href) { location.href = el.href; return; }
-        }
-        el.removeAttribute('data-fc-notnow');
-      } else if (attemptIdx >= 1) {
-        const cancelLink = document.querySelector('a[href*="save-device/cancel"]');
-        if (cancelLink && cancelLink.href) location.href = cancelLink.href;
-      }
-    })(${attempt}, ${Math.round(targetInfo?.x || 0)}, ${Math.round(targetInfo?.y || 0)})`).catch(() => {});
 
     await page.waitForTimeout(1100);
     const curSaveCheck = await page.evaluate(() => ({
@@ -175,6 +198,35 @@ async function dismissSaveDeviceWithNotNow(page, log) {
     }
   }
   return dismissed;
+}
+
+async function dismissOnboardingNux(page, log) {
+  const cur = await page.evaluate(() => ({
+    url: location.href,
+    lower: (document.body?.innerText || '').toLowerCase()
+  }), 3000).catch(() => ({ url: '', lower: '' }));
+  if (!isOnboardingNuxState(cur.lower)) return false;
+
+  if (typeof log === 'function') log('👆 Post-signup screen ("Add a profile picture" / onboarding) detected — clicking "Skip"...');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await clickOverlayActionTarget(page, {
+      exactTexts: ['skip', 'not now', 'skip for now'],
+      partialTexts: ['skip'],
+      minWidth: 24,
+      maxTextLen: 20,
+      submitForm: attempt >= 1,
+      attrName: 'data-fc-nuxskip'
+    });
+    await page.waitForTimeout(1000);
+    const after = await page.evaluate(() => ({
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 3000).catch(() => ({ lower: '' }));
+    if (!isOnboardingNuxState(after.lower)) {
+      if (typeof log === 'function') log('✅ Skipped post-signup onboarding screen — continuing...');
+      return true;
+    }
+  }
+  return false;
 }
 
 async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
@@ -203,8 +255,10 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
     );
     const onRegOrLogin = !isSaveDevicePrompt && /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
 
-    if (isSaveDevicePrompt) {
-      await dismissSaveDeviceWithNotNow(page, log);
+    const isNuxSkipPrompt = !isSaveDevicePrompt && isOnboardingNuxState(state.lower);
+    if (isSaveDevicePrompt || isNuxSkipPrompt) {
+      if (isSaveDevicePrompt) await dismissSaveDeviceWithNotNow(page, log);
+      else await dismissOnboardingNux(page, log);
       const refreshed = await extractFacebookCookiesAndUid(page).catch(() => ({ uid, cookies }));
       const finalUid = refreshed.uid || uid;
       if (finalUid && /^\d+$/.test(finalUid)) {
@@ -786,7 +840,9 @@ module.exports = {
   ACCOUNTS_CENTER_2FA_URL,
   isCheckpointState,
   isSaveDevicePromptState,
+  isOnboardingNuxState,
   dismissSaveDeviceWithNotNow,
+  dismissOnboardingNux,
   extractFacebookCookiesAndUid,
   waitForLoggedInCookie,
   extract2faSecretFromDom,

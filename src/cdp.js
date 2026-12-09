@@ -523,7 +523,7 @@ class Browser {
   }
 
   async close() {
-    try { await this.session.send('Browser.close'); } catch (e) {}
+    try { await this.session.send('Browser.close', {}, 2500); } catch (e) {}
     this.session.close();
   }
 }

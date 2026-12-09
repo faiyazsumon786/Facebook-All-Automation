@@ -7,7 +7,7 @@ const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
-const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow } = require('./twofa-setup');
+const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow, dismissOnboardingNux } = require('./twofa-setup');
 const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
@@ -676,6 +676,93 @@ async function locateNameInputs(page) {
   })()`, 3500).catch(() => ({ found: false, fn: null, ln: null }));
 }
 
+function isFeatureLimitText(lower = '') {
+  const t = String(lower || '').toLowerCase();
+  return (
+    t.includes('we limit how often you can') ||
+    t.includes("you can't use this feature") ||
+    t.includes('protect the community from spam')
+  );
+}
+
+async function handleFeatureLimitScreen(page, log) {
+  const state = await page.evaluate(() => ({
+    url: location.href,
+    lower: (document.body?.innerText || '').toLowerCase()
+  }), 3500).catch(() => ({ url: '', lower: '' }));
+  if (!isFeatureLimitText(state.lower)) return 'none';
+
+  if (typeof log === 'function') {
+    log('⚠️ Facebook showed rate-limit notice ("We limit how often you can...") — clicking "OK"...');
+  }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const okTarget = await page.evaluate(`(() => {
+      const matches = [];
+      for (const el of document.querySelectorAll('a, button, [role="button"], input[type="submit"], input[type="button"], [tabindex]')) {
+        if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 24 || r.height < 18 || r.right <= 0 || r.left >= window.innerWidth) continue;
+        const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (txt === 'ok' || txt === 'got it' || txt === 'close') {
+          const isExactOk = txt === 'ok';
+          const isInteractive = el.matches('a, button, [role="button"], input[type="submit"], input[type="button"]');
+          matches.push({ el, isExactOk, isInteractive, area: r.width * r.height });
+        }
+      }
+      if (!matches.length) return null;
+      matches.sort((a, b) => {
+        if (a.isExactOk !== b.isExactOk) return a.isExactOk ? -1 : 1;
+        if (a.isInteractive !== b.isInteractive) return a.isInteractive ? -1 : 1;
+        return a.area - b.area;
+      });
+      const chosen = matches[0].el;
+      chosen.setAttribute('data-fc-limit-ok', '1');
+      chosen.scrollIntoView({ block: 'center' });
+      const r = chosen.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, tag: chosen.tagName };
+    })()`).catch(() => null);
+
+    if (okTarget && okTarget.x > 0) {
+      if (typeof page.touchTap === 'function') {
+        await page.touchTap(okTarget.x, okTarget.y);
+        await page.waitForTimeout(100);
+      }
+      if (typeof page.mouseMove === 'function') {
+        await page.mouseMove(okTarget.x, okTarget.y);
+        await page.waitForTimeout(90);
+      }
+      await page.mouseClick(okTarget.x, okTarget.y);
+      await page.evaluate(`(() => {
+        const el = document.querySelector('[data-fc-limit-ok="1"]');
+        if (!el) return;
+        try { el.click(); } catch {}
+        const form = el.closest('form');
+        if (form) {
+          try {
+            if (typeof form.requestSubmit === 'function' && el.matches('button, input[type="submit"]')) form.requestSubmit(el);
+            else form.submit();
+          } catch {}
+        } else if (el.tagName === 'A' && el.href) {
+          location.href = el.href;
+        }
+        el.removeAttribute('data-fc-limit-ok');
+      })()`).catch(() => {});
+    }
+
+    await page.waitForTimeout(1400);
+    const after = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 3500).catch(() => ({ url: '', lower: '' }));
+    if (!isFeatureLimitText(after.lower)) {
+      if (typeof log === 'function') log('✅ Clicked "OK" on rate-limit notice — continuing signup flow...');
+      return 'dismissed';
+    }
+  }
+  return 'still_limited';
+}
+
 async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL) {
   const deadline = Date.now() + 45000;
   let lastClickAt = 0;
@@ -705,6 +792,14 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL) {
     }
 
     await dismissCookieBanner(page);
+
+    const flState = await handleFeatureLimitScreen(page, log);
+    if (flState === 'still_limited') {
+      return { found: false, rateLimited: true };
+    }
+    if (flState === 'dismissed') {
+      await page.waitForTimeout(600);
+    }
 
     const located = await locateNameInputs(page);
     if (located && located.found) {
@@ -1362,21 +1457,34 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes("help us confirm it's you") ||
         (/\\/checkpoint(\\/|\\?|$)/i.test(pathOnly) && !hasOtpField && !hasOtpWords);
 
-      const isSaveDevice = !isCaptcha && (
+      const isFeatureLimit = !isCaptcha && (
+        lower.includes('we limit how often you can') ||
+        lower.includes("you can't use this feature") ||
+        lower.includes('protect the community from spam')
+      );
+
+      const isSaveDevice = !isCaptcha && !isFeatureLimit && (
         /\\/login\\/save-device/i.test(pathOnly) ||
         lower.includes('log in with one tap') ||
         lower.includes('save your password now') ||
         lower.includes('save your login info')
       );
 
+      const isNuxSkip = !isCaptcha && !isFeatureLimit && !isSaveDevice && (
+        lower.includes('add a profile picture') ||
+        lower.includes('turn on notifications') ||
+        lower.includes('find your friends') ||
+        lower.includes('upload your contacts')
+      );
+
       const isConfirmScreen =
-        !isCaptcha && !isSaveDevice && (
+        !isCaptcha && !isSaveDevice && !isFeatureLimit && !isNuxSkip && (
           /confirm|code|checkpoint|verify/i.test(pathOnly) ||
           hasOtpWords ||
           hasOtpField
         );
 
-      const isOnRegForm = !isConfirmScreen && !isSaveDevice && (/\\/reg(\\/|\\?|$)|\\/r\\.php|\\/ig\\/login_vi/i.test(pathOnly) || (hasFirst && hasPass));
+      const isOnRegForm = !isConfirmScreen && !isSaveDevice && !isFeatureLimit && !isNuxSkip && (/\\/reg(\\/|\\?|$)|\\/r\\.php|\\/ig\\/login_vi/i.test(pathOnly) || (hasFirst && hasPass));
       const hasVisibleBusy = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(el => {
         if (!el || el.getAttribute('aria-hidden') === 'true') return false;
         const r = el.getBoundingClientRect();
@@ -1516,28 +1624,54 @@ async function waitAndFillOtp(page, job, log) {
       });
 
       const bodyLowerAll = (document.body?.innerText || '').toLowerCase();
-      const isErrorPage = !isCaptcha && (
+      const isErrorPage = !isCaptcha && !isFeatureLimit && (
         /\\/error(\\/|\\?|$)|error\\.php/i.test(pathOnly) ||
         (bodyLowerAll.includes('sorry, something went wrong') && (bodyLowerAll.includes('try again') || !hasFirst))
       );
-      const isWhatsAppDeliveryPrompt = !isCaptcha && !hasOtpField && !isErrorPage && !isSaveDevice && (
+      const isWhatsAppDeliveryPrompt = !isCaptcha && !hasOtpField && !isErrorPage && !isSaveDevice && !isFeatureLimit && !isNuxSkip && (
         bodyLowerAll.includes('send code via whatsapp') ||
         (bodyLowerAll.includes('confirm your mobile number') && bodyLowerAll.includes('whatsapp')) ||
         (bodyLowerAll.includes('choose how you want to confirm') && bodyLowerAll.includes('whatsapp'))
       );
-      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && !isWhatsAppDeliveryPrompt && !isErrorPage && !isSaveDevice && (
+      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && !isWhatsAppDeliveryPrompt && !isErrorPage && !isSaveDevice && !isFeatureLimit && !isNuxSkip && (
         bodyLowerAll.includes("agree to facebook's terms") ||
         bodyLowerAll.includes('terms and privacy policy')
       );
 
-      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false }));
+      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice, isFeatureLimit, isNuxSkip };
+    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false, isFeatureLimit: false, isNuxSkip: false }));
 
     if (screenState.isSaveDevice) {
       await dismissSaveDeviceWithNotNow(page, log);
       stuckOnRegStreak = 0;
       formErrorStreak = 0;
       continue;
+    }
+
+    if (screenState.isNuxSkip) {
+      await dismissOnboardingNux(page, log);
+      const { uid: nuxUid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
+      if (nuxUid && /^\d+$/.test(nuxUid)) {
+        log(`✅ Account confirmed past post-signup screen (UID: ${nuxUid})!`);
+        return true;
+      }
+      stuckOnRegStreak = 0;
+      formErrorStreak = 0;
+      continue;
+    }
+
+    if (screenState.isFeatureLimit) {
+      const flRes = await handleFeatureLimitScreen(page, log);
+      if (flRes === 'dismissed' && job.canRetryFeatureLimit) {
+        job.hitFeatureLimitRetry = true;
+        return false;
+      }
+      job.failStage = 'Signup Form';
+      job.failReason = 'Rate limited ("We limit how often you can post, comment or do other things...") after OK retry.';
+      job.hitFormError = true;
+      job.hitRateLimit = true;
+      log(`⛔ [Failed Number / Rate Limit] ${job.failReason}`);
+      return false;
     }
 
     if (screenState.isErrorPage) {
@@ -1887,16 +2021,22 @@ async function waitAndFillOtp(page, job, log) {
 
 async function closeCreatorBrowser(page, connection, profileName) {
   try {
-    await page?.session?.send?.('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+    await page?.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 2000).catch(() => {});
   } catch {}
   try {
-    await page?.evaluate?.('window.onbeforeunload = null;').catch(() => {});
+    await page?.evaluate?.('window.onbeforeunload = null;', 1500).catch(() => {});
   } catch {}
+  try {
+    await connection?.browser?.session?.send?.('Browser.close', {}, 2500).catch(() => {});
+  } catch {}
+  await new Promise(r => setTimeout(r, 350));
   try { page?.session?.close?.(); } catch {}
   try { connection?.browser?.session?.close?.(); } catch {}
-  await new Promise(r => setTimeout(r, 400));
   if (profileName) {
-    await stopProfile(profileName).catch(() => {});
+    await Promise.race([
+      stopProfile(profileName).catch(() => {}),
+      new Promise(r => setTimeout(r, 8000))
+    ]);
   }
 }
 
@@ -2084,7 +2224,7 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
   return { x, y, width, height };
 }
 
-async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false } = {}) {
+async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true } = {}) {
   const {
     platform = 'Windows',
     limitedMode = false,
@@ -2182,7 +2322,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     log(`Created temporary session profile "${finalName}" (will be saved only if account confirms).`);
 
     // 3. Generate Random Female Name & Random Birthday (1997-2002)
-    const femaleName = generateRandomFemaleName();
+    const prevFemaleName = String(item.femaleName || '').trim();
+    let femaleName = generateRandomFemaleName();
+    for (let nTry = 0; nTry < 4 && prevFemaleName && `${femaleName.firstName} ${femaleName.lastName}` === prevFemaleName; nTry++) {
+      femaleName = generateRandomFemaleName();
+    }
     const firstName = (customFirstName && customFirstName.trim()) ? customFirstName.trim() : femaleName.firstName;
     const lastName = (customLastName && customLastName.trim()) ? customLastName.trim() : femaleName.lastName;
     const birthday = generateRandomBirthday();
@@ -2322,206 +2466,215 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       return;
     }
 
-    // 5. Wait for Signup Form
-    log('Waiting for Facebook signup form (First name & Last name fields)...');
-    const located = await waitForSignupForm(page, log, targetSignupUrl);
-    if (!located || !located.found) {
-      throw new Error('Could not find First name / Last name fields on signup page.');
-    }
-
-    // 6. Human-like Typing of Random Female Name
-    log(`Human-typing female name: "${firstName} ${lastName}"...`);
-    await page.waitForTimeout(450 + Math.floor(Math.random() * 300));
-    const fnOk = await fillNameFieldHuman(page, 'first', firstName);
-    await page.waitForTimeout(350 + Math.floor(Math.random() * 300));
-    const lnOk = await fillNameFieldHuman(page, 'last', lastName);
-    if (!fnOk || !lnOk) {
-      throw new Error('Signup form opened, but could not fill name fields cleanly.');
-    }
-
-    // 7-10. Birthday, Gender (Female), Mobile Number & Password — order-independent for Desktop AND Mobile/Limited wizards
+    // 5-11. Signup Form, Wizard & OTP Submission (supports 1 in-browser OK retry + 1 fresh-browser retry with new name)
     const cleanPhone = String(item.phone || '').trim();
     const cleanPassword = String(password || '');
-    let birthdayDone = false;
-    let genderDone = false;
-    let phoneDone = !cleanPhone;
-    let passDone = !cleanPassword;
     let phoneOk = false;
     let passOk = false;
-
-    for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
-      let ctrl = await detectSignupControls(page);
-
-      if (!birthdayDone && ctrl.hasBirthday) {
-        log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
-        await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
-        const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
-        log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
-        birthdayDone = true;
-      }
-
-      if (!genderDone && ctrl.hasGender) {
-        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-        const genderOk = await selectFemaleGender(page);
-        log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
-        genderDone = true;
-      }
-
-      if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
-        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-        const switchToMobileFirst = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['sign up with mobile number', 'use mobile number']);
-        if (switchToMobileFirst) {
-          log(`Clicked "${switchToMobileFirst}" to switch from email to mobile number...`);
-          await page.waitForTimeout(1400);
-        }
-        let phoneLoc = await locateInputByMeta(page, {
-          tag: 'phone',
-          preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
-          metaKeywords: ['mobile number or email', 'mobile number', 'phone number', 'email or mobile'],
-          excludeTags: ['first', 'last', 'password'],
-          allowPassword: false
-        });
-        if (!phoneLoc || !phoneLoc.found) {
-          const switchMobile = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['mobile number', 'phone number']);
-          if (switchMobile) {
-            log(`Clicked "${switchMobile}" to enter mobile number...`);
-            await page.waitForTimeout(1600);
-            phoneLoc = await locateInputByMeta(page, {
-              tag: 'phone',
-              preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
-              metaKeywords: ['mobile number', 'phone number', 'mobile number or email'],
-              excludeTags: ['first', 'last', 'password'],
-              allowPassword: false
-            });
-          }
-        }
-        if (!phoneLoc || !phoneLoc.found) {
-          phoneLoc = await page.evaluate(`(() => {
-            const lower = (document.body?.innerText || '').toLowerCase();
-            if (!lower.includes('mobile') && !lower.includes('phone')) return { found: false };
-            const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
-              if (el.closest('[aria-hidden="true"], [hidden]')) return false;
-              const t = (el.getAttribute('type') || 'text').toLowerCase();
-              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
-              const r = el.getBoundingClientRect();
-              return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
-            });
-            if (inputs.length === 1) {
-              inputs[0].setAttribute('data-fc-target', 'phone');
-              return { found: true };
-            }
-            return { found: false };
-          })()`).catch(() => ({ found: false }));
-        }
-        if (phoneLoc && phoneLoc.found) {
-          log(`Human-typing phone: "${cleanPhone}"...`);
-          phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
-          log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
-          if (phoneOk) phoneDone = true;
-        }
-      }
-
-      if (!passDone && ctrl.hasPassword) {
-        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-        log('Human-typing configured password...');
-        const passLoc = await locateInputByMeta(page, {
-          tag: 'password',
-          preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
-          metaKeywords: ['new password', 'password'],
-          excludeTags: ['first', 'last', 'phone'],
-          allowPassword: true
-        });
-        if (passLoc && passLoc.found) {
-          passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
-        }
-        log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
-        if (passOk) passDone = true;
-      }
-
-      if (birthdayDone && genderDone && phoneDone && passDone) {
-        break;
-      }
-
-      const mobileErr = await page.evaluate(`(() => {
-        const lower = (document.body?.innerText || '').toLowerCase();
-        const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|try a different number|an error occurred)/i);
-        return m ? m[0] : '';
-      })()`).catch(() => '');
-      if (mobileErr) {
-        await handleFatalFailureAndClose({
-          item,
-          job,
-          cleanPhone,
-          finalName,
-          uid: '',
-          stage: 'Number Rejected',
-          reason: `Mobile signup rejected number ("${mobileErr}") before password step.`,
-          page,
-          connection,
-          log
-        });
-        page = null;
-        connection = null;
-        return;
-      }
-
-      let nextBtn = null;
-      for (let t = 0; t < 2 && !nextBtn; t++) {
-        nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
-        if (!nextBtn) await page.waitForTimeout(450);
-      }
-      if (!nextBtn) break;
-      log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-      await page.waitForTimeout(1400);
-      await dismissCookieBanner(page);
-    }
-
-    if (cleanPhone || cleanPassword) {
-      try {
-        const savedProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
-        if (cleanPhone) savedProfile.phone = cleanPhone;
-        if (cleanPassword) savedProfile.password = cleanPassword;
-        fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
-      } catch {}
-    }
-
-    // 11. Submit & Handle OTP Verification
     let reportEntrySaved = false;
     let otpFinished = false;
-    let hitCheckpointDuringSignup = false;
-    let hitFormErrorDuringSignup = false;
-    if (phoneOk && passOk) {
-      await page.waitForTimeout(400 + Math.floor(Math.random() * 250));
-      log('Clicking Submit / Sign Up button...');
-      const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
-      if (submitBtn) {
-        log(`Clicked "${submitBtn}". Waiting for OTP verification screen...`);
-        await page.waitForTimeout(2500);
-        const otpProxyJob = {
-          controller: job.controller,
-          get otp() { return item.otp; },
-          set otp(v) { item.otp = v; },
-          set failStage(v) { item.failStage = v; },
-          get failStage() { return item.failStage; },
-          set failReason(v) { item.failReason = v; },
-          get failReason() { return item.failReason; },
-          set hitCheckpoint(v) { hitCheckpointDuringSignup = !!v; },
-          get hitCheckpoint() { return hitCheckpointDuringSignup; },
-          set hitFormError(v) { hitFormErrorDuringSignup = !!v; },
-          get hitFormError() { return hitFormErrorDuringSignup; }
-        };
-        otpFinished = await waitAndFillOtp(page, otpProxyJob, log);
-        if (!otpFinished && (hitCheckpointDuringSignup || hitFormErrorDuringSignup)) {
+    let featureLimitRetryUsed = false;
+
+    const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false } = {}) => {
+      if (allowRetryRateLimit && allowFreshBrowserRetry && !job.controller.signal.aborted && !job.stopRequested) {
+        log(`🔄 Rate limit ("We limit how often...") persisted — closing browser "${finalName}" and retrying with SAME number (${cleanPhone || 'N/A'}) + NEW random name in a fresh browser...`);
+        return 'fresh_retry_rate_limit';
+      }
+      await handleFatalFailureAndClose({
+        item,
+        job,
+        cleanPhone,
+        finalName,
+        uid: item.uid || '',
+        stage,
+        reason,
+        page,
+        connection,
+        log
+      });
+      page = null;
+      connection = null;
+      reportEntrySaved = true;
+      return 'failed';
+    };
+
+    for (let signupAttempt = 0; signupAttempt < 2; signupAttempt++) {
+      if (signupAttempt > 0) {
+        log('🔄 Re-filling signup form (Name, Birthday, Gender, Phone, Password) cleanly after clicking "OK"...');
+        await page.waitForTimeout(700);
+        const postOkInfo = await page.evaluate(() => ({
+          url: location.href,
+          hasInput: document.querySelectorAll('input').length > 0
+        }), 3000).catch(() => ({ url: '', hasInput: false }));
+        if (!postOkInfo.hasInput && !/\/reg(\/|\?|$)|\/r\.php/i.test(postOkInfo.url)) {
+          await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+          await page.waitForTimeout(800);
+        }
+      }
+
+      log('Waiting for Facebook signup form (First name & Last name fields)...');
+      const located = await waitForSignupForm(page, log, targetSignupUrl);
+      if (located && located.rateLimited) {
+        const resOutcome = await triggerFatalOrFreshRetry(
+          'Signup Form',
+          'Facebook rate limit ("We limit how often you can post, comment or do other things...") persisted after clicking OK.',
+          { allowRetryRateLimit: true }
+        );
+        return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+      }
+      if (!located || !located.found) {
+        if (featureLimitRetryUsed) {
+          const resOutcome = await triggerFatalOrFreshRetry(
+            'Signup Form',
+            'Signup form fields did not reload cleanly after rate-limit OK retry.',
+            { allowRetryRateLimit: true }
+          );
+          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+        }
+        throw new Error('Could not find First name / Last name fields on signup page.');
+      }
+
+      // 6. Human-like Typing of Random Female Name
+      log(`Human-typing female name: "${firstName} ${lastName}"...`);
+      await page.waitForTimeout(450 + Math.floor(Math.random() * 300));
+      const fnOk = await fillNameFieldHuman(page, 'first', firstName);
+      await page.waitForTimeout(350 + Math.floor(Math.random() * 300));
+      const lnOk = await fillNameFieldHuman(page, 'last', lastName);
+      if (!fnOk || !lnOk) {
+        throw new Error('Signup form opened, but could not fill name fields cleanly.');
+      }
+
+      // 7-10. Birthday, Gender (Female), Mobile Number & Password — order-independent for Desktop AND Mobile/Limited wizards
+      let birthdayDone = false;
+      let genderDone = false;
+      let phoneDone = !cleanPhone;
+      let passDone = !cleanPassword;
+      phoneOk = false;
+      passOk = false;
+      let retryAfterFeatureLimit = false;
+
+      for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
+        let ctrl = await detectSignupControls(page);
+
+        if (!birthdayDone && ctrl.hasBirthday) {
+          log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
+          await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
+          const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
+          log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
+          birthdayDone = true;
+        }
+
+        if (!genderDone && ctrl.hasGender) {
+          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          const genderOk = await selectFemaleGender(page);
+          log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
+          genderDone = true;
+        }
+
+        if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
+          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          const switchToMobileFirst = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['sign up with mobile number', 'use mobile number']);
+          if (switchToMobileFirst) {
+            log(`Clicked "${switchToMobileFirst}" to switch from email to mobile number...`);
+            await page.waitForTimeout(1400);
+          }
+          let phoneLoc = await locateInputByMeta(page, {
+            tag: 'phone',
+            preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+            metaKeywords: ['mobile number or email', 'mobile number', 'phone number', 'email or mobile'],
+            excludeTags: ['first', 'last', 'password'],
+            allowPassword: false
+          });
+          if (!phoneLoc || !phoneLoc.found) {
+            const switchMobile = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['mobile number', 'phone number']);
+            if (switchMobile) {
+              log(`Clicked "${switchMobile}" to enter mobile number...`);
+              await page.waitForTimeout(1600);
+              phoneLoc = await locateInputByMeta(page, {
+                tag: 'phone',
+                preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+                metaKeywords: ['mobile number', 'phone number', 'mobile number or email'],
+                excludeTags: ['first', 'last', 'password'],
+                allowPassword: false
+              });
+            }
+          }
+          if (!phoneLoc || !phoneLoc.found) {
+            phoneLoc = await page.evaluate(`(() => {
+              const lower = (document.body?.innerText || '').toLowerCase();
+              if (!lower.includes('mobile') && !lower.includes('phone')) return { found: false };
+              const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+                if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+                const t = (el.getAttribute('type') || 'text').toLowerCase();
+                if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
+              });
+              if (inputs.length === 1) {
+                inputs[0].setAttribute('data-fc-target', 'phone');
+                return { found: true };
+              }
+              return { found: false };
+            })()`).catch(() => ({ found: false }));
+          }
+          if (phoneLoc && phoneLoc.found) {
+            log(`Human-typing phone: "${cleanPhone}"...`);
+            phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
+            log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
+            if (phoneOk) phoneDone = true;
+          }
+        }
+
+        if (!passDone && ctrl.hasPassword) {
+          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          log('Human-typing configured password...');
+          const passLoc = await locateInputByMeta(page, {
+            tag: 'password',
+            preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
+            metaKeywords: ['new password', 'password'],
+            excludeTags: ['first', 'last', 'phone'],
+            allowPassword: true
+          });
+          if (passLoc && passLoc.found) {
+            passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
+          }
+          log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
+          if (passOk) passDone = true;
+        }
+
+        if (birthdayDone && genderDone && phoneDone && passDone) {
+          break;
+        }
+
+        const flMid = await handleFeatureLimitScreen(page, log);
+        if (flMid === 'dismissed' && !featureLimitRetryUsed) {
+          featureLimitRetryUsed = true;
+          retryAfterFeatureLimit = true;
+          break;
+        }
+        if (flMid !== 'none') {
+          const resOutcome = await triggerFatalOrFreshRetry(
+            'Signup Form',
+            'Facebook rate limit ("We limit how often you can post, comment or do other things...") failed during signup steps.',
+            { allowRetryRateLimit: true }
+          );
+          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+        }
+
+        const mobileErr = await page.evaluate(`(() => {
+          const lower = (document.body?.innerText || '').toLowerCase();
+          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|try a different number|an error occurred)/i);
+          return m ? m[0] : '';
+        })()`).catch(() => '');
+        if (mobileErr) {
           await handleFatalFailureAndClose({
             item,
             job,
             cleanPhone,
             finalName,
-            uid: item.uid || '',
-            stage: hitCheckpointDuringSignup ? 'Checkpoint' : (item.failStage || 'Number Rejected'),
-            reason: item.failReason || (hitCheckpointDuringSignup
-              ? 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").'
-              : 'Number rejected by Facebook signup form.'),
+            uid: '',
+            stage: 'Number Rejected',
+            reason: `Mobile signup rejected number ("${mobileErr}") before password step.`,
             page,
             connection,
             log
@@ -2531,19 +2684,99 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           reportEntrySaved = true;
           return;
         }
+
+        let nextBtn = null;
+        for (let t = 0; t < 2 && !nextBtn; t++) {
+          nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
+          if (!nextBtn) await page.waitForTimeout(450);
+        }
+        if (!nextBtn) break;
+        log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
+        await page.waitForTimeout(1400);
+        await dismissCookieBanner(page);
+      }
+
+      if (retryAfterFeatureLimit) {
+        continue;
+      }
+
+      if (cleanPhone || cleanPassword) {
+        try {
+          const savedProfile = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+          if (cleanPhone) savedProfile.phone = cleanPhone;
+          if (cleanPassword) savedProfile.password = cleanPassword;
+          fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
+        } catch {}
+      }
+
+      // 11. Submit & Handle OTP Verification
+      let hitCheckpointDuringSignup = false;
+      let hitFormErrorDuringSignup = false;
+      let hitFeatureLimitDuringSignup = false;
+      let hitRateLimitDuringSignup = false;
+      if (phoneOk && passOk) {
+        await page.waitForTimeout(400 + Math.floor(Math.random() * 250));
+        log('Clicking Submit / Sign Up button...');
+        const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
+        if (submitBtn) {
+          log(`Clicked "${submitBtn}". Waiting for OTP verification screen...`);
+          await page.waitForTimeout(2500);
+          const otpProxyJob = {
+            controller: job.controller,
+            canRetryFeatureLimit: !featureLimitRetryUsed,
+            get otp() { return item.otp; },
+            set otp(v) { item.otp = v; },
+            set failStage(v) { item.failStage = v; },
+            get failStage() { return item.failStage; },
+            set failReason(v) { item.failReason = v; },
+            get failReason() { return item.failReason; },
+            set hitCheckpoint(v) { hitCheckpointDuringSignup = !!v; },
+            get hitCheckpoint() { return hitCheckpointDuringSignup; },
+            set hitFormError(v) { hitFormErrorDuringSignup = !!v; },
+            get hitFormError() { return hitFormErrorDuringSignup; },
+            set hitRateLimit(v) { hitRateLimitDuringSignup = !!v; },
+            get hitRateLimit() { return hitRateLimitDuringSignup; },
+            set hitFeatureLimitRetry(v) { hitFeatureLimitDuringSignup = !!v; },
+            get hitFeatureLimitRetry() { return hitFeatureLimitDuringSignup; }
+          };
+          otpFinished = await waitAndFillOtp(page, otpProxyJob, log);
+          if (!otpFinished && hitFeatureLimitDuringSignup && !featureLimitRetryUsed) {
+            featureLimitRetryUsed = true;
+            continue;
+          }
+          if (!otpFinished && (hitCheckpointDuringSignup || hitFormErrorDuringSignup)) {
+            const resOutcome = await triggerFatalOrFreshRetry(
+              hitCheckpointDuringSignup ? 'Checkpoint' : (item.failStage || 'Number Rejected'),
+              item.failReason || (hitCheckpointDuringSignup
+                ? 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").'
+                : 'Number rejected by Facebook signup form.'),
+              { allowRetryRateLimit: !hitCheckpointDuringSignup && (hitRateLimitDuringSignup || featureLimitRetryUsed) }
+            );
+            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          }
+        } else {
+          item.failStage = 'Signup Form';
+          item.failReason = 'Could not find Submit / Sign Up button on signup page.';
+          log('⚠️ Could not find Submit button automatically.');
+          if (featureLimitRetryUsed && cleanPhone) {
+            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
+            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          }
+        }
       } else {
-        item.failStage = 'Signup Form';
-        item.failReason = 'Could not find Submit / Sign Up button on signup page.';
-        log('⚠️ Could not find Submit button automatically.');
+        if (!phoneOk && cleanPhone) {
+          item.failStage = 'Signup Form';
+          item.failReason = 'Phone number input field was not found on signup form.';
+          if (featureLimitRetryUsed) {
+            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
+            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          }
+        } else if (!cleanPhone && !cleanPassword) {
+          keepProfile = true;
+        }
+        log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female". Browser left OPEN.`);
       }
-    } else {
-      if (!phoneOk && cleanPhone) {
-        item.failStage = 'Signup Form';
-        item.failReason = 'Phone number input field was not found on signup form.';
-      } else if (!cleanPhone && !cleanPassword) {
-        keepProfile = true;
-      }
-      log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female". Browser left OPEN.`);
+      break;
     }
 
     // 12. Post-Login Automation: With 2FA OR Without 2FA (Optional Profile Pic + Export to Sheet)
@@ -2950,7 +3183,32 @@ async function executeFbCreatorJob(job) {
       while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
         const current = items[cursor++];
         if (!current) break;
-        await runSingleAccountItem(job, current, parsedProxy, { slotIndex, parallelSlots: limit, stickySessionsEnabled });
+        const outcome = await runSingleAccountItem(job, current, parsedProxy, {
+          slotIndex,
+          parallelSlots: limit,
+          stickySessionsEnabled,
+          allowFreshBrowserRetry: true
+        });
+        if (outcome === 'fresh_retry_rate_limit') {
+          if (!job.stopRequested && !job.controller.signal.aborted) {
+            current.state = 'queued';
+            current.profileName = null;
+            current.uid = null;
+            current.failStage = null;
+            current.failReason = null;
+            current.error = null;
+            await new Promise(r => setTimeout(r, 1200));
+            await runSingleAccountItem(job, current, parsedProxy, {
+              slotIndex,
+              parallelSlots: limit,
+              stickySessionsEnabled,
+              allowFreshBrowserRetry: false
+            });
+          } else {
+            current.state = 'cancelled';
+            current.error = 'Cancelled before fresh-browser retry.';
+          }
+        }
       }
     };
 
