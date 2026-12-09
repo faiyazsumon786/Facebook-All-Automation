@@ -43,18 +43,33 @@ async function extractFacebookCookiesAndUid(page) {
 
 function isCheckpointState(url = '', lower = '') {
   return (
-    /\/checkpoint(\/|\?|$)/i.test(url) ||
+    /\/checkpoint/i.test(url) ||
+    /\/suspended|\/disabled|\/locked/i.test(url) ||
     lower.includes("confirm you're human") ||
+    lower.includes("confirm that you're human") ||
+    lower.includes("verify you're human") ||
+    lower.includes("let us know you're human") ||
     lower.includes('we suspended your account') ||
+    lower.includes('suspended your account') ||
     lower.includes('your account has been suspended') ||
     lower.includes('your account has been disabled') ||
+    lower.includes('disabled your account') ||
     lower.includes('your account has been locked') ||
     lower.includes('account has been locked') ||
+    lower.includes('locked your account') ||
+    lower.includes('180 days') ||
+    lower.includes('days left to appeal') ||
+    lower.includes('submit an appeal') ||
+    lower.includes('disagree with decision') ||
+    lower.includes('request a review') ||
     lower.includes('upload a photo of yourself') ||
     lower.includes('take a video selfie') ||
     lower.includes('record a video selfie') ||
     lower.includes("help us confirm it's you") ||
-    lower.includes('confirm your identity')
+    lower.includes('confirm your identity') ||
+    lower.includes('unusual activity') ||
+    lower.includes('security check') ||
+    lower.includes('choose all images')
   );
 }
 
@@ -234,6 +249,7 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
   const deadline = Date.now() + timeoutMs;
   let checkpointNoticed = false;
   let checkpointStreak = 0;
+  let cleanLoggedInStreak = 0;
   let confirmNoticed = false;
   let lastState = 'no_cookie';
   let lastUid = '';
@@ -245,6 +261,7 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
       lower: (document.body?.innerText || '').toLowerCase()
     }), 4000).catch(() => ({ url: '', lower: '' }));
 
+    const hasFbUrl = !!(state.url && state.url.includes('facebook.com'));
     const onCheckpoint = isCheckpointState(state.url, state.lower);
     const isSaveDevicePrompt = isSaveDevicePromptState(state.url, state.lower);
     const onConfirm = !isSaveDevicePrompt && (
@@ -255,23 +272,8 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
     );
     const onRegOrLogin = !isSaveDevicePrompt && /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
 
-    const isNuxSkipPrompt = !isSaveDevicePrompt && isOnboardingNuxState(state.lower);
-    if (isSaveDevicePrompt || isNuxSkipPrompt) {
-      if (isSaveDevicePrompt) await dismissSaveDeviceWithNotNow(page, log);
-      else await dismissOnboardingNux(page, log);
-      const refreshed = await extractFacebookCookiesAndUid(page).catch(() => ({ uid, cookies }));
-      const finalUid = refreshed.uid || uid;
-      if (finalUid && /^\d+$/.test(finalUid)) {
-        return {
-          ok: true,
-          uid: finalUid,
-          cookies: refreshed.cookies || cookies,
-          lastState: 'logged_in'
-        };
-      }
-    }
-
     if (onCheckpoint) {
+      cleanLoggedInStreak = 0;
       checkpointStreak++;
       if (uid && /^\d+$/.test(uid)) lastUid = uid;
       lastState = 'checkpoint';
@@ -283,7 +285,7 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
           log(`⏳ Account UID ${lastUid || 'N/A'} is currently on a checkpoint page — complete it in Chrome to continue ${auto2fa ? '2FA' : 'Profile Pic & Export'}...`);
         }
       }
-      if (failFastOnCheckpoint && checkpointStreak >= 4) {
+      if (failFastOnCheckpoint && checkpointStreak >= 2) {
         return { ok: false, uid: lastUid, cookies: '', lastState: 'checkpoint' };
       }
       await page.waitForTimeout(1200);
@@ -292,11 +294,27 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
 
     checkpointStreak = 0;
 
-    if (uid && /^\d+$/.test(uid)) {
+    const isNuxSkipPrompt = !isSaveDevicePrompt && isOnboardingNuxState(state.lower);
+    if (isSaveDevicePrompt || isNuxSkipPrompt) {
+      cleanLoggedInStreak = 0;
+      if (isSaveDevicePrompt) await dismissSaveDeviceWithNotNow(page, log);
+      else await dismissOnboardingNux(page, log);
+      // Never return logged_in blindly after clicking Not Now / Skip; re-scan destination page for checkpoint first
+      await page.waitForTimeout(1200);
+      continue;
+    }
+
+    if (uid && /^\d+$/.test(uid) && hasFbUrl) {
       lastUid = uid;
       if (!onConfirm && !onRegOrLogin) {
-        return { ok: true, uid, cookies, lastState: 'logged_in' };
+        cleanLoggedInStreak++;
+        if (cleanLoggedInStreak >= 2) {
+          return { ok: true, uid, cookies, lastState: 'logged_in' };
+        }
+        await page.waitForTimeout(1300);
+        continue;
       }
+      cleanLoggedInStreak = 0;
       if (onConfirm) {
         lastState = 'confirmemail';
         if (!confirmNoticed) {
@@ -306,10 +324,13 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
       } else {
         lastState = 'reg_or_login';
       }
-    } else if (onConfirm) {
-      lastState = 'confirmemail';
-    } else if (onRegOrLogin) {
-      lastState = 'reg_or_login';
+    } else {
+      cleanLoggedInStreak = 0;
+      if (onConfirm) {
+        lastState = 'confirmemail';
+      } else if (onRegOrLogin) {
+        lastState = 'reg_or_login';
+      }
     }
     await page.waitForTimeout(1200);
   }

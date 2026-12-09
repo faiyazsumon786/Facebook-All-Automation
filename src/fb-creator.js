@@ -1376,8 +1376,9 @@ async function verifyCreatedSessionOnHomepage(page, log) {
   await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 14000 }).catch(() => {});
   await page.waitForTimeout(1200);
 
-  const checkDeadline = Date.now() + 9000;
+  const checkDeadline = Date.now() + 10000;
   let attempts = 0;
+  let cleanHits = 0;
   while (Date.now() < checkDeadline) {
     attempts++;
     const { uid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
@@ -1391,13 +1392,18 @@ async function verifyCreatedSessionOnHomepage(page, log) {
     }
     const isSaveDevice = /\/login\/save-device/i.test(cur.url);
     const stillRejected = !isSaveDevice && /confirmemail|\/confirm_?code|\/verify|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
-    if (uid && /^\d+$/.test(uid) && !stillRejected) {
-      return { status: 'created', uid };
+    if (uid && /^\d+$/.test(uid) && cur.url.includes('facebook.com') && !isSaveDevice && !stillRejected) {
+      cleanHits++;
+      if (cleanHits >= 2) {
+        return { status: 'created', uid };
+      }
+    } else {
+      cleanHits = 0;
     }
     if (attempts >= 3 && stillRejected && cur.lower.includes('enter the confirmation code')) {
       return { status: 'rejected', uid: '' };
     }
-    await page.waitForTimeout(900);
+    await page.waitForTimeout(1000);
   }
   return { status: 'rejected', uid: '' };
 }
@@ -1650,10 +1656,17 @@ async function waitAndFillOtp(page, job, log) {
 
     if (screenState.isNuxSkip) {
       await dismissOnboardingNux(page, log);
-      const { uid: nuxUid } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
-      if (nuxUid && /^\d+$/.test(nuxUid)) {
-        log(`✅ Account confirmed past post-signup screen (UID: ${nuxUid})!`);
-        return true;
+      await page.waitForTimeout(900);
+      const postNux = await page.evaluate(() => ({
+        url: location.href,
+        lower: (document.body?.innerText || '').toLowerCase()
+      }), 3000).catch(() => ({ url: '', lower: '' }));
+      if (isCheckpointState(postNux.url, postNux.lower)) {
+        job.failStage = 'Checkpoint';
+        job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+        job.hitCheckpoint = true;
+        log('⛔ Checkpoint detected right after onboarding screen!');
+        return false;
       }
       stuckOnRegStreak = 0;
       formErrorStreak = 0;
@@ -2801,17 +2814,48 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           if (loginInfo.cookies) confirmedProfile.importCookie = loginInfo.cookies;
           fs.writeFileSync(profileFile, JSON.stringify(confirmedProfile, null, 2));
         } catch {}
-        log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
+        log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'verifying feed & Sheet Export')}...`);
         await dismissCookieBanner(page, log);
+        await dismissOnboardingNux(page, log).catch(() => {});
         await clickButtonByTexts(page, ['not now'], ['not now']).catch(() => {});
-        if ((shouldRun2fa || !shouldUploadPic) && !(limitedMode && !shouldRun2fa && !shouldUploadPic && !autoCreatePage)) {
-          const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
-          if (!/\/\/(www|web)\.facebook\.com\//i.test(curHostUrl)) {
-            await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
-          }
-          await page.waitForTimeout(shouldRun2fa ? 1100 : 500);
-        } else {
-          await page.waitForTimeout(450);
+
+        const checkLivePageCheckpoint = async () => {
+          const curPage = await page.evaluate(() => ({
+            url: location.href,
+            lower: (document.body?.innerText || '').toLowerCase()
+          }), 3500).catch(() => ({ url: '', lower: '' }));
+          return isCheckpointState(curPage.url, curPage.lower);
+        };
+
+        // Always settle on Facebook home (m.facebook.com for Limited Mobile, www.facebook.com otherwise) so delayed checkpoints show up BEFORE Without 2FA / Sheet Export
+        const targetHomeUrl = limitedMode ? 'https://m.facebook.com/' : 'https://www.facebook.com/';
+        const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
+        const onExpectedFeedHost = limitedMode
+          ? /\/\/(m|www|web)\.facebook\.com\/?(?:home\.php)?(?:\?|$)/i.test(curHostUrl)
+          : /\/\/(www|web)\.facebook\.com\//i.test(curHostUrl);
+        if (!onExpectedFeedHost || (!shouldRun2fa && !shouldUploadPic)) {
+          await page.goto(targetHomeUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        }
+        await page.waitForTimeout(shouldRun2fa ? 1100 : 2400);
+        await dismissOnboardingNux(page, log).catch(() => {});
+        if (await checkLivePageCheckpoint()) {
+          keepProfile = false;
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: loginInfo.uid,
+            stage: 'Checkpoint',
+            reason: 'Account hit Facebook Checkpoint on home/feed verification — skipped Sheet export & removed profile.',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
         }
 
         let twofaRes = {
@@ -2979,6 +3023,28 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             reportEntrySaved = true;
             return;
           }
+        }
+
+        // Final safety check before saving locally or syncing to Without 2FA / Create ID Sheet
+        await page.waitForTimeout(700);
+        if (await checkLivePageCheckpoint()) {
+          keepProfile = false;
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: finalUid,
+            stage: 'Checkpoint',
+            reason: 'Account hit Facebook Checkpoint right before export — skipped Without 2FA / Create ID & removed profile.',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
         }
 
         // Save locally (data/created-accounts.csv) & sync to Live Google Sheet
