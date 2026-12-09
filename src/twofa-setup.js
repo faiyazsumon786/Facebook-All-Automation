@@ -11,6 +11,7 @@ async function extractFacebookCookiesAndUid(page) {
         'https://www.facebook.com/',
         'https://web.facebook.com/',
         'https://m.facebook.com/',
+        'https://limited.facebook.com/',
         'https://accountscenter.facebook.com/'
       ]
     }).catch(() => ({ cookies: [] }));
@@ -78,7 +79,23 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
       state.lower.includes('enter the confirmation code') ||
       state.lower.includes('to confirm your account') ||
       state.lower.includes('enter the 5-digit code');
-    const onRegOrLogin = /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
+    const isSaveDevicePrompt = /\/login\/save-device/i.test(state.url) ||
+      state.lower.includes('log in with one tap') ||
+      state.lower.includes('save your password now') ||
+      state.lower.includes('save your login info');
+    const onRegOrLogin = !isSaveDevicePrompt && /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
+
+    if (isSaveDevicePrompt && uid && /^\d+$/.test(uid)) {
+      await clickCenterButton(page, ['ok', 'continue', 'not now'], ['ok']).catch(() => {});
+      await page.waitForTimeout(700);
+      const refreshed = await extractFacebookCookiesAndUid(page).catch(() => ({ uid, cookies }));
+      return {
+        ok: true,
+        uid: refreshed.uid || uid,
+        cookies: refreshed.cookies || cookies,
+        lastState: 'logged_in'
+      };
+    }
 
     if (onCheckpoint) {
       checkpointStreak++;

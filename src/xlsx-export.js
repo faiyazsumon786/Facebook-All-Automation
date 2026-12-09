@@ -1,4 +1,5 @@
 const zlib = require('zlib');
+const { classifyCreatorReport } = require('./sheet-sync');
 
 // Precomputed IEEE 802.3 CRC-32 table for ZIP generation
 const CRC_TABLE = (() => {
@@ -101,19 +102,40 @@ function inlineCell(ref, styleIdx, value) {
   return `<c r="${ref}" t="inlineStr" s="${styleIdx}"><is><t>${escapeXml(value)}</t></is></c>`;
 }
 
+function colLetter(zeroIdx) {
+  let n = zeroIdx + 1;
+  let out = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out || 'A';
+}
+
+function sanitizeSheetName(name, fallback = 'Sheet') {
+  return String(name || fallback).replace(/[\\/?*[\]:]/g, '_').slice(0, 31) || fallback;
+}
+
 /**
- * Generates a native styled .xlsx Excel workbook buffer with columns:
- * UID | Pass | 2FA | Cookies
+ * Generates a native styled multi-sheet .xlsx Excel workbook buffer.
+ * Each sheet: { name, headerStyle?, columns: [{ header, width, style }], rows: [string[]] }
  */
-function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
-  const safeSheetName = escapeXml((sheetLabel || 'Accounts').replace(/[\\/?*[\]:]/g, '_').slice(0, 31) || 'Accounts');
+function buildMultiSheetXlsxBuffer(sheets = []) {
+  const safeSheets = (Array.isArray(sheets) && sheets.length)
+    ? sheets
+    : [{ name: 'Sheet1', columns: [{ header: 'Empty', width: 20 }], rows: [] }];
+
+  const contentTypesOverrides = safeSheets
+    .map((_, idx) => `  <Override PartName="/xl/worksheets/sheet${idx + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`)
+    .join('\n');
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
-  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+${contentTypesOverrides}
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
 </Types>`;
 
@@ -122,16 +144,32 @@ function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>`;
 
+  const sheetRels = safeSheets
+    .map((_, idx) => `  <Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`)
+    .join('\n');
+  const stylesRelId = `rId${safeSheets.length + 1}`;
+
   const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
-  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+${sheetRels}
+  <Relationship Id="${stylesRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
 </Relationships>`;
+
+  const usedNames = new Set();
+  const sheetTags = safeSheets.map((s, idx) => {
+    let base = sanitizeSheetName(s.name, `Sheet${idx + 1}`);
+    if (usedNames.has(base.toLowerCase())) {
+      const suffix = `_${idx + 1}`;
+      base = base.slice(0, 31 - suffix.length) + suffix;
+    }
+    usedNames.add(base.toLowerCase());
+    return `    <sheet name="${escapeXml(base)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`;
+  }).join('\n');
 
   const workbookXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <sheets>
-    <sheet name="${safeSheetName}" sheetId="1" r:id="rId1"/>
+${sheetTags}
   </sheets>
 </workbook>`;
 
@@ -143,11 +181,14 @@ function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
     <font><b/><sz val="10.5"/><color rgb="FF1D4ED8"/><name val="Segoe UI"/></font>
     <font><b/><sz val="10"/><color rgb="FF0F766E"/><name val="Consolas"/></font>
   </fonts>
-  <fills count="4">
+  <fills count="7">
     <fill><patternFill patternType="none"/></fill>
     <fill><patternFill patternType="gray125"/></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FF1E293B"/></patternFill></fill>
     <fill><patternFill patternType="solid"><fgColor rgb="FFF1F5F9"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFC2410C"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFB45309"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF991B1B"/></patternFill></fill>
   </fills>
   <borders count="3">
     <border><left/><right/><top/><bottom/><diagonal/></border>
@@ -169,7 +210,7 @@ function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
   <cellStyleXfs count="1">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
   </cellStyleXfs>
-  <cellXfs count="10">
+  <cellXfs count="13">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="49" fontId="1" fillId="2" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
     <xf numFmtId="49" fontId="2" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="0"/></xf>
@@ -180,54 +221,197 @@ function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
     <xf numFmtId="49" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="0"/></xf>
     <xf numFmtId="49" fontId="3" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="0"/></xf>
     <xf numFmtId="49" fontId="0" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="0"/></xf>
+    <xf numFmtId="49" fontId="1" fillId="4" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="49" fontId="1" fillId="5" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
+    <xf numFmtId="49" fontId="1" fillId="6" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
   </cellXfs>
   <cellStyles count="1">
     <cellStyle name="Normal" xfId="0" builtinId="0"/>
   </cellStyles>
 </styleSheet>`;
 
-  const rowXmlParts = [
-    `<row r="1" ht="28" customHeight="1">${inlineCell('A1', 1, 'UID')}${inlineCell('B1', 1, 'Pass')}${inlineCell('C1', 1, '2FA')}${inlineCell('D1', 1, 'Cookies')}</row>`
+  const zipEntries = [
+    { name: '[Content_Types].xml', data: contentTypesXml },
+    { name: '_rels/.rels', data: rootRelsXml },
+    { name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml },
+    { name: 'xl/workbook.xml', data: workbookXml },
+    { name: 'xl/styles.xml', data: stylesXml }
   ];
 
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const rowNum = i + 2;
-    const baseStyle = (i % 2 === 1) ? 6 : 2;
-    rowXmlParts.push(
-      `<row r="${rowNum}" ht="22" customHeight="1">${inlineCell(`A${rowNum}`, baseStyle, r.uid)}${inlineCell(`B${rowNum}`, baseStyle + 1, r.pass)}${inlineCell(`C${rowNum}`, baseStyle + 2, r.twoFactor)}${inlineCell(`D${rowNum}`, baseStyle + 3, r.cookies)}</row>`
-    );
-  }
+  safeSheets.forEach((sheet, idx) => {
+    const cols = Array.isArray(sheet.columns) && sheet.columns.length ? sheet.columns : [{ header: 'Value', width: 22 }];
+    const rows = Array.isArray(sheet.rows) ? sheet.rows : [];
+    const headerStyle = Number.isInteger(sheet.headerStyle) ? sheet.headerStyle : 1;
 
-  const lastRow = Math.max(1, rows.length + 1);
-  const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    const headerCells = cols.map((c, cIdx) => inlineCell(`${colLetter(cIdx)}1`, headerStyle, c.header || '')).join('');
+    const rowXmlParts = [`<row r="1" ht="28" customHeight="1">${headerCells}</row>`];
+
+    for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+      const vals = rows[rIdx] || [];
+      const rowNum = rIdx + 2;
+      const zebraOffset = (rIdx % 2 === 1) ? 4 : 0;
+      const cells = cols.map((c, cIdx) => {
+        const baseCellStyle = Number.isInteger(c.style) ? c.style : 3;
+        return inlineCell(`${colLetter(cIdx)}${rowNum}`, baseCellStyle + zebraOffset, vals[cIdx] ?? '');
+      }).join('');
+      rowXmlParts.push(`<row r="${rowNum}" ht="22" customHeight="1">${cells}</row>`);
+    }
+
+    const lastCol = colLetter(cols.length - 1);
+    const lastRow = Math.max(1, rows.length + 1);
+    const colsXml = cols
+      .map((c, cIdx) => `<col min="${cIdx + 1}" max="${cIdx + 1}" width="${c.width || 20}" customWidth="1"/>`)
+      .join('\n    ');
+
+    const sheetXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-  <dimension ref="A1:D${lastRow}"/>
+  <dimension ref="A1:${lastCol}${lastRow}"/>
   <sheetViews>
-    <sheetView tabSelected="1" workbookViewId="0">
+    <sheetView${idx === 0 ? ' tabSelected="1"' : ''} workbookViewId="0">
       <pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>
     </sheetView>
   </sheetViews>
   <sheetFormatPr defaultRowHeight="22"/>
   <cols>
-    <col min="1" max="1" width="22" customWidth="1"/>
-    <col min="2" max="2" width="20" customWidth="1"/>
-    <col min="3" max="3" width="26" customWidth="1"/>
-    <col min="4" max="4" width="68" customWidth="1"/>
+    ${colsXml}
   </cols>
   <sheetData>
     ${rowXmlParts.join('\n    ')}
   </sheetData>
+  <autoFilter ref="A1:${lastCol}${lastRow}"/>
 </worksheet>`;
 
-  return buildZipBuffer([
-    { name: '[Content_Types].xml', data: contentTypesXml },
-    { name: '_rels/.rels', data: rootRelsXml },
-    { name: 'xl/_rels/workbook.xml.rels', data: workbookRelsXml },
-    { name: 'xl/workbook.xml', data: workbookXml },
-    { name: 'xl/styles.xml', data: stylesXml },
-    { name: 'xl/worksheets/sheet1.xml', data: sheetXml }
+    zipEntries.push({ name: `xl/worksheets/sheet${idx + 1}.xml`, data: sheetXml });
+  });
+
+  return buildZipBuffer(zipEntries);
+}
+
+/**
+ * Generates a native styled .xlsx Excel workbook buffer with columns:
+ * UID | Pass | 2FA | Cookies
+ */
+function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
+  return buildMultiSheetXlsxBuffer([
+    {
+      name: sheetLabel || 'Accounts',
+      headerStyle: 1,
+      columns: [
+        { header: 'UID', width: 22, style: 2 },
+        { header: 'Pass', width: 20, style: 3 },
+        { header: '2FA', width: 26, style: 4 },
+        { header: 'Cookies', width: 68, style: 5 }
+      ],
+      rows: (rows || []).map(r => [r.uid || '', r.pass || '', r.twoFactor || '', r.cookies || ''])
+    }
   ]);
 }
 
-module.exports = { buildAccountsXlsxBuffer };
+/**
+ * Generates a 4-tab Excel workbook matching active Google Sheet tabs:
+ * Create ID | Without 2FA | Checkpoint Id | Failed Number
+ */
+function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
+  const createIds = [];
+  const without2fa = [];
+  for (const a of (accounts || [])) {
+    const twoFa = String(a.twoFactor || '').trim();
+    if (!twoFa || twoFa.toUpperCase() === 'N/A' || a.mode === 'no_2fa') {
+      without2fa.push(a);
+    } else {
+      createIds.push(a);
+    }
+  }
+
+  const checkpoints = [];
+  const failedNumbers = [];
+
+  for (const r of (reports || [])) {
+    const cat = classifyCreatorReport(r);
+    if (cat === 'checkpoint') checkpoints.push(r);
+    else if (cat !== 'success') failedNumbers.push(r);
+  }
+
+  const formatPair = (r) => {
+    const num = String(r.number || '').trim();
+    const otp = String(r.otp || '').trim();
+    return otp ? `${num}|${otp}` : num;
+  };
+
+  const accountColumns = [
+    { header: 'Number', width: 18, style: 2 },
+    { header: 'UID', width: 22, style: 2 },
+    { header: 'Pass', width: 18, style: 3 },
+    { header: '2FA', width: 26, style: 4 },
+    { header: 'Cookies', width: 64, style: 5 },
+    { header: 'Page', width: 22, style: 3 },
+    { header: 'Profile', width: 20, style: 3 },
+    { header: 'Created At', width: 22, style: 3 }
+  ];
+  const mapAccountRow = (a) => [
+    a.number || '',
+    a.uid || '',
+    a.pass || '',
+    a.twoFactor || '',
+    a.cookies || '',
+    a.page || a.pageStatus || 'No Create',
+    a.profileName || '',
+    a.createdAt || ''
+  ];
+
+  const reportColumns = [
+    { header: 'Number', width: 18, style: 2 },
+    { header: 'OTP', width: 10, style: 4 },
+    { header: 'Number|OTP', width: 26, style: 4 },
+    { header: 'Name', width: 20, style: 3 },
+    { header: 'UID', width: 22, style: 2 },
+    { header: 'Stage', width: 18, style: 3 },
+    { header: 'Reason', width: 48, style: 3 },
+    { header: 'Profile', width: 20, style: 3 },
+    { header: 'Time', width: 20, style: 3 }
+  ];
+  const mapReportRow = (r, defaultStage) => [
+    r.number || '',
+    r.otp || '',
+    formatPair(r),
+    r.femaleName || '',
+    r.uid || '',
+    r.stage || defaultStage,
+    r.reason || '',
+    r.profileName || '',
+    r.timestamp || ''
+  ];
+
+  return buildMultiSheetXlsxBuffer([
+    {
+      name: 'Create ID',
+      headerStyle: 1,
+      columns: accountColumns,
+      rows: createIds.map(mapAccountRow)
+    },
+    {
+      name: 'Without 2FA',
+      headerStyle: 1,
+      columns: accountColumns,
+      rows: without2fa.map(mapAccountRow)
+    },
+    {
+      name: 'Checkpoint Id',
+      headerStyle: 10,
+      columns: reportColumns,
+      rows: checkpoints.map(r => mapReportRow(r, 'Checkpoint'))
+    },
+    {
+      name: 'Failed Number',
+      headerStyle: 11,
+      columns: reportColumns,
+      rows: failedNumbers.map(r => mapReportRow(r, 'Failed Number'))
+    }
+  ]);
+}
+
+module.exports = {
+  buildMultiSheetXlsxBuffer,
+  buildAccountsXlsxBuffer,
+  buildCreatorReportsXlsxBuffer
+};

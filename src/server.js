@@ -55,11 +55,12 @@ const {
   csvEscape,
   testSheetWebhook,
   syncLocalAccountsToSheet,
+  loadLocalAccounts,
   loadCreatorReports,
   clearCreatorReports
 } = require('./sheet-sync');
 const { inspectPicFolder } = require('./profile-pic');
-const { buildAccountsXlsxBuffer } = require('./xlsx-export');
+const { buildAccountsXlsxBuffer, buildCreatorReportsXlsxBuffer } = require('./xlsx-export');
 const { inspectProxyLocation } = require('./geo');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
@@ -607,7 +608,8 @@ async function handleApi(req, res, url) {
 
     // 6. FB Account Creator (Dynamic Proxy + Random UA + Auto-Fill Female Name)
     if (url.pathname === '/api/fb-creator/random-ua' && req.method === 'GET') {
-      const platform = url.searchParams.get('platform') || 'Windows';
+      const limitedMode = url.searchParams.get('limitedMode') === '1' || url.searchParams.get('limitedMode') === 'true';
+      const platform = limitedMode ? 'iPhone' : (url.searchParams.get('platform') || 'Windows');
       const userAgent = generateRandomUserAgent(platform);
       return send(res, 200, { ok: true, userAgent });
     }
@@ -672,6 +674,18 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok: true, reports: loadCreatorReports() });
     }
 
+    if (url.pathname === '/api/fb-creator/reports/xlsx' && req.method === 'GET') {
+      const accounts = loadLocalAccounts();
+      const reports = loadCreatorReports();
+      const buf = buildCreatorReportsXlsxBuffer({ accounts, reports });
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="FB-Creator-Report-${new Date().toISOString().slice(0, 10)}.xlsx"`,
+        'Content-Length': buf.length
+      });
+      return res.end(buf);
+    }
+
     if (url.pathname === '/api/fb-creator/reports/clear' && req.method === 'POST') {
       clearCreatorReports();
       return send(res, 200, { ok: true });
@@ -704,6 +718,7 @@ async function handleApi(req, res, url) {
           proxyScheme: body.proxyScheme || 'http',
           autoStickySession: body.autoStickySession !== false,
           platform: body.platform || 'Windows',
+          limitedMode: body.limitedMode === true,
           alwaysRandomUa: body.alwaysRandomUa !== false,
           customUserAgent: body.customUserAgent || '',
           folder: body.folder || 'General',

@@ -8,7 +8,7 @@ const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState } = require('./twofa-setup');
-const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
+const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
@@ -587,6 +587,7 @@ async function dismissCookieBanner(page, log = null) {
 }
 
 const FB_SIGNUP_URL = 'https://www.facebook.com/reg/';
+const FB_LIMITED_SIGNUP_URL = 'https://limited.facebook.com/reg/?cid=103&refsrc=deprecated&soft=hjk';
 
 async function locateNameInputs(page) {
   return page.evaluate(`(() => {
@@ -606,6 +607,7 @@ async function locateNameInputs(page) {
       if (el.name) parts.push(el.name);
       if (el.id) parts.push(el.id);
       if (el.placeholder) parts.push(el.placeholder);
+      if (el.autocomplete) parts.push(el.autocomplete);
       const aria = el.getAttribute('aria-label');
       if (aria) parts.push(aria);
       const labelledBy = el.getAttribute('aria-labelledby');
@@ -621,9 +623,9 @@ async function locateNameInputs(page) {
         }
       }
       let cur = el.parentElement;
-      for (let i = 0; i < 3 && cur; i++) {
+      for (let i = 0; i < 4 && cur; i++) {
         const txt = (cur.innerText || '').trim();
-        if (txt && txt.length <= 60) parts.push(txt);
+        if (txt && txt.length <= 80) parts.push(txt);
         cur = cur.parentElement;
       }
       return parts.join(' ').replace(/\\s+/g, ' ').trim().toLowerCase();
@@ -635,16 +637,16 @@ async function locateNameInputs(page) {
 
     for (const el of inputs) {
       const meta = getAssociatedText(el);
-      if (!fn && (el.name === 'firstname' || meta.includes('first name'))) {
+      if (!fn && (el.name === 'firstname' || el.autocomplete === 'given-name' || meta.includes('first name'))) {
         fn = el;
-      } else if (!ln && (el.name === 'lastname' || meta.includes('last name') || meta.includes('surname'))) {
+      } else if (!ln && (el.name === 'lastname' || el.autocomplete === 'family-name' || meta.includes('last name') || meta.includes('surname'))) {
         ln = el;
       }
     }
 
     if ((!fn || !ln) && inputs.length >= 2) {
       const bodyText = (document.body?.innerText || '').toLowerCase();
-      if (bodyText.includes('first name') && (bodyText.includes('last name') || bodyText.includes('surname'))) {
+      if (bodyText.includes('first name') || bodyText.includes('surname') || bodyText.includes('last name') || bodyText.includes("what's your name")) {
         const withRect = inputs.map(el => ({ el, r: el.getBoundingClientRect() }));
         for (let i = 0; i < withRect.length - 1; i++) {
           const a = withRect[i];
@@ -655,10 +657,8 @@ async function locateNameInputs(page) {
             break;
           }
         }
-        if (!fn && !ln) {
-          fn = inputs[0];
-          ln = inputs[1];
-        }
+        if (!fn) fn = inputs[0];
+        if (!ln) ln = inputs.find(x => x !== fn) || null;
       }
     }
 
@@ -676,10 +676,11 @@ async function locateNameInputs(page) {
   })()`, 3500).catch(() => ({ found: false, fn: null, ln: null }));
 }
 
-async function waitForSignupForm(page, log) {
+async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL) {
   const deadline = Date.now() + 45000;
   let lastClickAt = 0;
   let netRetries = 0;
+  let diagLogged = false;
 
   while (Date.now() < deadline) {
     // Detect browser / proxy connection error pages and retry rotating proxy up to 3 times
@@ -696,7 +697,7 @@ async function waitForSignupForm(page, log) {
         netRetries++;
         log(`⚠️ Proxy tunnel blip (${errCode}) on rotating IP — retrying (${netRetries}/3)...`);
         await page.waitForTimeout(1500);
-        await page.goto(FB_SIGNUP_URL, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
+        await page.goto(signupUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
         await page.waitForTimeout(2000);
         continue;
       }
@@ -765,6 +766,17 @@ async function waitForSignupForm(page, log) {
     }
 
     await page.waitForTimeout(800);
+    if (!diagLogged && Date.now() > deadline - 37000) {
+      diagLogged = true;
+      const diag = await page.evaluate(() => ({
+        url: location.href,
+        inputs: document.querySelectorAll('input').length,
+        w: window.innerWidth
+      }), 2000).catch(() => null);
+      if (diag) {
+        log(`⏳ Still scanning signup form (url=${diag.url}, inputs=${diag.inputs}, viewportW=${diag.w})...`);
+      }
+    }
   }
 
   return await locateNameInputs(page);
@@ -792,7 +804,10 @@ async function fillNameFieldHuman(page, tag, value) {
 
   await page.evaluate(`((sel) => {
     const el = document.querySelector(sel);
-    if (el) { el.focus(); }
+    if (el) {
+      el.focus();
+      if (document.activeElement !== el) el.click();
+    }
   })(${JSON.stringify(selector)})`).catch(() => {});
 
   if (typeof page.humanType === 'function') {
@@ -843,6 +858,7 @@ async function selectMetaDropdown(page, {
       });
       if (!match) return false;
       el.focus();
+      match.selected = true;
       el.value = match.value;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1050,28 +1066,6 @@ async function detectSignupControls(page) {
     });
     return { hasBirthday, hasGender, hasPhone, hasPassword };
   })()`).catch(() => ({ hasBirthday: false, hasGender: false, hasPhone: false, hasPassword: false }));
-}
-
-async function advanceWizardStepIfNeeded(page, log, stepLabel, checkFn) {
-  let state = await detectSignupControls(page);
-  if (checkFn(state)) return state;
-
-  let nextClicked = null;
-  for (let tryIdx = 0; tryIdx < 3 && !nextClicked; tryIdx++) {
-    nextClicked = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
-    if (!nextClicked) await page.waitForTimeout(450);
-  }
-  if (!nextClicked) return state;
-
-  log(`Mobile/wizard step: clicked "${nextClicked}" -> waiting for ${stepLabel}...`);
-  const waitDeadline = Date.now() + 9000;
-  while (Date.now() < waitDeadline) {
-    await page.waitForTimeout(450);
-    await dismissCookieBanner(page);
-    state = await detectSignupControls(page);
-    if (checkFn(state)) return state;
-  }
-  return state;
 }
 
 async function selectFemaleGender(page) {
@@ -1300,7 +1294,8 @@ async function verifyCreatedSessionOnHomepage(page, log) {
     if (isCheckpointState(cur.url, cur.lower)) {
       return { status: 'checkpoint', uid: uid || '' };
     }
-    const stillRejected = /confirmemail|\/confirm_?code|\/verify|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
+    const isSaveDevice = /\/login\/save-device/i.test(cur.url);
+    const stillRejected = !isSaveDevice && /confirmemail|\/confirm_?code|\/verify|\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(cur.url);
     if (uid && /^\d+$/.test(uid) && !stillRejected) {
       return { status: 'created', uid };
     }
@@ -1322,6 +1317,7 @@ async function waitAndFillOtp(page, job, log) {
   let formErrorLogged = '';
   let regRetryUsed = false;
   let lastMobileConsentAt = 0;
+  let lastWhatsappClickAt = 0;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -1510,14 +1506,75 @@ async function waitAndFillOtp(page, job, log) {
       });
 
       const bodyLowerAll = (document.body?.innerText || '').toLowerCase();
-      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && (
+      const isWhatsAppDeliveryPrompt = !isCaptcha && !hasOtpField && (
+        bodyLowerAll.includes('send code via whatsapp') ||
+        (bodyLowerAll.includes('confirm your mobile number') && bodyLowerAll.includes('whatsapp')) ||
+        (bodyLowerAll.includes('choose how you want to confirm') && bodyLowerAll.includes('whatsapp'))
+      );
+      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && !isWhatsAppDeliveryPrompt && (
         bodyLowerAll.includes("agree to facebook's terms") ||
         bodyLowerAll.includes('terms and privacy policy') ||
         bodyLowerAll.includes('save your login info')
       );
 
-      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false }));
+      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt };
+    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false }));
+
+    if (screenState.isWhatsAppDeliveryPrompt && Date.now() - lastWhatsappClickAt > 2500) {
+      const waTarget = await page.evaluate(`(() => {
+        const isVis = (el) => {
+          if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 40 && r.height > 20 && r.right > 0 && r.left < window.innerWidth;
+        };
+        const candidates = [];
+        for (const el of document.querySelectorAll('[role="radio"], label, [role="button"], div')) {
+          if (!isVis(el)) continue;
+          const r = el.getBoundingClientRect();
+          if (r.height > 120) continue;
+          const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+          if (txt.includes('send code via whatsapp') || txt === 'whatsapp') {
+            const isRole = el.matches('[role="radio"], label') || !!el.querySelector('input[type="radio"], [role="radio"]');
+            candidates.push({ el, isRole, area: r.width * r.height });
+          }
+        }
+        if (!candidates.length) return null;
+        candidates.sort((a, b) => (a.isRole !== b.isRole ? (a.isRole ? -1 : 1) : b.area - a.area));
+        const chosen = candidates[0].el;
+        const radioInp = chosen.querySelector('input[type="radio"]');
+        const alreadyChecked = (radioInp && radioInp.checked) ||
+          chosen.getAttribute('aria-checked') === 'true' ||
+          !!chosen.querySelector('[aria-checked="true"]');
+        if (alreadyChecked) return { selected: true, clicked: false };
+        chosen.setAttribute('data-fc-wa-target', '1');
+        chosen.scrollIntoView({ block: 'center' });
+        const r = chosen.getBoundingClientRect();
+        return { selected: false, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })()`).catch(() => null);
+
+      if (waTarget && !waTarget.selected && waTarget.x > 0) {
+        if (typeof page.mouseMove === 'function') await page.mouseMove(waTarget.x, waTarget.y);
+        await page.waitForTimeout(120);
+        await page.mouseClick(waTarget.x, waTarget.y);
+        await page.evaluate(`(() => {
+          const t = document.querySelector('[data-fc-wa-target="1"]');
+          if (t) {
+            const inp = t.querySelector('input[type="radio"]');
+            if (inp && !inp.checked) inp.click();
+            t.removeAttribute('data-fc-wa-target');
+          }
+        })()`).catch(() => {});
+        await page.waitForTimeout(350);
+      }
+
+      const contBtn = await clickButtonByTexts(page, ['continue', 'send code', 'next'], ['continue', 'next']);
+      if (contBtn) {
+        lastWhatsappClickAt = Date.now();
+        log(`💬 Selected "Send code via WhatsApp" & clicked "${contBtn}" — waiting for OTP input...`);
+        await page.waitForTimeout(1600);
+        continue;
+      }
+    }
 
     if (screenState.hasMobileConsentPrompt && Date.now() - lastMobileConsentAt > 2500) {
       const consentBtn = await clickButtonByTexts(page, ['i agree', 'agree', 'sign up', 'not now'], ['i agree']);
@@ -1542,7 +1599,7 @@ async function waitAndFillOtp(page, job, log) {
         formErrorLogged = '';
         log(`🔄 Facebook showed "${screenState.formError}" — retrying Submit 1 more time...`);
         await page.waitForTimeout(900);
-        const retriedBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'next', 'continue'], ['sign up', 'submit']);
+        const retriedBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
         if (retriedBtn) {
           log(`Clicked "${retriedBtn}" again — waiting to see if registration succeeds...`);
           await page.waitForTimeout(3000);
@@ -1865,19 +1922,37 @@ function cleanupUncreatedCreatorProfiles() {
   return removed;
 }
 
+async function saveAndSyncCreatorReport(sheetUrl, entry, log = () => {}) {
+  const saved = saveCreatorReportEntry(entry);
+  if (
+    saved &&
+    saved.status !== 'success' &&
+    (saved.status === 'failed' || saved.status === 'cancelled' || saved.category === 'checkpoint' || saved.category === 'number_problem' || !saved.uid) &&
+    sheetUrl &&
+    String(sheetUrl).trim()
+  ) {
+    const syncRes = await pushReportToLiveSheet(sheetUrl, saved).catch(() => ({ ok: false }));
+    if (syncRes?.ok && syncRes.tab) {
+      log(`📤 Auto-synced to Google Sheet tab "${syncRes.tab}".`);
+    }
+  }
+  return saved;
+}
+
 async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, uid = '', stage = 'Checkpoint', reason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").', page, connection, log }) {
   item.failStage = stage;
   item.failReason = reason;
   log(`⛔ [${stage}] ${reason}${uid ? ` (UID: ${uid})` : ''} — closing browser "${finalName}" cleanly...`);
 
+  const cleanNum = String(cleanPhone || '').replace(/^\+/, '');
+  const cleanUid = String(uid || item.uid || '').trim();
+  const sheetUrl = job?.payload?.sheetUrl;
+
   if (stage === 'Checkpoint') {
-    const cleanNum = String(cleanPhone || '').replace(/^\+/, '');
-    const cleanUid = String(uid || item.uid || '').trim();
     try {
       const locRes = removeAccountLocally({ uid: cleanUid, profileName: finalName, number: cleanNum });
       if (locRes?.removed > 0) log(`🗑️ Removed checkpointed ID from local CSV/JSON.`);
     } catch {}
-    const sheetUrl = job?.payload?.sheetUrl;
     if (sheetUrl && String(sheetUrl).trim() && (cleanUid || finalName)) {
       const shRes = await removeFromLiveSheet(sheetUrl, { uid: cleanUid, profileName: finalName, number: cleanNum }).catch(() => ({ ok: false }));
       if (shRes?.ok && shRes.deleted > 0) {
@@ -1886,28 +1961,36 @@ async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, ui
     }
   }
 
-  saveCreatorReportEntry({
-    number: cleanPhone.replace(/^\+/, ''),
-    otp: item.otp,
-    femaleName: item.femaleName,
-    profileName: finalName,
-    uid: uid || item.uid || '',
-    status: 'failed',
-    stage,
-    reason
-  });
   item.state = 'failed';
   item.error = reason;
   job.failed++;
-  await closeCreatorBrowser(page, connection, finalName);
+  await Promise.all([
+    closeCreatorBrowser(page, connection, finalName),
+    saveAndSyncCreatorReport(sheetUrl, {
+      number: cleanNum,
+      otp: item.otp,
+      femaleName: item.femaleName,
+      profileName: finalName,
+      uid: cleanUid,
+      status: 'failed',
+      stage,
+      reason
+    }, log)
+  ]);
 }
 
-function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds = null) {
-  if (totalSlots <= 1) return null;
+function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds = null, { mobileCompact = false } = {}) {
   const sx = Number.isFinite(Number(screenBounds?.x)) ? Number(screenBounds.x) : 0;
   const sy = Number.isFinite(Number(screenBounds?.y)) ? Number(screenBounds.y) : 0;
   const sw = Math.max(800, Number(screenBounds?.width) || 1366);
   const sh = Math.max(540, Number(screenBounds?.height) || 728);
+
+  if (totalSlots <= 1) {
+    if (!mobileCompact) return null;
+    const winW = Math.min(504, sw);
+    const winH = Math.min(860, sh);
+    return { x: sx + Math.round((sw - winW) / 2), y: sy + Math.max(0, Math.round((sh - winH) / 2)), width: winW, height: winH };
+  }
 
   const cols = totalSlots <= 3
     ? totalSlots
@@ -1916,7 +1999,10 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
 
   const gap = 4;
   const tileH = Math.floor((sh - gap * (rows - 1)) / rows);
-  const rawTileW = Math.floor((sw - gap * (cols - 1)) / cols);
+  let rawTileW = Math.floor((sw - gap * (cols - 1)) / cols);
+  if (mobileCompact) {
+    rawTileW = Math.min(rawTileW, 504);
+  }
   // Chromium desktop on Windows clamps minimum width around ~500px; keep rightmost tile inside screen
   const effectiveW = Math.max(rawTileW, Math.min(500, sw));
 
@@ -1932,7 +2018,7 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
     x = Math.round(sx + (col * (maxStartX - sx)) / (cols - 1));
   }
   const y = sy + row * (tileH + gap);
-  const width = (rawTileW >= 500 && col === cols - 1) ? Math.max(360, (sx + sw) - x) : rawTileW;
+  const width = (rawTileW >= 500 && col === cols - 1 && !mobileCompact) ? Math.max(360, (sx + sw) - x) : rawTileW;
   const height = row === rows - 1 ? Math.max(300, (sy + sh) - y) : tileH;
 
   return { x, y, width, height };
@@ -1941,6 +2027,7 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
 async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false } = {}) {
   const {
     platform = 'Windows',
+    limitedMode = false,
     alwaysRandomUa = true,
     customUserAgent = '',
     folder = 'General',
@@ -1971,13 +2058,19 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     item.state = 'running';
 
     // 1. Pick Platform & Generate Always-Random User-Agent
-    const targetPlatform = platform === 'random'
-      ? (Math.random() > 0.3 ? 'Windows' : 'Android')
-      : (['Windows', 'macOS', 'Linux', 'Android'].includes(platform) ? platform : 'Windows');
+    const targetSignupUrl = limitedMode ? FB_LIMITED_SIGNUP_URL : FB_SIGNUP_URL;
+    const targetPlatform = limitedMode
+      ? 'iPhone'
+      : (platform === 'random'
+          ? (Math.random() > 0.3 ? 'Windows' : 'Android')
+          : (['Windows', 'macOS', 'Linux', 'Android', 'iPhone'].includes(platform) ? platform : 'Windows'));
 
     const profile = generateRandomProfile({ platforms: [targetPlatform], locale: 'en-US' });
     profile.locale = 'en-US';
-    if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1) {
+    if (limitedMode) {
+      profile.limitedMode = true;
+    }
+    if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1 || limitedMode) {
       if (!job._recentUas) job._recentUas = new Set();
       if (job._recentUas.size >= 8) job._recentUas.clear();
       profile.userAgent = generateRandomUserAgent(targetPlatform, {
@@ -1991,7 +2084,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     item.userAgent = profile.userAgent;
     job.userAgent = profile.userAgent;
-    log(`Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
+    log(`${limitedMode ? '📱 Limited Mobile Mode (iPhone Touch) — ' : ''}Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
 
     // 2. Assign Folder, Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
@@ -2039,11 +2132,24 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     job.birthday = birthday.display;
     job.gender = 'Female';
 
+    const isMobileIphone = targetPlatform === 'iPhone' || limitedMode;
+    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: isMobileIphone });
+    if (isMobileIphone) {
+      const winW = tileBounds?.width || 504;
+      const winH = tileBounds?.height || 860;
+      profile.mobileDeviceMetrics = {
+        width: Math.min(484, Math.max(390, winW - 18)),
+        height: Math.min(820, Math.max(600, winH - 120)),
+        deviceScaleFactor: 3,
+        mobile: true
+      };
+      try { fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2)); } catch {}
+    }
+
     // 4. Launch Chrome Browser with Proxy, Matched Timezone/Geo & Random UA
     const warmSites = ['https://en.wikipedia.org/wiki/Main_Page', 'https://www.google.com/', 'https://www.bing.com/'];
     const warmSite = warmSites[Math.floor(Math.random() * warmSites.length)];
-    const initialUrl = warmupFirst !== false ? warmSite : FB_SIGNUP_URL;
-    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds);
+    const initialUrl = warmupFirst !== false ? warmSite : targetSignupUrl;
     log(tileBounds
       ? `Launching Chrome browser window [Slot ${slotIndex + 1}/${parallelSlots}: ${tileBounds.width}x${tileBounds.height} @ ${tileBounds.x},${tileBounds.y}]...`
       : 'Launching Chrome browser window with proxy & geo-matched fingerprint...');
@@ -2094,47 +2200,53 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         await page.mouseMove(280 + Math.floor(Math.random() * 260), 220 + Math.floor(Math.random() * 180)).catch(() => {});
       }
 
-      log('Warming up facebook.com homepage (building unique datr cookie & session)...');
-      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-      const warmDeadline = Date.now() + 5500;
-      let clickedBtn = null;
-      await page.waitForTimeout(1800 + Math.floor(Math.random() * 900));
-      await page.evaluate(() => { try { window.scrollBy(0, 90); } catch {} }).catch(() => {});
-      while (Date.now() < warmDeadline) {
-        if (job.controller.signal.aborted) throw new Error('Cancelled by user');
-        await dismissCookieBanner(page);
-        clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'get started'], ['create new account', 'get started']);
-        if (clickedBtn) break;
-        await page.waitForTimeout(450);
-      }
-      if (typeof page.mouseMove === 'function') {
-        await page.mouseMove(300 + Math.floor(Math.random() * 350), 240 + Math.floor(Math.random() * 200)).catch(() => {});
-      }
-      if (clickedBtn) {
-        log(`Clicked "${clickedBtn}" on homepage...`);
-        await page.waitForTimeout(900);
-        const formDeadline = Date.now() + 8000;
-        while (Date.now() < formDeadline) {
-          await dismissCookieBanner(page, log);
-          const check = await locateNameInputs(page);
-          if (check && check.found) break;
+      if (limitedMode) {
+        log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
+        await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(800);
+      } else {
+        log('Warming up facebook.com homepage (building unique datr cookie & session)...');
+        await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        const warmDeadline = Date.now() + 5500;
+        let clickedBtn = null;
+        await page.waitForTimeout(1800 + Math.floor(Math.random() * 900));
+        await page.evaluate(() => { try { window.scrollBy(0, 90); } catch {} }).catch(() => {});
+        while (Date.now() < warmDeadline) {
+          if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+          await dismissCookieBanner(page);
+          clickedBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'get started'], ['create new account', 'get started']);
+          if (clickedBtn) break;
           await page.waitForTimeout(450);
         }
-      }
-      const alreadyForm = await locateNameInputs(page);
-      if (!alreadyForm || !alreadyForm.found) {
-        const curSignupUrl = await page.evaluate(() => location.href, 2500).catch(() => '');
-        if (!curSignupUrl || !/\/reg(\/|\?|$)|\/r\.php|\/ig\/login_vi/i.test(curSignupUrl)) {
-          log(`Opening signup page: ${FB_SIGNUP_URL}`);
-          await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
-          await page.waitForTimeout(600);
+        if (typeof page.mouseMove === 'function') {
+          await page.mouseMove(300 + Math.floor(Math.random() * 350), 240 + Math.floor(Math.random() * 200)).catch(() => {});
+        }
+        if (clickedBtn) {
+          log(`Clicked "${clickedBtn}" on homepage...`);
+          await page.waitForTimeout(900);
+          const formDeadline = Date.now() + 8000;
+          while (Date.now() < formDeadline) {
+            await dismissCookieBanner(page, log);
+            const check = await locateNameInputs(page);
+            if (check && check.found) break;
+            await page.waitForTimeout(450);
+          }
+        }
+        const alreadyForm = await locateNameInputs(page);
+        if (!alreadyForm || !alreadyForm.found) {
+          const curSignupUrl = await page.evaluate(() => location.href, 2500).catch(() => '');
+          if (!curSignupUrl || !/\/reg(\/|\?|$)|\/r\.php|\/ig\/login_vi/i.test(curSignupUrl)) {
+            log(`Opening signup page: ${targetSignupUrl}`);
+            await page.goto(targetSignupUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+            await page.waitForTimeout(600);
+          }
         }
       }
     } else {
-      log(`Opening signup page: ${FB_SIGNUP_URL}`);
+      log(`Opening ${limitedMode ? 'Limited Mobile ' : ''}signup page: ${targetSignupUrl}`);
       const currentUrl = await page.evaluate(() => location.href, 4000).catch(() => '');
       if (!currentUrl || (!currentUrl.includes('/reg') && !currentUrl.includes('/r.php') && !currentUrl.includes('/ig/login_view'))) {
-        await page.goto(FB_SIGNUP_URL, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+        await page.goto(targetSignupUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
       }
       await page.waitForTimeout(450);
       if (typeof page.mouseMove === 'function') {
@@ -2152,7 +2264,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     // 5. Wait for Signup Form
     log('Waiting for Facebook signup form (First name & Last name fields)...');
-    const located = await waitForSignupForm(page, log);
+    const located = await waitForSignupForm(page, log, targetSignupUrl);
     if (!located || !located.found) {
       throw new Error('Could not find First name / Last name fields on signup page.');
     }
@@ -2167,93 +2279,109 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       throw new Error('Signup form opened, but could not fill name fields cleanly.');
     }
 
-    // 7. Random Birthday (Month, Day, Year 1997-2002) — advances wizard step if on Mobile UI
-    await advanceWizardStepIfNeeded(page, log, 'Birthday step', s => s.hasBirthday || s.hasGender || s.hasPhone || s.hasPassword);
-    log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
-    await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
-    const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
-    log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
-
-    // 8. Always Select Gender = Female — advances wizard step if on Mobile UI
-    await advanceWizardStepIfNeeded(page, log, 'Gender step', s => s.hasGender || s.hasPhone || s.hasPassword);
-    await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-    const genderOk = await selectFemaleGender(page);
-    log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
-
-    // 9. Fill Mobile Number — advances wizard step if on Mobile UI
-    await advanceWizardStepIfNeeded(page, log, 'Mobile number step', s => s.hasPhone || s.hasPassword);
-    let phoneOk = false;
+    // 7-10. Birthday, Gender (Female), Mobile Number & Password — order-independent for Desktop AND Mobile/Limited wizards
     const cleanPhone = String(item.phone || '').trim();
-    if (cleanPhone) {
-      await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-      let phoneLoc = await locateInputByMeta(page, {
-        tag: 'phone',
-        preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
-        metaKeywords: ['mobile number or email', 'mobile number', 'phone number', 'email or mobile'],
-        excludeTags: ['first', 'last', 'password'],
-        allowPassword: false
-      });
-      if (!phoneLoc || !phoneLoc.found) {
-        const switchMobile = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number'], ['mobile number']);
-        if (switchMobile) {
-          log(`Clicked "${switchMobile}" to enter mobile number...`);
-          await page.waitForTimeout(1600);
-          phoneLoc = await locateInputByMeta(page, {
-            tag: 'phone',
-            preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
-            metaKeywords: ['mobile number', 'phone number', 'mobile number or email'],
-            excludeTags: ['first', 'last', 'password'],
-            allowPassword: false
-          });
+    const cleanPassword = String(password || '');
+    let birthdayDone = false;
+    let genderDone = false;
+    let phoneDone = !cleanPhone;
+    let passDone = !cleanPassword;
+    let phoneOk = false;
+    let passOk = false;
+
+    for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
+      let ctrl = await detectSignupControls(page);
+
+      if (!birthdayDone && ctrl.hasBirthday) {
+        log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
+        await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
+        const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
+        log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
+        birthdayDone = true;
+      }
+
+      if (!genderDone && ctrl.hasGender) {
+        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+        const genderOk = await selectFemaleGender(page);
+        log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
+        genderDone = true;
+      }
+
+      if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
+        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+        const switchToMobileFirst = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['sign up with mobile number', 'use mobile number']);
+        if (switchToMobileFirst) {
+          log(`Clicked "${switchToMobileFirst}" to switch from email to mobile number...`);
+          await page.waitForTimeout(1400);
+        }
+        let phoneLoc = await locateInputByMeta(page, {
+          tag: 'phone',
+          preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+          metaKeywords: ['mobile number or email', 'mobile number', 'phone number', 'email or mobile'],
+          excludeTags: ['first', 'last', 'password'],
+          allowPassword: false
+        });
+        if (!phoneLoc || !phoneLoc.found) {
+          const switchMobile = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['mobile number', 'phone number']);
+          if (switchMobile) {
+            log(`Clicked "${switchMobile}" to enter mobile number...`);
+            await page.waitForTimeout(1600);
+            phoneLoc = await locateInputByMeta(page, {
+              tag: 'phone',
+              preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+              metaKeywords: ['mobile number', 'phone number', 'mobile number or email'],
+              excludeTags: ['first', 'last', 'password'],
+              allowPassword: false
+            });
+          }
+        }
+        if (!phoneLoc || !phoneLoc.found) {
+          phoneLoc = await page.evaluate(`(() => {
+            const lower = (document.body?.innerText || '').toLowerCase();
+            if (!lower.includes('mobile') && !lower.includes('phone')) return { found: false };
+            const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+              if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+              const t = (el.getAttribute('type') || 'text').toLowerCase();
+              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
+            });
+            if (inputs.length === 1) {
+              inputs[0].setAttribute('data-fc-target', 'phone');
+              return { found: true };
+            }
+            return { found: false };
+          })()`).catch(() => ({ found: false }));
+        }
+        if (phoneLoc && phoneLoc.found) {
+          log(`Human-typing phone: "${cleanPhone}"...`);
+          phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
+          log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
+          if (phoneOk) phoneDone = true;
         }
       }
-      if (!phoneLoc || !phoneLoc.found) {
-        phoneLoc = await page.evaluate(`(() => {
-          const lower = (document.body?.innerText || '').toLowerCase();
-          if (!lower.includes('mobile') && !lower.includes('phone')) return { found: false };
-          const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
-            if (el.closest('[aria-hidden="true"], [hidden]')) return false;
-            const t = (el.getAttribute('type') || 'text').toLowerCase();
-            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
-          });
-          if (inputs.length === 1) {
-            inputs[0].setAttribute('data-fc-target', 'phone');
-            return { found: true };
-          }
-          return { found: false };
-        })()`).catch(() => ({ found: false }));
-      }
-      log(`Human-typing phone: "${cleanPhone}"...`);
-      if (phoneLoc && phoneLoc.found) {
-        phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
-      }
-      log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
-    }
 
-    // 10. Fill Fixed Password — advances wizard step if on Mobile UI
-    await advanceWizardStepIfNeeded(page, log, 'Password step', s => s.hasPassword);
-    let passOk = false;
-    const cleanPassword = String(password || '');
-    if (cleanPassword) {
-      await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
-      log('Human-typing configured password...');
-      const passLoc = await locateInputByMeta(page, {
-        tag: 'password',
-        preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
-        metaKeywords: ['new password', 'password'],
-        excludeTags: ['first', 'last', 'phone'],
-        allowPassword: true
-      });
-      if (passLoc && passLoc.found) {
-        passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
+      if (!passDone && ctrl.hasPassword) {
+        await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+        log('Human-typing configured password...');
+        const passLoc = await locateInputByMeta(page, {
+          tag: 'password',
+          preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
+          metaKeywords: ['new password', 'password'],
+          excludeTags: ['first', 'last', 'phone'],
+          allowPassword: true
+        });
+        if (passLoc && passLoc.found) {
+          passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
+        }
+        log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
+        if (passOk) passDone = true;
       }
-      log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
-    }
 
-    // Check if Mobile wizard blocked/rejected on Phone/Password step before Submit
-    if (phoneOk && !passOk && cleanPassword) {
+      if (birthdayDone && genderDone && phoneDone && passDone) {
+        break;
+      }
+
       const mobileErr = await page.evaluate(`(() => {
         const lower = (document.body?.innerText || '').toLowerCase();
         const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|try a different number|an error occurred)/i);
@@ -2276,6 +2404,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         connection = null;
         return;
       }
+
+      let nextBtn = null;
+      for (let t = 0; t < 2 && !nextBtn; t++) {
+        nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
+        if (!nextBtn) await page.waitForTimeout(450);
+      }
+      if (!nextBtn) break;
+      log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
+      await page.waitForTimeout(1400);
+      await dismissCookieBanner(page);
     }
 
     if (cleanPhone || cleanPassword) {
@@ -2295,7 +2433,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     if (phoneOk && passOk) {
       await page.waitForTimeout(400 + Math.floor(Math.random() * 250));
       log('Clicking Submit / Sign Up button...');
-      const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'next', 'continue'], ['sign up', 'submit']);
+      const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
       if (submitBtn) {
         log(`Clicked "${submitBtn}". Waiting for OTP verification screen...`);
         await page.waitForTimeout(2500);
@@ -2372,7 +2510,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
         await dismissCookieBanner(page, log);
         await clickButtonByTexts(page, ['ok', 'not now'], ['ok']).catch(() => {});
-        if (shouldRun2fa || !shouldUploadPic) {
+        if ((shouldRun2fa || !shouldUploadPic) && !(limitedMode && !shouldRun2fa && !shouldUploadPic && !autoCreatePage)) {
           const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
           if (!/\/\/(www|web)\.facebook\.com\//i.test(curHostUrl)) {
             await page.goto('https://www.facebook.com/', { waitUntil: 'commit', timeout: 12000 }).catch(() => {});
@@ -2555,6 +2693,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           uid: finalUid,
           pass: cleanPassword,
           twoFactor: finalSecret,
+          mode: shouldRun2fa && finalSecret ? 'with_2fa' : 'no_2fa',
           cookies: finalCookies,
           profileName: finalName,
           page: pageStatus
@@ -2567,7 +2706,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           const sheetRes = await pushToLiveSheet(sheetUrl, record);
           if (sheetRes.ok) {
             item.sheetSynced = true;
-            log(`✅ Live Google Sheet updated! (UID: ${finalUid}, 2FA: ${finalSecret || 'N/A'}, Page: ${pageStatus})`);
+            log(`✅ Live Google Sheet updated [${sheetRes.tab || (record.mode === 'no_2fa' ? 'Without 2FA' : 'Create ID')}]! (UID: ${finalUid}, 2FA: ${finalSecret || 'N/A'}, Page: ${pageStatus})`);
           } else {
             log(`⚠️ Live Sheet sync error: ${sheetRes.message} (data is safely saved in local CSV)`);
           }
@@ -2641,7 +2780,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         item.failReason = exactReason;
         log(`⚠️ ${exactReason} (Closing & removing uncreated profile "${finalName}")`);
 
-        saveCreatorReportEntry({
+        await saveAndSyncCreatorReport(sheetUrl, {
           number: cleanPhone.replace(/^\+/, ''),
           otp: item.otp,
           femaleName: item.femaleName,
@@ -2650,7 +2789,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           status: 'failed',
           stage: item.failStage,
           reason: exactReason
-        });
+        }, log);
         reportEntrySaved = true;
         item.state = 'failed';
         item.error = exactReason;
@@ -2662,7 +2801,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     if (!reportEntrySaved && cleanPhone) {
-      saveCreatorReportEntry({
+      await saveAndSyncCreatorReport(sheetUrl, {
         number: cleanPhone.replace(/^\+/, ''),
         otp: item.otp,
         femaleName: item.femaleName,
@@ -2672,7 +2811,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         status: item.failReason ? 'failed' : 'partial',
         stage: item.failStage || 'Browser Open',
         reason: item.failReason || 'Stopped before OTP / 2FA completion.'
-      });
+      }, log);
     }
 
     item.state = 'completed';
@@ -2684,7 +2823,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     item.error = err.message;
     if (!isCancel) job.failed++;
 
-    saveCreatorReportEntry({
+    await saveAndSyncCreatorReport(job?.payload?.sheetUrl, {
       number: String(item.phone || '').replace(/^\+/, ''),
       otp: item.otp,
       femaleName: item.femaleName,
@@ -2694,7 +2833,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       status: isCancel ? 'cancelled' : 'failed',
       stage: item.failStage || (/proxy|tunnel/i.test(err.message) ? 'Proxy / Network' : (/signup|first name|last name/i.test(err.message) ? 'Signup Form' : 'Execution')),
       reason: item.failReason || err.message
-    });
+    }, log);
   } finally {
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
@@ -2718,7 +2857,9 @@ async function executeFbCreatorJob(job) {
   } = job.payload;
 
   try {
-    job.state = 'running';
+    if (!job.stopRequested && !job.controller.signal.aborted) {
+      job.state = 'running';
+    }
 
     let parsedProxy = null;
     let stickySessionsEnabled = false;
@@ -2745,7 +2886,7 @@ async function executeFbCreatorJob(job) {
         const staggerMs = slotIndex * 1600 + Math.floor(Math.random() * 500);
         await new Promise(r => setTimeout(r, staggerMs));
       }
-      while (!job.controller.signal.aborted && cursor < items.length) {
+      while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
         const current = items[cursor++];
         if (!current) break;
         await runSingleAccountItem(job, current, parsedProxy, { slotIndex, parallelSlots: limit, stickySessionsEnabled });
@@ -2756,7 +2897,10 @@ async function executeFbCreatorJob(job) {
 
     if (job.controller.signal.aborted) {
       job.state = 'cancelled';
-      logJob(job, 'Batch cancelled by user.');
+      logJob(job, 'Force-stopped via Stop All — all browsers closed.');
+    } else if (job.stopRequested) {
+      job.state = 'cancelled';
+      logJob(job, `⏹️ Cancelled queue cleanly — active browser(s) finished (${job.completed} succeeded${job.failed ? `, ${job.failed} failed` : ''}).`);
     } else if (job.failed === job.total && job.total > 0) {
       job.state = 'failed';
       job.error = items[0]?.error || 'All accounts failed.';
@@ -2830,6 +2974,7 @@ function startFbCreatorJob(payload) {
     error: null,
     startedAt: Date.now(),
     completedAt: null,
+    stopRequested: false,
     controller: new AbortController()
   };
 
@@ -2850,17 +2995,39 @@ function getFbCreatorJob(jobId) {
   return safe;
 }
 
-function cancelFbCreatorJob(jobId) {
+function cancelFbCreatorJob(jobId, { force = false } = {}) {
   const job = fbCreatorJobs.get(jobId);
-  if (!job) return false;
-  job.controller.abort();
-  job.state = 'cancelled';
-  if (job.profileName) {
-    stopProfile(job.profileName).catch(() => {});
+  if (!job || ['completed', 'failed', 'cancelled'].includes(job.state)) return false;
+
+  job.stopRequested = true;
+
+  if (force) {
+    // Immediate kill (triggered by sidebar "Stop all")
+    job.controller.abort();
+    job.state = 'cancelled';
+    if (job.profileName) {
+      stopProfile(job.profileName).catch(() => {});
+    }
+    for (const item of job.items || []) {
+      if (item.profileName) stopProfile(item.profileName).catch(() => {});
+      if (item.state === 'queued' || item.state === 'running') item.state = 'cancelled';
+    }
+    return true;
   }
-  for (const item of job.items || []) {
-    if (item.profileName) stopProfile(item.profileName).catch(() => {});
-    if (item.state === 'queued' || item.state === 'running') item.state = 'cancelled';
+
+  // Soft cancel: stop launching new queued numbers, let running browsers finish cleanly & auto-close
+  if (job.state !== 'stopping') {
+    job.state = 'stopping';
+    let runningCount = 0;
+    for (const item of job.items || []) {
+      if (item.state === 'queued') item.state = 'cancelled';
+      else if (item.state === 'running') runningCount++;
+    }
+    if (runningCount > 0) {
+      logJob(job, `⏹️ Cancel requested — stopped queued numbers; waiting for ${runningCount} active browser(s) to complete & auto-close...`);
+    } else {
+      logJob(job, '⏹️ Cancel requested — stopping queue cleanly...');
+    }
   }
   return true;
 }
@@ -2868,8 +3035,8 @@ function cancelFbCreatorJob(jobId) {
 function cancelAllFbCreatorJobs() {
   let cancelled = 0;
   for (const [id, job] of fbCreatorJobs.entries()) {
-    if (job.state === 'queued' || job.state === 'running') {
-      cancelFbCreatorJob(id);
+    if (['queued', 'running', 'stopping'].includes(job.state)) {
+      cancelFbCreatorJob(id, { force: true });
       logJob(job, 'Stopped via Stop All.');
       cancelled++;
     }

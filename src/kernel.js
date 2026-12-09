@@ -649,8 +649,9 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   } else if (!profile.skipWindowArgs) {
     if (profile.isMobile) {
       const winW = profile.windowOverride ? profile.windowOverride.width : (2 * m.width);
-      args.push(`--window-size=${winW}`);
-      args.push(`--ash-host-window-bounds=${winW}`);
+      const winH = profile.windowOverride?.height ? profile.windowOverride.height : null;
+      args.push(winH ? `--window-size=${winW},${winH}` : `--window-size=${winW}`);
+      args.push(winH ? `--ash-host-window-bounds=${winW}x${winH}` : `--ash-host-window-bounds=${winW}`);
     } else {
       const res = String(profile.screenResolution || '1920_1080').split('_');
       const winW = profile.windowOverride ? profile.windowOverride.width : Number(res[0]) || 1280;

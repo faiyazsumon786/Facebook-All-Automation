@@ -15,15 +15,77 @@ const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
         .createTextOutput(JSON.stringify({ ok: false, error: "Script is not bound to a Google Sheet! Open your Sheet -> Extensions -> Apps Script." }))
         .setMimeType(ContentService.MimeType.JSON);
     }
-    var sheet = ss.getSheets()[0];
+    var sheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
     return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, status: "Connected to Sheet: " + ss.getName() + " (Rows: " + sheet.getLastRow() + ")" }))
+      .createTextOutput(JSON.stringify({ ok: true, status: "Connected to Sheet: " + ss.getName() + " (Tab: " + sheet.getName() + ", Rows: " + sheet.getLastRow() + ")" }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
       .createTextOutput(JSON.stringify({ ok: false, error: err.message }))
       .setMimeType(ContentService.MimeType.JSON);
   }
+}
+
+function findSheetFlexible_(ss, names) {
+  var list = Array.isArray(names) ? names : [names];
+  var sheets = ss.getSheets();
+  for (var n = 0; n < list.length; n++) {
+    var exact = ss.getSheetByName(list[n]);
+    if (exact) return exact;
+  }
+  for (var n = 0; n < list.length; n++) {
+    var target = String(list[n] || "").toLowerCase().replace(/\\s+/g, " ").trim();
+    for (var i = 0; i < sheets.length; i++) {
+      var cur = String(sheets[i].getName() || "").toLowerCase().replace(/\\s+/g, " ").trim();
+      if (cur === target) return sheets[i];
+    }
+  }
+  return null;
+}
+
+function ensureHeaders_(tab, headers, headerBg) {
+  if (tab.getLastRow() === 0) {
+    tab.appendRow(headers);
+    var hdrRange = tab.getRange(1, 1, 1, headers.length);
+    hdrRange.setFontWeight("bold");
+    hdrRange.setBackground(headerBg || "#1e293b");
+    hdrRange.setFontColor("#ffffff");
+    tab.setFrozenRows(1);
+    try {
+      tab.getRange(1, 1, 1, headers.length).createFilter();
+    } catch (e) {}
+  }
+  return tab;
+}
+
+function getOrCreateTargetSheet_(ss, candidates, createName, headers, headerBg) {
+  var tab = findSheetFlexible_(ss, candidates);
+  if (!tab) {
+    tab = ss.insertSheet(createName);
+  }
+  return ensureHeaders_(tab, headers, headerBg);
+}
+
+function deleteMatchingRowsFromSheet_(sheet, targetUid, targetProfile, targetNum) {
+  if (!sheet) return 0;
+  var deleted = 0;
+  var lastRow = sheet.getLastRow();
+  if (lastRow >= 2 && (targetUid || targetProfile || targetNum)) {
+    var colsToRead = Math.min(6, Math.max(2, sheet.getLastColumn()));
+    var values = sheet.getRange(2, 1, lastRow - 1, colsToRead).getValues();
+    for (var r = values.length - 1; r >= 0; r--) {
+      var rowNum = String(values[r][0] || "").trim();
+      var rowUid = String(values[r][1] || "").trim();
+      var rowProf = colsToRead >= 6 ? String(values[r][5] || "").trim() : "";
+      if ((targetUid && rowUid === targetUid) ||
+          (targetProfile && rowProf === targetProfile) ||
+          (!targetUid && !targetProfile && targetNum && rowNum === targetNum)) {
+        sheet.deleteRow(r + 2);
+        deleted++;
+      }
+    }
+  }
+  return deleted;
 }
 
 function doPost(e) {
@@ -35,46 +97,72 @@ function doPost(e) {
     if (!ss) {
       throw new Error("Script is not attached to any Google Sheet! Open your Sheet -> Extensions -> Apps Script.");
     }
-    var sheet = ss.getSheets()[0];
+    var action = String(payload.action || "").toLowerCase();
+    var accountHeaders = ["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"];
+    var reportHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Stage", "Reason", "Profile", "Time"];
 
-    if (String(payload.action || "").toLowerCase() === "delete") {
+    if (action === "delete") {
       var targetUid = String(payload.uid || "").trim();
       var targetProfile = String(payload.profileName || "").trim();
       var targetNum = String(payload.number || "").trim();
-      var deleted = 0;
-      var lastRow = sheet.getLastRow();
-      if (lastRow >= 2 && (targetUid || targetProfile || targetNum)) {
-        var values = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
-        for (var r = values.length - 1; r >= 0; r--) {
-          var rowNum = String(values[r][0] || "").trim();
-          var rowUid = String(values[r][1] || "").trim();
-          var rowProf = String(values[r][5] || "").trim();
-          if ((targetUid && rowUid === targetUid) ||
-              (targetProfile && rowProf === targetProfile) ||
-              (!targetUid && !targetProfile && targetNum && rowNum === targetNum)) {
-            sheet.deleteRow(r + 2);
-            deleted++;
-          }
-        }
+      var createSheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+      var no2faSheet = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
+      var deleted = deleteMatchingRowsFromSheet_(createSheet, targetUid, targetProfile, targetNum);
+      if (no2faSheet && no2faSheet.getSheetId() !== createSheet.getSheetId()) {
+        deleted += deleteMatchingRowsFromSheet_(no2faSheet, targetUid, targetProfile, targetNum);
       }
       return ContentService
         .createTextOutput(JSON.stringify({ ok: true, deleted: deleted }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
-    // Auto-create headers if sheet is empty
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow(["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"]);
-      sheet.getRange(1, 1, 1, 8).setFontWeight("bold");
-    } else if (!sheet.getRange(1, 8).getValue()) {
-      sheet.getRange(1, 8).setValue("Page").setFontWeight("bold");
+    if (action === "report") {
+      var cat = String(payload.category || "").toLowerCase();
+      var uidVal = String(payload.uid || "").trim();
+      var repSheet;
+      if (cat === "checkpoint") {
+        repSheet = getOrCreateTargetSheet_(ss, ["Checkpoint Id", "Checkpoint ID", "Checkpoint"], "Checkpoint Id", reportHeaders, "#c2410c");
+      } else {
+        repSheet = getOrCreateTargetSheet_(ss, ["Failed Number", "Failed Numbers", "Number Problem"], "Failed Number", reportHeaders, "#b45309");
+      }
+      var num = String(payload.number || "").trim();
+      var otp = String(payload.otp || "").trim();
+      var pair = otp ? (num + "|" + otp) : num;
+      repSheet.appendRow([
+        num,
+        otp,
+        pair,
+        String(payload.femaleName || ""),
+        uidVal,
+        String(payload.stage || ""),
+        String(payload.reason || ""),
+        String(payload.profileName || ""),
+        String(payload.timestamp || new Date().toISOString())
+      ]);
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, tab: repSheet.getName(), row: repSheet.getLastRow() }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
 
-    sheet.appendRow([
+    var twoFaVal = String(payload.twoFactor || "").trim();
+    var modeVal = String(payload.mode || "").toLowerCase();
+    var isWithout2fa = (modeVal === "no_2fa") || !twoFaVal || twoFaVal.toUpperCase() === "N/A";
+    var targetSheet;
+    if (isWithout2fa) {
+      targetSheet = getOrCreateTargetSheet_(ss, ["Without 2FA", "Without 2fa", "No 2FA"], "Without 2FA", accountHeaders, "#0f766e");
+    } else {
+      targetSheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+      ensureHeaders_(targetSheet, accountHeaders, "#1e293b");
+    }
+    if (targetSheet.getLastRow() >= 1 && targetSheet.getLastColumn() >= 8 && !targetSheet.getRange(1, 8).getValue()) {
+      targetSheet.getRange(1, 8).setValue("Page").setFontWeight("bold");
+    }
+
+    targetSheet.appendRow([
       String(payload.number || ""),
       String(payload.uid || ""),
       String(payload.pass || ""),
-      String(payload.twoFactor || ""),
+      twoFaVal,
       String(payload.cookies || ""),
       String(payload.profileName || ""),
       String(payload.createdAt || new Date().toISOString()),
@@ -82,7 +170,7 @@ function doPost(e) {
     ]);
 
     return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, row: sheet.getLastRow() }))
+      .createTextOutput(JSON.stringify({ ok: true, tab: targetSheet.getName(), row: targetSheet.getLastRow() }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
@@ -204,11 +292,14 @@ async function pushToLiveSheet(webhookUrl, record) {
     return { ok: false, message: 'Invalid Live Sheet URL (must start with https://)' };
   }
 
+  const twoFaVal = String(record.twoFactor || '').trim();
+  const modeVal = record.mode || ((!twoFaVal || twoFaVal.toUpperCase() === 'N/A') ? 'no_2fa' : 'with_2fa');
   const payload = {
     number: String(record.number || ''),
     uid: String(record.uid || ''),
     pass: String(record.pass || ''),
-    twoFactor: String(record.twoFactor || ''),
+    twoFactor: twoFaVal,
+    mode: modeVal,
     cookies: String(record.cookies || ''),
     profileName: String(record.profileName || ''),
     createdAt: record.createdAt || formatLocalDateTime(),
@@ -247,7 +338,13 @@ async function pushToLiveSheet(webhookUrl, record) {
       }
     } catch {}
 
-    return { ok: true, row: check.parsed?.row || null, message: 'Saved to Live Google Sheet' };
+    const defaultTab = modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID';
+    return {
+      ok: true,
+      tab: check.parsed?.tab || defaultTab,
+      row: check.parsed?.row || null,
+      message: `Saved to Live Google Sheet (${check.parsed?.tab || defaultTab})`
+    };
   } catch (err) {
     return { ok: false, message: err.message || 'Network error while syncing sheet' };
   }
@@ -271,20 +368,130 @@ async function testSheetWebhook(webhookUrl) {
   return { ok: true, status: check.parsed?.status || 'Connected to Live Sheet successfully!' };
 }
 
+function classifyCreatorReport(entry) {
+  if (!entry || entry.status === 'success') return 'success';
+  const stage = String(entry.stage || '').toLowerCase();
+  const reason = String(entry.reason || '').toLowerCase();
+  const text = `${stage} ${reason}`;
+  if (
+    text.includes('checkpoint') ||
+    text.includes("confirm you're human") ||
+    text.includes('captcha') ||
+    text.includes('suspended') ||
+    text.includes('disabled') ||
+    text.includes('locked')
+  ) {
+    return 'checkpoint';
+  }
+  if (
+    stage.includes('number rejected') ||
+    stage.includes('otp') ||
+    stage.includes('account confirmation') ||
+    stage.includes('signup form') ||
+    text.includes('mobile number') ||
+    text.includes('phone') ||
+    text.includes('number rejected') ||
+    text.includes('recently used') ||
+    text.includes('different account') ||
+    text.includes('already in use') ||
+    text.includes('already registered') ||
+    text.includes('already an account') ||
+    text.includes('associated with') ||
+    text.includes('silent rejection') ||
+    text.includes('no_cookie') ||
+    text.includes('confirmemail') ||
+    text.includes('registration') ||
+    text.includes('valid mobile') ||
+    text.includes('valid phone') ||
+    text.includes('invalid') ||
+    text.includes('expired')
+  ) {
+    return 'number_problem';
+  }
+  return 'other_failed';
+}
+
+function loadLocalAccounts() {
+  try {
+    if (!fs.existsSync(LOCAL_JSON)) return [];
+    const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function pushReportToLiveSheet(webhookUrl, entry) {
+  const url = String(webhookUrl || '').trim();
+  if (!url) return { ok: false, skipped: true, message: 'No Live Sheet URL configured' };
+  if (!/^https?:\/\//i.test(url)) {
+    return { ok: false, message: 'Invalid Live Sheet URL (must start with https://)' };
+  }
+  const category = classifyCreatorReport(entry);
+  if (category === 'success') return { ok: true, skipped: true };
+
+  const payload = {
+    action: 'report',
+    category,
+    id: String(entry.id || ''),
+    number: String(entry.number || ''),
+    otp: String(entry.otp || ''),
+    femaleName: String(entry.femaleName || ''),
+    uid: String(entry.uid || ''),
+    stage: String(entry.stage || ''),
+    reason: String(entry.reason || ''),
+    profileName: String(entry.profileName || ''),
+    timestamp: String(entry.timestamp || formatLocalDateTime())
+  };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000)
+    });
+    const text = await res.text().catch(() => '');
+    const check = parseAppsScriptResponse(res, text);
+    if (!check.ok) return { ok: false, message: check.message };
+
+    // Mark local report entry as synced so bulk "Sync Saved" won't push duplicates
+    try {
+      if (entry.id && fs.existsSync(REPORTS_JSON)) {
+        const list = loadCreatorReports();
+        let changed = false;
+        for (const rep of list) {
+          if (rep.id === entry.id) {
+            rep.sheetReportSynced = true;
+            rep.category = category;
+            changed = true;
+          }
+        }
+        if (changed) fs.writeFileSync(REPORTS_JSON, JSON.stringify(list, null, 2), 'utf8');
+      }
+    } catch {}
+
+    return { ok: true, category, tab: check.parsed?.tab || '', row: check.parsed?.row || null };
+  } catch (err) {
+    return { ok: false, message: err.message || 'Network error while syncing report to sheet' };
+  }
+}
+
 async function syncLocalAccountsToSheet(webhookUrl) {
   const url = String(webhookUrl || '').trim();
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error('Please enter a valid Apps Script Web App URL first.');
   }
-  if (!fs.existsSync(LOCAL_JSON)) {
-    return { ok: true, total: 0, synced: 0, skipped: 0, failed: 0 };
-  }
+
   let list = [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
-    if (Array.isArray(parsed)) list = parsed;
-  } catch (err) {
-    throw new Error('Failed to read local created-accounts.json: ' + err.message);
+  if (fs.existsSync(LOCAL_JSON)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(parsed)) list = parsed;
+    } catch (err) {
+      throw new Error('Failed to read local created-accounts.json: ' + err.message);
+    }
   }
 
   let synced = 0;
@@ -307,8 +514,58 @@ async function syncLocalAccountsToSheet(webhookUrl) {
     }
   }
 
-  fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
-  return { ok: failed === 0, total: list.length, synced, skipped, failed, lastError };
+  if (list.length) {
+    fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
+  }
+
+  // Also sync Checkpoint / Failed Number reports into their own Google Sheet tabs (leaving Die Id & Sell Id untouched)
+  const reports = loadCreatorReports();
+  let reportSynced = 0;
+  let reportSkipped = 0;
+  let reportFailed = 0;
+  let checkpointSynced = 0;
+  let numberProblemSynced = 0;
+
+  // Iterate oldest-first so Sheet order stays chronological
+  for (let i = reports.length - 1; i >= 0; i--) {
+    const rep = reports[i];
+    const cat = classifyCreatorReport(rep);
+    if (cat === 'success') continue;
+    if (rep.status === 'partial' && rep.uid && cat !== 'checkpoint') continue;
+    if (rep.sheetReportSynced) {
+      reportSkipped++;
+      continue;
+    }
+    const res = await pushReportToLiveSheet(url, rep);
+    if (res.ok) {
+      rep.sheetReportSynced = true;
+      rep.category = cat;
+      reportSynced++;
+      if (cat === 'checkpoint') checkpointSynced++;
+      else numberProblemSynced++;
+    } else {
+      reportFailed++;
+      lastError = res.message || lastError || 'Report sync error';
+    }
+  }
+
+  if (reports.length) {
+    fs.writeFileSync(REPORTS_JSON, JSON.stringify(reports, null, 2), 'utf8');
+  }
+
+  return {
+    ok: failed === 0 && reportFailed === 0,
+    total: list.length,
+    synced,
+    skipped,
+    failed,
+    reportSynced,
+    reportSkipped,
+    reportFailed,
+    checkpointSynced,
+    numberProblemSynced,
+    lastError
+  };
 }
 
 function removeAccountLocally({ uid = '', profileName = '', number = '' } = {}) {
@@ -406,6 +663,8 @@ function saveCreatorReportEntry(entry) {
       stage: String(entry.stage || '').trim(),
       reason: String(entry.reason || '').trim()
     };
+    record.category = classifyCreatorReport(record);
+    record.sheetReportSynced = false;
     list.unshift(record);
     if (list.length > 500) list.length = 500;
     fs.writeFileSync(REPORTS_JSON, JSON.stringify(list, null, 2), 'utf8');
@@ -427,9 +686,12 @@ module.exports = {
   LOCAL_JSON,
   REPORTS_JSON,
   csvEscape,
+  classifyCreatorReport,
+  loadLocalAccounts,
   saveAccountLocally,
   removeAccountLocally,
   pushToLiveSheet,
+  pushReportToLiveSheet,
   removeFromLiveSheet,
   testSheetWebhook,
   syncLocalAccountsToSheet,

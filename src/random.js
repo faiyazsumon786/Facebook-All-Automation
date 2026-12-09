@@ -14,6 +14,21 @@ const MOBILE_CPU = [4, 6, 8, 8, 8, 10, 10, 12];
 const MOBILE_RAM = [3, 4, 4, 6, 6, 8, 8, 8, 12];
 const ANDROID_VERSIONS = ['10', '11', '12', '13', '14', '15'];
 const KERNEL_MAJOR = '153';
+const IOS_SAFARI_VERSIONS = ['18_5', '18_4', '18_3_2', '18_2', '18_1_1', '17_6_1'];
+const IPHONE_DEVICES = [
+  { name: 'iPhone 16 Pro Max', model: 'iPhone17,2', width: 440, height: 956, dpr: 3 },
+  { name: 'iPhone 15 Pro Max', model: 'iPhone16,2', width: 430, height: 932, dpr: 3 },
+  { name: 'iPhone 16 Pro', model: 'iPhone17,1', width: 402, height: 874, dpr: 3 },
+  { name: 'iPhone 15 Pro', model: 'iPhone16,1', width: 393, height: 852, dpr: 3 },
+  { name: 'iPhone 14', model: 'iPhone14,7', width: 390, height: 844, dpr: 3 }
+];
+
+function iosSafariUa(offset = null) {
+  const idx = Number.isInteger(offset) ? (Math.abs(offset) % IOS_SAFARI_VERSIONS.length) : Math.floor(Math.random() * IOS_SAFARI_VERSIONS.length);
+  const osVer = IOS_SAFARI_VERSIONS[idx];
+  const safariVer = osVer.split('_').slice(0, 2).join('.');
+  return `Mozilla/5.0 (iPhone; CPU iPhone OS ${osVer} like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${safariVer} Mobile/15E148 Safari/604.1`;
+}
 
 const SAMSUNG_MODELS = {
   'Samsung Galaxy S8+': 'SM-G955F',
@@ -93,7 +108,16 @@ function generateRandomUserAgent(platform = 'Windows', opts = {}) {
     : platform;
   const exclude = opts?.excludeUas instanceof Set ? opts.excludeUas : null;
 
-  if (target === 'Android' || target === 'iPhone') {
+  if (target === 'iPhone') {
+    const startIdx = Number.isInteger(opts?.slotIndex) ? opts.slotIndex : Math.floor(Math.random() * IOS_SAFARI_VERSIONS.length);
+    for (let i = 0; i < IOS_SAFARI_VERSIONS.length; i++) {
+      const candidate = iosSafariUa(startIdx + i);
+      if (!exclude || !exclude.has(candidate)) return candidate;
+    }
+    return iosSafariUa(startIdx);
+  }
+
+  if (target === 'Android') {
     let ua = mobileFromDevice(target).userAgent;
     if (exclude) {
       for (let t = 0; t < 10 && exclude.has(ua); t++) {
@@ -137,23 +161,25 @@ function generateRandomUserAgent(platform = 'Windows', opts = {}) {
 }
 
 function mobileFromDevice(platform) {
+  if (platform === 'iPhone') {
+    const dev = rnd(IPHONE_DEVICES);
+    return {
+      userAgent: iosSafariUa(),
+      dpr: dev.dpr,
+      width: dev.width,
+      height: dev.height,
+      screenResolution: `${Math.round(dev.width * dev.dpr)}_${Math.round(dev.height * dev.dpr)}`,
+      model: dev.model,
+      name: dev.name
+    };
+  }
   let pool = LIB.standardDevices.filter((d) => d.type === 'phone');
-  if (platform === 'iPhone') pool = pool.filter((d) => /^iPhone/.test(d.title));
-  else pool = pool.filter((d) => !/^iPhone/.test(d.title) && !/JioPhone|Facebook|Nest/.test(d.title));
+  pool = pool.filter((d) => !/^iPhone/.test(d.title) && !/JioPhone|Facebook|Nest/.test(d.title));
   if (!pool.length) pool = LIB.standardDevices.filter((d) => d.type === 'phone');
   const d = rnd(pool);
   const vertical = d.screen ? d.screen.vertical : { width: 360, height: 800 };
   const dpr = d.screen && d.screen['device-pixel-ratio'] ? d.screen['device-pixel-ratio'] : rnd(ANDROID_DPR);
   const res = `${Math.round(vertical.width * dpr)}_${Math.round(vertical.height * dpr)}`;
-  if (platform === 'iPhone') {
-    return {
-      userAgent: d.userAgent,
-      dpr,
-      screenResolution: res,
-      model: d.model || d.title.replace(/ /g, ''),
-      name: d.title
-    };
-  }
   const model = SAMSUNG_MODELS[d.title] || d.title.replace(/ /g, '').replace(/[()]/g, '');
   return {
     userAgent: androidUa(model),

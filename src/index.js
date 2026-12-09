@@ -53,6 +53,7 @@ function resolveAuto(p, geo) {
 
 function buildUaMetadata(p) {
   const uaStr = p.userAgent || '';
+  const isIosSafari = /iPhone|iPad|iPod/i.test(uaStr) && !/Chrome\/|CriOS\/|Edg\//i.test(uaStr);
   const major = (uaStr.match(/Chrome\/(\d+)\./) || [])[1] || '153';
   const rawFull = (uaStr.match(/Chrome\/([\d.]+)/) || [])[1] || `${major}.0.0.0`;
   const edgeMatch = uaStr.match(/Edg\/(\d+)\.([\d.]+)/);
@@ -123,7 +124,7 @@ function buildUaMetadata(p) {
       wow64: ch.wow64 === '1'
     };
   }
-  return { major, full, ram, cpu, dnt, uaMeta, navPlatform };
+  return { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari };
 }
 
 function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false } = {}) {
@@ -338,18 +339,32 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     const connection = await connectOverCDP(cdpPort);
     browser = connection.browser;
     signal?.throwIfAborted();
-    const { uaMeta, navPlatform } = buildUaMetadata(resolved);
+    const { uaMeta, navPlatform, isIosSafari } = buildUaMetadata(resolved);
     const primaryLocale = resolved.locale && resolved.locale !== 'auto' ? resolved.locale : 'en-US';
     const acceptLang = primaryLocale.startsWith('en') ? `${primaryLocale},en;q=0.9` : `${primaryLocale},${primaryLocale.split('-')[0]};q=0.9,en;q=0.8`;
+    let deviceMetrics = resolved.mobileDeviceMetrics || null;
+    if (!deviceMetrics && resolved.isMobile && resolved.browserPlatform === 'iPhone') {
+      const [rw, rh] = String(resolved.screenResolution || '1320_2868').split('_').map(Number);
+      const dpr = Number(resolved.dpr || 3);
+      if (rw > 0 && rh > 0) {
+        deviceMetrics = {
+          width: Math.round(rw / dpr),
+          height: Math.round(rh / dpr),
+          deviceScaleFactor: dpr,
+          mobile: true
+        };
+      }
+    }
     const emulationPayload = {
       timezoneId: resolved.timezoneId,
       geolocation: resolved.geolocation,
       locale: resolved.locale,
+      ...(deviceMetrics ? { deviceMetrics, touch: true } : {}),
       ...(launched.isSunBrowser ? {} : {
         userAgent: resolved.userAgent,
         acceptLanguage: acceptLang,
         platform: navPlatform,
-        userAgentMetadata: uaMeta
+        ...(isIosSafari ? {} : { userAgentMetadata: uaMeta })
       })
     };
     if (typeof connection.context.setEmulation === 'function') {

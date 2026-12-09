@@ -6,6 +6,7 @@
     proxyScheme: 'reels-fc-proxy-scheme',
     stickySession: 'reels-fc-sticky-session',
     platform: 'reels-fc-platform',
+    limitedMode: 'reels-fc-limited-mode',
     folder: 'reels-fc-folder',
     alwaysRandomUa: 'reels-fc-always-random-ua',
     autoFill: 'reels-fc-auto-fill',
@@ -318,11 +319,12 @@
   async function refreshRandomUa() {
     const preview = $('fc-ua-preview');
     if (!preview) return;
-    const platform = $('fc-platform')?.value || 'Windows';
+    const limitedMode = $('fc-limited-mode')?.checked === true;
+    const platform = limitedMode ? 'iPhone' : ($('fc-platform')?.value || 'Windows');
     try {
       const res = window.api
-        ? await window.api.get(`/fb-creator/random-ua?platform=${encodeURIComponent(platform)}`)
-        : await fetch(`/api/fb-creator/random-ua?platform=${encodeURIComponent(platform)}`).then(r => r.json());
+        ? await window.api.get(`/fb-creator/random-ua?platform=${encodeURIComponent(platform)}&limitedMode=${limitedMode ? '1' : '0'}`)
+        : await fetch(`/api/fb-creator/random-ua?platform=${encodeURIComponent(platform)}&limitedMode=${limitedMode ? '1' : '0'}`).then(r => r.json());
       if (res && res.userAgent) {
         preview.value = res.userAgent;
         return;
@@ -350,6 +352,11 @@
 
       const savedPlatform = localStorage.getItem(STORAGE_KEYS.platform);
       if ($('fc-platform') && savedPlatform) $('fc-platform').value = savedPlatform;
+
+      const savedLimited = localStorage.getItem(STORAGE_KEYS.limitedMode);
+      if ($('fc-limited-mode') && savedLimited !== null) {
+        $('fc-limited-mode').checked = savedLimited === 'true';
+      }
 
       const savedFolder = localStorage.getItem(STORAGE_KEYS.folder);
       if ($('fc-folder') && savedFolder) {
@@ -518,6 +525,7 @@
     const proxyString = $('fc-proxy-string')?.value.trim() || '';
     const proxyScheme = $('fc-proxy-scheme')?.value || 'http';
     const platform = $('fc-platform')?.value || 'Windows';
+    const limitedMode = $('fc-limited-mode')?.checked === true;
     const folder = $('fc-folder')?.value.trim() || 'General';
     const alwaysRandomUa = $('fc-always-random-ua')?.checked !== false;
     const autoFill = $('fc-auto-fill')?.checked !== false;
@@ -549,10 +557,14 @@
       startBtn.disabled = true;
       startBtn.textContent = `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
     }
-    cancelBtn?.classList.remove('hidden');
+    if (cancelBtn) {
+      cancelBtn.disabled = false;
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.classList.remove('hidden');
+    }
     if ($('fc-live-logs')) $('fc-live-logs').innerHTML = '';
     setStatusBadge('Running', 'running');
-    appendLog(`[System] Starting FB Creator for ${accounts.length || 1} account(s) [Parallel: ${parallel}]...`);
+    appendLog(`[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile · iPhone' : platform} | Parallel: ${parallel}]...`);
 
     try {
       const payload = {
@@ -560,6 +572,7 @@
         proxyScheme,
         autoStickySession: $('fc-sticky-session')?.checked !== false,
         platform,
+        limitedMode,
         alwaysRandomUa,
         customUserAgent: $('fc-ua-preview')?.value || '',
         folder,
@@ -690,6 +703,15 @@
           loadFcReports().catch(() => {});
         }
 
+        if (job.state === 'stopping' || job.stopRequested) {
+          setStatusBadge('Stopping...', 'running');
+          const cancelBtn = $('btn-cancel-fb-creator');
+          if (cancelBtn) {
+            cancelBtn.disabled = true;
+            cancelBtn.textContent = '⏳ Finishing Active...';
+          }
+        }
+
         if (['completed', 'failed', 'cancelled'].includes(job.state)) {
           clearInterval(pollTimer);
           pollTimer = null;
@@ -701,13 +723,18 @@
             startBtn.disabled = false;
             startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
           }
-          cancelBtn?.classList.add('hidden');
+          if (cancelBtn) {
+            cancelBtn.disabled = false;
+            cancelBtn.textContent = 'Cancel';
+            cancelBtn.classList.add('hidden');
+          }
 
           if (job.state === 'completed') {
             setStatusBadge('Completed', 'completed');
             if (window.toast) window.toast(`FB Creator finished: ${job.completed}/${job.total} completed!`);
           } else if (job.state === 'cancelled') {
             setStatusBadge('Cancelled', 'failed');
+            if (window.toast) window.toast(`Queue stopped cleanly (${job.completed} completed).`);
           } else {
             setStatusBadge('Failed', 'failed');
             if (window.toast) window.toast(job.error || 'Launch failed', true);
@@ -722,6 +749,11 @@
 
   async function cancelFbCreator() {
     if (!activeJobId) return;
+    const cancelBtn = $('btn-cancel-fb-creator');
+    if (cancelBtn) {
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = '⏳ Finishing Active...';
+    }
     try {
       if (window.api) await window.api.post('/fb-creator/cancel', { id: activeJobId });
       else {
@@ -731,8 +763,14 @@
           body: JSON.stringify({ id: activeJobId })
         });
       }
-      appendLog('[System] Cancellation requested.');
-    } catch {}
+      setStatusBadge('Stopping...', 'running');
+      appendLog('[System] Cancel requested — stopping queue; active browser(s) will finish cleanly.');
+    } catch {
+      if (cancelBtn) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = 'Cancel';
+      }
+    }
   }
 
   function setSheetStatus(msg, isError = false, isSuccess = false) {
@@ -792,16 +830,18 @@
     }
     const btn = $('btn-sync-sheet');
     if (btn) btn.disabled = true;
-    setSheetStatus('⏳ লোকাল অ্যাকাউন্টগুলো Google Sheet-এ পাঠানো হচ্ছে...');
+    setSheetStatus('⏳ অ্যাকাউন্ট ও Checkpoint / Number Problem রিপোর্ট Google Sheet-এ পাঠানো হচ্ছে...');
     try {
       const res = await apiPost('/fb-creator/sync-sheet', { sheetUrl });
       if (res?.error) throw new Error(res.error);
-      if (res?.failed > 0) {
-        setSheetStatus(`⚠️ Synced: ${res.synced}, Failed: ${res.failed} → ${res.lastError || 'Check Apps Script'}`, true);
-        if (window.toast) window.toast(res.lastError || 'Sync failed', true);
+      const totalFailSync = (res?.failed || 0) + (res?.reportFailed || 0);
+      const repSummary = `Checkpoint Id: ${res?.checkpointSynced || 0}, Failed Number: ${res?.numberProblemSynced || 0}`;
+      if (totalFailSync > 0) {
+        setSheetStatus(`⚠️ Accounts: ${res.synced || 0}, Reports: ${res.reportSynced || 0} (${repSummary}), Failed: ${totalFailSync} → ${res.lastError || 'Check Apps Script New Version'}`, true);
+        if (window.toast) window.toast(res.lastError || 'Sync partial failed', true);
       } else {
-        setSheetStatus(`✅ Google Sheet-এ ${res.synced}টি নতুন অ্যাকাউন্ট পাঠানো হয়েছে! (আগে থেকেই সিঙ্ক: ${res.skipped || 0})`, false, true);
-        if (window.toast) window.toast(`Synced ${res.synced} account(s) to Google Sheet!`);
+        setSheetStatus(`✅ Synced → Accounts: ${res.synced || 0} | Reports: ${res.reportSynced || 0} (${repSummary})`, false, true);
+        if (window.toast) window.toast(`Synced ${res.synced || 0} account(s) & ${res.reportSynced || 0} report(s)!`);
       }
     } catch (err) {
       setSheetStatus(`❌ ${err.message}`, true);
@@ -949,6 +989,7 @@
 
   function isCheckpointReport(r) {
     if (!r || r.status === 'success') return false;
+    if (r.category) return r.category === 'checkpoint';
     const text = `${r.stage || ''} ${r.reason || ''}`.toLowerCase();
     return text.includes('checkpoint') ||
       text.includes("confirm you're human") ||
@@ -960,6 +1001,7 @@
 
   function isNumberProblemReport(r) {
     if (!r || r.status === 'success') return false;
+    if (r.category) return r.category === 'number_problem';
     if (isCheckpointReport(r)) return false;
     const stage = String(r.stage || '').toLowerCase();
     const reason = String(r.reason || '').toLowerCase();
@@ -1112,6 +1154,26 @@
     await writeClipboardText(rows.join('\n'), `Copied ${rows.length} Number|OTP row(s)!`);
   }
 
+  async function downloadFcReportsXlsx() {
+    const btn = $('btn-download-fc-xlsx');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/fb-creator/reports/xlsx');
+      if (!res.ok) throw new Error('Excel export failed');
+      const blob = await res.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `FB-Creator-Report-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      if (window.toast) window.toast('Excel (.xlsx) with 4 separated tabs downloaded!');
+    } catch (err) {
+      if (window.toast) window.toast(err.message || 'Excel export failed', true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function downloadFcReportsCsv() {
     const visible = getFilteredReports();
     if (!visible.length) {
@@ -1237,6 +1299,11 @@
         refreshRandomUa();
       });
 
+      $('fc-limited-mode')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.limitedMode, e.target.checked); } catch {}
+        refreshRandomUa();
+      });
+
       $('fc-folder')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.folder, e.target.value); } catch {}
       });
@@ -1355,6 +1422,7 @@
         }
       });
       $('btn-copy-fc-report')?.addEventListener('click', copyFcReports);
+      $('btn-download-fc-xlsx')?.addEventListener('click', downloadFcReportsXlsx);
       $('btn-download-fc-report')?.addEventListener('click', downloadFcReportsCsv);
       $('btn-clear-fc-report')?.addEventListener('click', clearFcReports);
       $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
@@ -1387,7 +1455,11 @@
         startBtn.disabled = false;
         startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
       }
-      cancelBtn?.classList.add('hidden');
+      if (cancelBtn) {
+        cancelBtn.disabled = false;
+        cancelBtn.textContent = 'Cancel';
+        cancelBtn.classList.add('hidden');
+      }
       setStatusBadge('Cancelled', 'failed');
       appendLog('[System] Stopped via sidebar "Stop all".');
     }

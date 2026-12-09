@@ -223,8 +223,24 @@ class Page {
     await this.session.send('Page.addScriptToEvaluateOnNewDocument', { source });
   }
 
-  async applyEmulation({ timezoneId, geolocation, locale, userAgent, platform, userAgentMetadata, acceptLanguage } = {}) {
+  async applyEmulation({ timezoneId, geolocation, locale, userAgent, platform, userAgentMetadata, acceptLanguage, deviceMetrics, touch } = {}) {
     if (!this.session) return;
+    if (deviceMetrics && Number(deviceMetrics.width) > 0 && Number(deviceMetrics.height) > 0) {
+      const w = Math.round(Number(deviceMetrics.width));
+      const h = Math.round(Number(deviceMetrics.height));
+      const dpr = Number(deviceMetrics.deviceScaleFactor || deviceMetrics.dpr || 3);
+      await this.session.send('Emulation.setDeviceMetricsOverride', {
+        width: w,
+        height: h,
+        deviceScaleFactor: dpr,
+        mobile: deviceMetrics.mobile !== false,
+        screenWidth: w,
+        screenHeight: h
+      }).catch(() => {});
+    }
+    if (touch || (deviceMetrics && deviceMetrics.mobile !== false)) {
+      await this.session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
+    }
     if (userAgent) {
       await this.session.send('Emulation.setUserAgentOverride', {
         userAgent,
