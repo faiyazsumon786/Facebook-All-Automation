@@ -12,7 +12,7 @@ if (typeof electron === 'string') {
   process.exit(0);
 }
 
-const { app, BrowserWindow, shell, dialog, ipcMain, screen, nativeImage } = electron;
+const { app, BrowserWindow, Menu, clipboard, shell, dialog, ipcMain, screen, nativeImage } = electron;
 const path = require('path');
 const { startServer, resetAppState } = require('../src/server');
 const { stopAll } = require('../src/manager');
@@ -41,6 +41,40 @@ if (process.platform === 'win32') {
 
 app.on('browser-window-created', (_event, win) => {
   if (process.platform === 'win32' && !appIcon.isEmpty()) win.setIcon(appIcon);
+});
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('context-menu', (_menuEvent, params) => {
+    const win = BrowserWindow.fromWebContents(contents);
+    if (!win || win.isDestroyed()) return;
+
+    const flags = params.editFlags || {};
+    const template = [];
+
+    if (params.isEditable) {
+      const hasClipboardText = Boolean(clipboard.readText());
+      template.push(
+        { label: 'Undo', role: 'undo', accelerator: 'CmdOrCtrl+Z', enabled: !!flags.canUndo },
+        { label: 'Redo', role: 'redo', accelerator: 'CmdOrCtrl+Y', enabled: !!flags.canRedo },
+        { type: 'separator' },
+        { label: 'Cut', role: 'cut', accelerator: 'CmdOrCtrl+X', enabled: !!flags.canCut },
+        { label: 'Copy', role: 'copy', accelerator: 'CmdOrCtrl+C', enabled: !!flags.canCopy },
+        { label: 'Paste', role: 'paste', accelerator: 'CmdOrCtrl+V', enabled: !!(flags.canPaste || hasClipboardText) },
+        { label: 'Delete', role: 'delete', enabled: !!flags.canDelete },
+        { type: 'separator' },
+        { label: 'Select All', role: 'selectAll', accelerator: 'CmdOrCtrl+A', enabled: flags.canSelectAll !== false }
+      );
+    } else if (params.selectionText && params.selectionText.trim()) {
+      template.push(
+        { label: 'Copy', role: 'copy', accelerator: 'CmdOrCtrl+C' },
+        { label: 'Select All', role: 'selectAll', accelerator: 'CmdOrCtrl+A' }
+      );
+    }
+
+    if (template.length > 0) {
+      Menu.buildFromTemplate(template).popup({ window: win });
+    }
+  });
 });
 
 let mainWindow = null;

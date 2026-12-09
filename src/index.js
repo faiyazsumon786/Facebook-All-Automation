@@ -203,9 +203,8 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
       try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
     }
 
-    if (navigator.webdriver === true) {
-      patchProtoGetter(Navigator.prototype, 'webdriver', false);
-    }
+    // Always mask navigator.webdriver cleanly without triggering Chrome's unsupported CLI flag banner
+    patchProtoGetter(Navigator.prototype, 'webdriver', false);
     if (!hasCdpUa && dnt) {
       patchProtoGetter(Navigator.prototype, 'doNotTrack', dnt);
     }

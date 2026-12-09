@@ -726,11 +726,11 @@ async function handleFeatureLimitScreen(page, log) {
     if (okTarget && okTarget.x > 0) {
       if (typeof page.touchTap === 'function') {
         await page.touchTap(okTarget.x, okTarget.y);
-        await page.waitForTimeout(100);
+        await page.waitForTimeout(80);
       }
       if (typeof page.mouseMove === 'function') {
         await page.mouseMove(okTarget.x, okTarget.y);
-        await page.waitForTimeout(90);
+        await page.waitForTimeout(70);
       }
       await page.mouseClick(okTarget.x, okTarget.y);
       await page.evaluate(`(() => {
@@ -748,9 +748,11 @@ async function handleFeatureLimitScreen(page, log) {
         }
         el.removeAttribute('data-fc-limit-ok');
       })()`).catch(() => {});
+    } else {
+      break;
     }
 
-    await page.waitForTimeout(1400);
+    await page.waitForTimeout(900);
     const after = await page.evaluate(() => ({
       url: location.href,
       lower: (document.body?.innerText || '').toLowerCase()
@@ -763,8 +765,8 @@ async function handleFeatureLimitScreen(page, log) {
   return 'still_limited';
 }
 
-async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL) {
-  const deadline = Date.now() + 45000;
+async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeoutMs = 45000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
   let lastClickAt = 0;
   let netRetries = 0;
   let diagLogged = false;
@@ -2409,10 +2411,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       const [rw, rh] = String(profile.screenResolution || '1170_2532').split('_').map(Number);
       const devW = rw > 0 ? Math.round(rw / devDpr) : 390;
       const devH = rh > 0 ? Math.round(rh / devDpr) : 844;
+      const viewportW = Math.min(484, Math.max(390, winW - 18));
       profile.mobileDeviceMetrics = {
-        width: Math.min(devW, Math.max(390, winW - 18)),
+        width: viewportW,
         height: Math.min(devH, Math.max(660, winH - 120)),
-        screenWidth: devW,
+        screenWidth: viewportW,
         screenHeight: devH,
         deviceScaleFactor: devDpr,
         mobile: true
@@ -2468,7 +2471,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     if (warmupFirst !== false) {
       log(`Pre-warming browser cookies & history (${warmSite.replace(/^https?:\/\//, '').split('/')[0]})...`);
-      await page.waitForTimeout(1200 + Math.floor(Math.random() * 800));
+      await page.waitForTimeout(650 + Math.floor(Math.random() * 450));
       await page.evaluate(() => { try { window.scrollBy(0, 140); } catch {} }).catch(() => {});
       if (typeof page.mouseMove === 'function') {
         await page.mouseMove(280 + Math.floor(Math.random() * 260), 220 + Math.floor(Math.random() * 180)).catch(() => {});
@@ -2477,7 +2480,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       if (limitedMode) {
         log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
         await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(450);
       } else {
         log('Warming up facebook.com homepage (building unique datr cookie & session)...');
         await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
@@ -2581,7 +2584,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       }
 
       log('Waiting for Facebook signup form (First name & Last name fields)...');
-      const located = await waitForSignupForm(page, log, targetSignupUrl);
+      const located = await waitForSignupForm(page, log, targetSignupUrl, { timeoutMs: signupAttempt > 0 ? 18000 : 45000 });
       if (located && located.rateLimited) {
         const resOutcome = await triggerFatalOrFreshRetry(
           'Signup Form',
@@ -2617,6 +2620,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let genderDone = false;
       let phoneDone = !cleanPhone;
       let passDone = !cleanPassword;
+      let phoneRetries = 0;
       phoneOk = false;
       passOk = false;
       let retryAfterFeatureLimit = false;
@@ -2638,6 +2642,29 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         let ctrl = await detectSignupControls(page);
+
+        // If Facebook stayed on "Enter your phone number" with an empty input after Next, allow 1 clean re-type.
+        if (phoneDone && cleanPhone && ctrl.hasPhone && phoneRetries < 1) {
+          const phoneValNow = await page.evaluate(`(() => {
+            const sels = ['[data-fc-target="phone"]', 'input[name="reg_email__"]', 'input[type="tel"]'];
+            for (const s of sels) {
+              const el = document.querySelector(s);
+              if (el && el.offsetWidth > 0 && el.offsetHeight > 0) return (el.value || '').trim();
+            }
+            const vis = Array.from(document.querySelectorAll('input')).filter(el => {
+              if (el.closest('[aria-hidden="true"], [hidden]')) return false;
+              const t = (el.getAttribute('type') || 'text').toLowerCase();
+              if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'password'].includes(t)) return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
+            });
+            return vis.length === 1 ? (vis[0].value || '').trim() : '__skip__';
+          })()`).catch(() => '__skip__');
+          if (phoneValNow === '') {
+            phoneDone = false;
+            phoneRetries++;
+          }
+        }
 
         if (!birthdayDone && ctrl.hasBirthday) {
           log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
@@ -2746,7 +2773,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         const mobileErr = await page.evaluate(`(() => {
           const lower = (document.body?.innerText || '').toLowerCase();
-          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|try a different number|an error occurred)/i);
+          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|can't create an account|unable to create|try a different number|an error occurred|something went wrong|too many attempts|please try again later)/i);
           return m ? m[0] : '';
         })()`).catch(() => '');
         if (mobileErr) {
@@ -2756,8 +2783,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             cleanPhone,
             finalName,
             uid: '',
-            stage: 'Number Rejected',
-            reason: `Mobile signup rejected number ("${mobileErr}") before password step.`,
+            stage: /something went wrong|an error occurred|too many attempts|please try again/i.test(mobileErr) ? 'Signup Form' : 'Number Rejected',
+            reason: `Mobile signup notice ("${mobileErr}") before password step.`,
             page,
             connection,
             log
@@ -2771,11 +2798,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         let nextBtn = null;
         for (let t = 0; t < 2 && !nextBtn; t++) {
           nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
-          if (!nextBtn) await page.waitForTimeout(450);
+          if (!nextBtn) await page.waitForTimeout(350);
         }
         if (!nextBtn) break;
         log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-        await page.waitForTimeout(1400);
+        await page.waitForTimeout(950);
         await dismissCookieBanner(page);
       }
 
@@ -2848,13 +2875,31 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           }
         }
       } else {
-        if (!phoneOk && cleanPhone) {
+        if ((!phoneOk && cleanPhone) || (!passOk && cleanPassword)) {
           item.failStage = 'Signup Form';
-          item.failReason = 'Phone number input field was not found on signup form.';
+          item.failReason = !phoneOk
+            ? 'Phone number input field was not found on signup form.'
+            : 'Signup wizard stalled before password step (e.g. stuck on Phone / Gender step).';
           if (featureLimitRetryUsed) {
             const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
             return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
           }
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: '',
+            stage: item.failStage,
+            reason: item.failReason,
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
         } else if (!cleanPhone && !cleanPassword) {
           keepProfile = true;
         }
