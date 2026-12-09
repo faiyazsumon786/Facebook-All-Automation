@@ -83,26 +83,26 @@ const LAST_NAMES = [
   'Avery', 'Avila', 'Ayala', 'Ayers', 'Bailey', 'Baird', 'Baker', 'Baldwin',
   'Ball', 'Ballard', 'Banks', 'Barber', 'Barker', 'Barlow', 'Barnes', 'Barnett',
   'Barr', 'Barrera', 'Barrett', 'Barron', 'Barry', 'Bartlett', 'Barton', 'Bass',
-  'Bates', 'Bauer', 'Baxter', 'Beach', 'Bean', 'Beard', 'Beasley', 'Beck',
+  'Bates', 'Bauer', 'Baxter', 'Beasley', 'Beck',
   'Becker', 'Bell', 'Bender', 'Benjamin', 'Bennett', 'Benson', 'Bentley', 'Benton',
-  'Berg', 'Berger', 'Bernard', 'Berry', 'Best', 'Bird', 'Blackburn', 'Blackwell',
+  'Berg', 'Berger', 'Bernard', 'Berry', 'Blackburn', 'Blackwell',
   'Blair', 'Blake', 'Blanchard', 'Blankenship', 'Blevins', 'Bolton', 'Bond', 'Bonner',
   'Booker', 'Boone', 'Booth', 'Bowen', 'Bowers', 'Bowman', 'Boyd', 'Boyer',
-  'Boyle', 'Bradford', 'Bradley', 'Bradshaw', 'Brady', 'Branch', 'Bray', 'Brennan',
-  'Brewer', 'Bridges', 'Briggs', 'Bright', 'Britt', 'Brock', 'Brooks', 'Brown',
+  'Boyle', 'Bradford', 'Bradley', 'Bradshaw', 'Brady', 'Bray', 'Brennan',
+  'Brewer', 'Bridges', 'Briggs', 'Britt', 'Brock', 'Brooks', 'Brown',
   'Browning', 'Bruce', 'Bryan', 'Bryant', 'Buchanan', 'Buck', 'Buckley', 'Buckner',
   'Bullock', 'Burch', 'Burgess', 'Burke', 'Burks', 'Burnett', 'Burns', 'Burris',
-  'Burt', 'Burton', 'Bush', 'Butler', 'Byers', 'Byrd', 'Cabrera', 'Cain',
+  'Burt', 'Burton', 'Butler', 'Byers', 'Byrd', 'Cabrera', 'Cain',
   'Calderon', 'Caldwell', 'Calhoun', 'Callahan', 'Camacho', 'Cameron', 'Campbell', 'Campos',
   'Cannon', 'Cantrell', 'Cantu', 'Cardenas', 'Carey', 'Carlson', 'Carney', 'Carpenter',
   'Carr', 'Carrillo', 'Carroll', 'Carson', 'Carter', 'Carver', 'Case', 'Casey',
-  'Cash', 'Castaneda', 'Castillo', 'Castro', 'Cervantes', 'Chambers', 'Chan', 'Chandler',
-  'Chaney', 'Chang', 'Chapman', 'Charles', 'Chase', 'Chavez', 'Chen', 'Cherry',
-  'Christensen', 'Christian', 'Church', 'Clark', 'Clarke', 'Clay', 'Clayton', 'Clements',
+  'Castaneda', 'Castillo', 'Castro', 'Cervantes', 'Chambers', 'Chan', 'Chandler',
+  'Chaney', 'Chang', 'Chapman', 'Charles', 'Chase', 'Chavez', 'Chen',
+  'Christensen', 'Clark', 'Clarke', 'Clay', 'Clayton', 'Clements',
   'Clemons', 'Cleveland', 'Cline', 'Cobb', 'Cochran', 'Coffey', 'Cohen', 'Cole',
   'Coleman', 'Collier', 'Collins', 'Colon', 'Combs', 'Compton', 'Conley', 'Conner',
   'Conrad', 'Contreras', 'Conway', 'Cook', 'Cooke', 'Cooley', 'Cooper', 'Copeland',
-  'Cortez', 'Cote', 'Cotton', 'Cox', 'Craft', 'Craig', 'Crane', 'Crawford',
+  'Cortez', 'Cote', 'Cox', 'Craft', 'Craig', 'Crane', 'Crawford',
   'Crosby', 'Cross', 'Cruz', 'Cummings', 'Cunningham', 'Curry', 'Curtis', 'Dale',
   'Dalton', 'Daniel', 'Daniels', 'Daugherty', 'Davenport', 'David', 'Davidson', 'Davis',
   'Dawson', 'Decker', 'Dejesus', 'Delacruz', 'Delgado', 'Dennis', 'Diaz', 'Dickerson',
@@ -117,33 +117,33 @@ const LAST_NAMES = [
   'Frank', 'Franklin', 'Franks', 'Frazier', 'Frederick', 'Freeman', 'French', 'Frost',
   'Fry', 'Frye', 'Fuentes', 'Fuller', 'Fulton', 'Gaines', 'Gallagher', 'Gallegos',
   'Galloway', 'Gamble', 'Garcia', 'Gardner', 'Garner', 'Garrett', 'Garrison', 'Garza',
-  'Gates', 'Gay', 'Gentry', 'George', 'Gibbs', 'Gibson', 'Gilbert', 'Giles',
-  'Gill', 'Gillespie', 'Gilliam', 'Gilmore', 'Glass', 'Glenn', 'Glover', 'Goff',
-  'Golden', 'Gomez', 'Gonzales', 'Gonzalez', 'Good', 'Goodman', 'Goodwin', 'Gordon',
+  'Gates', 'Gentry', 'George', 'Gibbs', 'Gibson', 'Gilbert', 'Giles',
+  'Gill', 'Gillespie', 'Gilliam', 'Gilmore', 'Glenn', 'Glover', 'Goff',
+  'Golden', 'Gomez', 'Gonzales', 'Gonzalez', 'Goodman', 'Goodwin', 'Gordon',
   'Gould', 'Graham', 'Grant', 'Graves', 'Gray', 'Green', 'Greene', 'Greer',
-  'Gregory', 'Griffin', 'Griffith', 'Grimes', 'Gross', 'Guerra', 'Guerrero', 'Guthrie',
+  'Gregory', 'Griffin', 'Griffith', 'Grimes', 'Guerra', 'Guerrero', 'Guthrie',
   'Gutierrez', 'Guy', 'Guzman', 'Hahn', 'Hale', 'Haley', 'Hall', 'Hamilton',
   'Hammond', 'Hampton', 'Hancock', 'Haney', 'Hansen', 'Hanson', 'Hardin', 'Harding',
   'Hardy', 'Harmon', 'Harper', 'Harrell', 'Harrington', 'Harris', 'Harrison', 'Hart',
   'Hartman', 'Harvey', 'Hatfield', 'Hawkins', 'Hayden', 'Hayes', 'Haynes', 'Hays',
-  'Head', 'Heath', 'Hebert', 'Henderson', 'Hendricks', 'Hendrix', 'Henry', 'Hensley',
+  'Heath', 'Hebert', 'Henderson', 'Hendricks', 'Hendrix', 'Henry', 'Hensley',
   'Henson', 'Herman', 'Hernandez', 'Herrera', 'Herring', 'Hess', 'Hester', 'Hewitt',
   'Hickman', 'Hicks', 'Higgins', 'Hill', 'Hines', 'Hinton', 'Hobbs', 'Hodge',
   'Hodges', 'Hoffman', 'Hogan', 'Holcomb', 'Holden', 'Holder', 'Holland', 'Holloway',
   'Holman', 'Holmes', 'Holt', 'Hood', 'Hooper', 'Hoover', 'Hopkins', 'Hopper',
-  'Horn', 'Horne', 'Horton', 'House', 'Houston', 'Howard', 'Howe', 'Howell',
+  'Horn', 'Horne', 'Horton', 'Houston', 'Howard', 'Howe', 'Howell',
   'Hubbard', 'Huber', 'Hudson', 'Huff', 'Huffman', 'Hughes', 'Hull', 'Humphrey',
   'Hunt', 'Hurley', 'Hurst', 'Hutchinson', 'Hyde', 'Ingram', 'Irwin', 'Jackson',
   'Jacobs', 'Jacobson', 'James', 'Jarvis', 'Jefferson', 'Jenkins', 'Jennings', 'Jensen',
   'Jimenez', 'Johns', 'Johnson', 'Johnston', 'Jones', 'Jordan', 'Joseph', 'Joyce',
-  'Joyner', 'Juarez', 'Justice', 'Kane', 'Kaufman', 'Keith', 'Keller', 'Kelley',
-  'Kelly', 'Kemp', 'Kennedy', 'Kent', 'Kerr', 'Key', 'Kidd', 'Kim',
+  'Joyner', 'Juarez', 'Kane', 'Kaufman', 'Keith', 'Keller', 'Kelley',
+  'Kelly', 'Kemp', 'Kennedy', 'Kent', 'Kerr', 'Kidd', 'Kim',
   'Kirby', 'Kirk', 'Kirkland', 'Klein', 'Kline', 'Knapp', 'Knox', 'Koch',
   'Kramer', 'Lamb', 'Lambert', 'Lancaster', 'Landry', 'Lane', 'Lang', 'Langley',
   'Lara', 'Larsen', 'Larson', 'Lawrence', 'Lawson', 'Le', 'Leach', 'Leblanc',
   'Lee', 'Leon', 'Leonard', 'Lester', 'Levine', 'Levy', 'Lewis', 'Lindsay',
-  'Lindsey', 'Little', 'Livingston', 'Lloyd', 'Logan', 'Long', 'Lopez', 'Lott',
-  'Love', 'Lowe', 'Lowery', 'Lucas', 'Luna', 'Lynch', 'Lynn', 'Lyons',
+  'Lindsey', 'Livingston', 'Lloyd', 'Logan', 'Long', 'Lopez', 'Lott',
+  'Lowe', 'Lowery', 'Lucas', 'Luna', 'Lynch', 'Lynn', 'Lyons',
   'Macdonald', 'Macias', 'Mack', 'Madden', 'Maddox', 'Maldonado', 'Malone', 'Mann',
   'Manning', 'Marks', 'Marquez', 'Marsh', 'Marshall', 'Martin', 'Martinez', 'Massey',
   'Mathews', 'Mathis', 'Matthews', 'Maxwell', 'May', 'Mayer', 'Maynard', 'Mayo',
@@ -164,26 +164,26 @@ const LAST_NAMES = [
   'Osborne', 'Owen', 'Owens', 'Pace', 'Pacheco', 'Padilla', 'Palmer', 'Park',
   'Parker', 'Parks', 'Parrish', 'Parsons', 'Patel', 'Patrick', 'Patterson', 'Patton',
   'Paul', 'Payne', 'Pearson', 'Peck', 'Pena', 'Pennington', 'Perez', 'Perkins',
-  'Perry', 'Peters', 'Petersen', 'Peterson', 'Petty', 'Phelps', 'Phillips', 'Pickett',
+  'Perry', 'Peters', 'Petersen', 'Peterson', 'Phelps', 'Phillips', 'Pickett',
   'Pierce', 'Pittman', 'Pitts', 'Pollard', 'Poole', 'Porter', 'Potter', 'Potts',
   'Powell', 'Powers', 'Pratt', 'Preston', 'Price', 'Pruitt', 'Puckett', 'Pugh',
   'Quinn', 'Ramirez', 'Ramos', 'Ramsey', 'Randall', 'Randolph', 'Rasmussen', 'Ratliff',
   'Ray', 'Raymond', 'Reed', 'Reese', 'Reeves', 'Reid', 'Reilly', 'Reyes',
-  'Reynolds', 'Rhodes', 'Rice', 'Rich', 'Richard', 'Richards', 'Richardson', 'Richmond',
+  'Reynolds', 'Rhodes', 'Rice', 'Richard', 'Richards', 'Richardson', 'Richmond',
   'Riddle', 'Riggs', 'Riley', 'Rios', 'Rivas', 'Rivera', 'Rivers', 'Roach',
   'Robbins', 'Roberson', 'Roberts', 'Robertson', 'Robinson', 'Robles', 'Rocha', 'Rodgers',
   'Rodriguez', 'Rodriquez', 'Rogers', 'Rojas', 'Rollins', 'Roman', 'Romero', 'Rosa',
   'Rosales', 'Rosario', 'Ross', 'Roth', 'Rowe', 'Rowland', 'Roy', 'Ruiz',
   'Rush', 'Russell', 'Russo', 'Rutledge', 'Ryan', 'Salas', 'Salazar', 'Salinas',
   'Sampson', 'Sanchez', 'Sanders', 'Sandoval', 'Sanford', 'Santana', 'Santiago', 'Santos',
-  'Sargent', 'Saunders', 'Sawyer', 'Schmidt', 'Schneider', 'Schroeder', 'Schultz', 'Schwartz',
+  'Saunders', 'Sawyer', 'Schmidt', 'Schneider', 'Schroeder', 'Schultz', 'Schwartz',
   'Scott', 'Sears', 'Sellers', 'Serrano', 'Sexton', 'Shaffer', 'Shannon', 'Sharp',
-  'Shaw', 'Shelton', 'Shepard', 'Shepherd', 'Sheppard', 'Sherman', 'Shields', 'Short',
+  'Shaw', 'Shelton', 'Shepard', 'Shepherd', 'Sheppard', 'Sherman', 'Shields',
   'Silva', 'Simmons', 'Simon', 'Simpson', 'Sims', 'Singh', 'Singleton', 'Skinner',
-  'Slater', 'Sloan', 'Small', 'Smith', 'Snider', 'Snyder', 'Solis', 'Solomon',
+  'Slater', 'Sloan', 'Smith', 'Snider', 'Snyder', 'Solis', 'Solomon',
   'Sosa', 'Soto', 'Sparks', 'Spears', 'Spence', 'Spencer', 'Stafford', 'Stanley',
   'Stanton', 'Stark', 'Steele', 'Stein', 'Stephens', 'Stephenson', 'Stevens', 'Stevenson',
-  'Stewart', 'Stokes', 'Stout', 'Strickland', 'Strong', 'Stuart', 'Suarez', 'Sullivan',
+  'Stewart', 'Stokes', 'Strickland', 'Stuart', 'Suarez', 'Sullivan',
   'Summers', 'Sutton', 'Swanson', 'Sweeney', 'Sykes', 'Talley', 'Tanner', 'Tate',
   'Taylor', 'Terrell', 'Terry', 'Thomas', 'Thompson', 'Thornton', 'Tillman', 'Todd',
   'Torres', 'Townsend', 'Tran', 'Travis', 'Trevino', 'Trujillo', 'Tucker', 'Turner',
@@ -196,7 +196,7 @@ const LAST_NAMES = [
   'Weeks', 'Weiss', 'Welch', 'Wells', 'West', 'Wheeler', 'Whitaker', 'White',
   'Whitehead', 'Whitfield', 'Whitley', 'Whitney', 'Wiggins', 'Wilcox', 'Wilder', 'Wiley',
   'Wilkerson', 'Wilkins', 'Wilkinson', 'William', 'Williams', 'Williamson', 'Willis', 'Wilson',
-  'Winters', 'Wise', 'Witt', 'Wolfe', 'Wong', 'Woodard', 'Woodruff', 'Woodward',
+  'Winters', 'Witt', 'Wolfe', 'Wong', 'Woodard', 'Woodruff', 'Woodward',
   'Workman', 'Wright', 'Wyatt', 'Wynn', 'Yang', 'Yates', 'York', 'Young',
   'Zamora', 'Zavala', 'Zhang', 'Zimmerman', 'Zuniga'
 ].filter((v, i, a) => a.indexOf(v) === i);
@@ -1631,8 +1631,26 @@ async function waitAndFillOtp(page, job, log) {
             log('⏳ Verification screen reached! Enter your OTP in the app and click "⚡ Send" (or type directly in browser)...');
           }
         } else {
+          log('⏳ Confirmation screen loaded — waiting 3s naturally before typing OTP...');
+          await page.waitForTimeout(3000);
+          if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+          // Re-check EU/Cookie dialog in case it appeared after confirmemail.php rendered
+          const lateCookie = await dismissCookieBanner(page, log);
+          if (lateCookie) {
+            await page.waitForTimeout(600);
+          }
+
+          await locateInputByMeta(page, {
+            tag: 'otp',
+            preferredSelectors: ['input[name="code"]', 'input[id="code_in_cliff"]', 'input[autocomplete="one-time-code"]'],
+            metaKeywords: ['confirmation code', 'enter code', 'enter the code', 'code', 'otp', 'fb-'],
+            excludeTags: ['first', 'last', 'phone', 'password'],
+            allowPassword: false
+          });
+
           log(`Human-typing OTP verification code: "${currentOtp}"...`);
-          await page.waitForTimeout(350);
+          await page.waitForTimeout(300);
           const otpOk = await fillNameFieldHuman(page, 'otp', currentOtp);
           if (otpOk) {
             await page.waitForTimeout(450);
