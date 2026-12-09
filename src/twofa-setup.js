@@ -58,6 +58,125 @@ function isCheckpointState(url = '', lower = '') {
   );
 }
 
+function isSaveDevicePromptState(url = '', lower = '') {
+  return (
+    /\/login\/save-device/i.test(url) ||
+    lower.includes('log in with one tap') ||
+    lower.includes('save your password now') ||
+    lower.includes('save your login info')
+  );
+}
+
+async function dismissSaveDeviceWithNotNow(page, log) {
+  if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "Not Now" first...');
+  let dismissed = false;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const targetInfo = await page.evaluate(`(() => {
+      const candidates = [];
+      for (const raw of document.querySelectorAll('a[href*="save-device/cancel"], button, [role="button"], a, input[type="submit"], input[type="button"], [tabindex], span, div')) {
+        if (!raw.offsetWidth || !raw.offsetHeight) continue;
+        if (raw.disabled || raw.getAttribute('aria-disabled') === 'true') continue;
+        const txt = (raw.innerText || raw.value || raw.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        const href = (raw.getAttribute('href') || '').toLowerCase();
+        if (txt === 'not now' || (txt.includes('not now') && txt.length <= 20) || href.includes('save-device/cancel')) {
+          const clickable = raw.closest('a, button, [role="button"], input[type="submit"], input[type="button"]') || raw;
+          const r = clickable.getBoundingClientRect();
+          if (r.width >= 30 && r.height >= 16) {
+            const isInteractive = clickable.matches('a, button, [role="button"], input[type="submit"], input[type="button"]');
+            candidates.push({ el: clickable, exact: txt === 'not now', isInteractive, area: r.width * r.height });
+          }
+        }
+      }
+      if (!candidates.length) return null;
+      candidates.sort((a, b) => {
+        if (a.exact !== b.exact) return a.exact ? -1 : 1;
+        if (a.isInteractive !== b.isInteractive) return a.isInteractive ? -1 : 1;
+        return a.area - b.area;
+      });
+      const chosen = candidates[0].el;
+      chosen.setAttribute('data-fc-notnow', '1');
+      chosen.scrollIntoView({ block: 'center' });
+      const r = chosen.getBoundingClientRect();
+      return {
+        x: r.left + r.width / 2,
+        y: r.top + r.height / 2,
+        tag: chosen.tagName,
+        href: chosen.tagName === 'A' ? (chosen.href || '') : ''
+      };
+    })()`).catch(() => null);
+
+    if (targetInfo && targetInfo.x > 0) {
+      if (attempt === 0 && typeof log === 'function') {
+        log(`👆 Tapping "Not Now" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
+      }
+      if (typeof page.touchTap === 'function') {
+        await page.touchTap(targetInfo.x, targetInfo.y);
+        await page.waitForTimeout(120);
+      }
+      if (typeof page.mouseMove === 'function') {
+        await page.mouseMove(targetInfo.x, targetInfo.y);
+        await page.waitForTimeout(90);
+      }
+      await page.mouseClick(targetInfo.x, targetInfo.y);
+      await page.waitForTimeout(250);
+    }
+
+    // Dispatch full Pointer/Mouse + DOM click on both target element & hit-test layer if still on save-device
+    await page.evaluate(`((attemptIdx, tx, ty) => {
+      const onPrompt = /\\/login\\/save-device/i.test(location.href) ||
+        (document.body?.innerText || '').toLowerCase().includes('log in with one tap');
+      if (!onPrompt) return;
+      const el = document.querySelector('[data-fc-notnow="1"]');
+      const hit = (tx > 0 && ty > 0) ? document.elementFromPoint(tx, ty) : null;
+      for (const node of [hit, el]) {
+        if (!node) continue;
+        for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+          try {
+            const EvCtor = evType.startsWith('pointer') && typeof PointerEvent === 'function' ? PointerEvent : MouseEvent;
+            node.dispatchEvent(new EvCtor(evType, { bubbles: true, cancelable: true, view: window, clientX: tx || 0, clientY: ty || 0 }));
+          } catch {}
+        }
+        try { if (typeof node.click === 'function') node.click(); } catch {}
+      }
+      if (el) {
+        if (attemptIdx >= 1) {
+          const form = el.closest('form');
+          if (form) {
+            try {
+              if (typeof form.requestSubmit === 'function' && el.matches('button, input[type="submit"]')) {
+                form.requestSubmit(el);
+              } else {
+                form.submit();
+              }
+              return;
+            } catch {}
+          }
+          if (el.tagName === 'A' && el.href) { location.href = el.href; return; }
+        }
+        el.removeAttribute('data-fc-notnow');
+      } else if (attemptIdx >= 1) {
+        const cancelLink = document.querySelector('a[href*="save-device/cancel"]');
+        if (cancelLink && cancelLink.href) location.href = cancelLink.href;
+      }
+    })(${attempt}, ${Math.round(targetInfo?.x || 0)}, ${Math.round(targetInfo?.y || 0)})`).catch(() => {});
+
+    await page.waitForTimeout(1100);
+    const curSaveCheck = await page.evaluate(() => ({
+      url: location.href,
+      lower: (document.body?.innerText || '').toLowerCase()
+    }), 3000).catch(() => ({ url: '', lower: '' }));
+    if (!isSaveDevicePromptState(curSaveCheck.url, curSaveCheck.lower)) {
+      if (typeof log === 'function') log('✅ Clicked "Not Now" & moved past save-device prompt — continuing...');
+      dismissed = true;
+      break;
+    }
+    if (attempt === 5 && typeof log === 'function') {
+      log(`⚠️ Still on "${curSaveCheck.url}" after 6 Not Now click attempts (target=${targetInfo ? `${targetInfo.tag}:${Math.round(targetInfo.x)},${Math.round(targetInfo.y)}` : 'not found'}).`);
+    }
+  }
+  return dismissed;
+}
+
 async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
   const { failFastOnCheckpoint = false, auto2fa = true } = opts;
   const deadline = Date.now() + timeoutMs;
@@ -75,26 +194,27 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
     }), 4000).catch(() => ({ url: '', lower: '' }));
 
     const onCheckpoint = isCheckpointState(state.url, state.lower);
-    const onConfirm = /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
+    const isSaveDevicePrompt = isSaveDevicePromptState(state.url, state.lower);
+    const onConfirm = !isSaveDevicePrompt && (
+      /confirmemail|\/confirm_?code|\/verify/i.test(state.url) ||
       state.lower.includes('enter the confirmation code') ||
       state.lower.includes('to confirm your account') ||
-      state.lower.includes('enter the 5-digit code');
-    const isSaveDevicePrompt = /\/login\/save-device/i.test(state.url) ||
-      state.lower.includes('log in with one tap') ||
-      state.lower.includes('save your password now') ||
-      state.lower.includes('save your login info');
+      state.lower.includes('enter the 5-digit code')
+    );
     const onRegOrLogin = !isSaveDevicePrompt && /\/reg(\/|\?|$)|\/r\.php|\/login(\/|\?|\.php|$)/i.test(state.url);
 
-    if (isSaveDevicePrompt && uid && /^\d+$/.test(uid)) {
-      await clickCenterButton(page, ['ok', 'continue', 'not now'], ['ok']).catch(() => {});
-      await page.waitForTimeout(700);
+    if (isSaveDevicePrompt) {
+      await dismissSaveDeviceWithNotNow(page, log);
       const refreshed = await extractFacebookCookiesAndUid(page).catch(() => ({ uid, cookies }));
-      return {
-        ok: true,
-        uid: refreshed.uid || uid,
-        cookies: refreshed.cookies || cookies,
-        lastState: 'logged_in'
-      };
+      const finalUid = refreshed.uid || uid;
+      if (finalUid && /^\d+$/.test(finalUid)) {
+        return {
+          ok: true,
+          uid: finalUid,
+          cookies: refreshed.cookies || cookies,
+          lastState: 'logged_in'
+        };
+      }
     }
 
     if (onCheckpoint) {
@@ -665,6 +785,8 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
 module.exports = {
   ACCOUNTS_CENTER_2FA_URL,
   isCheckpointState,
+  isSaveDevicePromptState,
+  dismissSaveDeviceWithNotNow,
   extractFacebookCookiesAndUid,
   waitForLoggedInCookie,
   extract2faSecretFromDom,

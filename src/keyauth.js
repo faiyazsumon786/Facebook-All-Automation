@@ -11,6 +11,43 @@ const KEYAUTH_VERSION = '1.0';
 
 let cachedHwid = null;
 let activeSession = null;
+let activeCheckPromise = null;
+
+function isExplicitLicenseRejection(message = '') {
+  const m = String(message || '').toLowerCase();
+  if (!m) return false;
+  // Ephemeral KeyAuth session errors or transient HTTP/network glitches must NOT wipe saved valid keys
+  if (
+    m.includes('session not found') ||
+    m.includes('use latest code') ||
+    m.includes('internet') ||
+    m.includes('timed out') ||
+    m.includes('fetch failed') ||
+    m.includes('network') ||
+    m.includes('unexpected response') ||
+    m.includes('initialization failed') ||
+    m.includes('too many requests') ||
+    m.includes('rate limit')
+  ) {
+    return false;
+  }
+  return (
+    m.includes('invalid') ||
+    m.includes('key not found') ||
+    m.includes('license not found') ||
+    (m.includes('not found') && !m.includes('session')) ||
+    m.includes('does not exist') ||
+    m.includes("doesn't exist") ||
+    m.includes('hwid') ||
+    m.includes('expired') ||
+    m.includes('banned') ||
+    m.includes('blacklist') ||
+    m.includes('disabled') ||
+    m.includes('paused') ||
+    m.includes('subscription') ||
+    m.includes('validation failed')
+  );
+}
 
 function readWindowsMachineGuid() {
   if (process.platform !== 'win32') return '';
@@ -145,15 +182,26 @@ async function verifyLicense(rawKey) {
   if (!key) return { ok: false, message: 'Please enter a valid license key.' };
   const hwid = getHwid();
   try {
-    const sessionid = await initKeyAuth();
-    const res = await postKeyAuth({
-      type: 'license',
-      key,
-      hwid,
-      sessionid,
-      name: KEYAUTH_APP_NAME,
-      ownerid: KEYAUTH_OWNER_ID
-    });
+    let sessionid = '';
+    let res = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      sessionid = await initKeyAuth();
+      res = await postKeyAuth({
+        type: 'license',
+        key,
+        hwid,
+        sessionid,
+        name: KEYAUTH_APP_NAME,
+        ownerid: KEYAUTH_OWNER_ID
+      });
+      if (res && res.success === true) break;
+      const msg = String(res?.message || '').toLowerCase();
+      if (attempt === 0 && (msg.includes('session') || msg.includes('use latest code'))) {
+        await new Promise(r => setTimeout(r, 350));
+        continue;
+      }
+      break;
+    }
     if (!res || res.success !== true) {
       return { ok: false, hwid, message: res?.message || 'License validation failed.' };
     }
@@ -189,33 +237,59 @@ async function checkSavedLicense() {
     return { ok: false, noKey: true, hwid: getHwid(), message: '' };
   }
   const result = await verifyLicense(savedKey);
-  if (!result.ok) {
-    // Keep file only on temporary network errors; clear on explicit invalid/HWID/banned rejection
-    if (!/internet|timed out|fetch failed|network/i.test(result.message || '')) {
-      clearSavedLicense();
-    }
+  if (!result.ok && isExplicitLicenseRejection(result.message)) {
+    clearSavedLicense();
   }
   return result;
 }
 
-async function checkActiveSession() {
-  if (!activeSession || !activeSession.sessionid) {
-    return { ok: false, message: 'No active session' };
-  }
-  try {
-    const res = await postKeyAuth({
-      type: 'check',
-      sessionid: activeSession.sessionid,
-      name: KEYAUTH_APP_NAME,
-      ownerid: KEYAUTH_OWNER_ID
-    });
-    if (res && res.success === true) return { ok: true };
+async function refreshSessionWithSavedKey(savedKey, fallbackMessage = 'License validation failed.') {
+  const reauth = await verifyLicense(savedKey);
+  if (reauth.ok) return { ok: true, refreshed: true };
+  const errMsg = reauth.message || fallbackMessage;
+  if (isExplicitLicenseRejection(errMsg)) {
     clearSavedLicense();
-    return { ok: false, message: res?.message || 'License session ended or revoked.' };
-  } catch {
-    // Transient network blip during active run: allow next check to verify
-    return { ok: true, transient: true };
+    return { ok: false, message: errMsg };
   }
+  return { ok: true, transient: true };
+}
+
+async function checkActiveSession() {
+  if (activeCheckPromise) return activeCheckPromise;
+  activeCheckPromise = (async () => {
+    const savedKey = activeSession?.key || loadEncryptedLicense();
+    if (!activeSession || !activeSession.sessionid) {
+      if (savedKey) return refreshSessionWithSavedKey(savedKey);
+      return { ok: false, message: 'No active session' };
+    }
+    try {
+      const res = await postKeyAuth({
+        type: 'check',
+        sessionid: activeSession.sessionid,
+        name: KEYAUTH_APP_NAME,
+        ownerid: KEYAUTH_OWNER_ID
+      });
+      if (res && res.success === true) return { ok: true };
+
+      // KeyAuth expires idle session IDs periodically ("Session not found. Use latest code...").
+      // Re-verify the stored license key + HWID cleanly to obtain a fresh session instead of logging out.
+      if (savedKey) {
+        return refreshSessionWithSavedKey(savedKey, res?.message || 'License session ended or revoked.');
+      }
+
+      const rawMsg = res?.message || 'License session ended or revoked.';
+      if (isExplicitLicenseRejection(rawMsg)) {
+        clearSavedLicense();
+      }
+      return { ok: false, message: rawMsg };
+    } catch {
+      // Transient network blip during active run: allow next check to verify
+      return { ok: true, transient: true };
+    }
+  })().finally(() => {
+    activeCheckPromise = null;
+  });
+  return activeCheckPromise;
 }
 
 function getSessionInfo() {

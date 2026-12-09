@@ -433,6 +433,20 @@ class Page {
     }).catch(() => {});
   }
 
+  async touchTap(x, y) {
+    const px = Math.round(x);
+    const py = Math.round(y);
+    await this.session.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [{ x: px, y: py, id: 0 }]
+    }).catch(() => {});
+    await new Promise((r) => setTimeout(r, 70));
+    await this.session.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: []
+    }).catch(() => {});
+  }
+
   async fillContentEditable(text, expectedRows = 0, timeoutMs = 5000, title = text) {
     return this.evaluate(`(${fillFields})(${JSON.stringify(text)},${expectedRows},${expectedRows > 0},${JSON.stringify(title)})`, timeoutMs);
   }

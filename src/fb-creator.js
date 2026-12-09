@@ -7,7 +7,7 @@ const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
-const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState } = require('./twofa-setup');
+const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow } = require('./twofa-setup');
 const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
@@ -1318,6 +1318,8 @@ async function waitAndFillOtp(page, job, log) {
   let regRetryUsed = false;
   let lastMobileConsentAt = 0;
   let lastWhatsappClickAt = 0;
+  let errorPageRetries = 0;
+  let errorPageStreak = 0;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -1333,6 +1335,7 @@ async function waitAndFillOtp(page, job, log) {
 
     const screenState = await page.evaluate(`(() => {
       const url = location.href;
+      const pathOnly = location.pathname || '';
       const bodyText = (document.body?.innerText || '').trim();
       const lower = bodyText.toLowerCase();
       const hasFirst = !!document.querySelector('[data-fc-target="first"]');
@@ -1357,16 +1360,23 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes('your account has been suspended') ||
         lower.includes('your account has been disabled') ||
         lower.includes("help us confirm it's you") ||
-        (/\\/checkpoint(\\/|\\?|$)/i.test(url) && !hasOtpField && !hasOtpWords);
+        (/\\/checkpoint(\\/|\\?|$)/i.test(pathOnly) && !hasOtpField && !hasOtpWords);
+
+      const isSaveDevice = !isCaptcha && (
+        /\\/login\\/save-device/i.test(pathOnly) ||
+        lower.includes('log in with one tap') ||
+        lower.includes('save your password now') ||
+        lower.includes('save your login info')
+      );
 
       const isConfirmScreen =
-        !isCaptcha && (
-          /confirm|code|checkpoint|verify/i.test(url) ||
+        !isCaptcha && !isSaveDevice && (
+          /confirm|code|checkpoint|verify/i.test(pathOnly) ||
           hasOtpWords ||
           hasOtpField
         );
 
-      const isOnRegForm = !isConfirmScreen && (/\\/reg(\\/|\\?|$)|\\/r\\.php|\\/ig\\/login_vi/i.test(url) || (hasFirst && hasPass));
+      const isOnRegForm = !isConfirmScreen && !isSaveDevice && (/\\/reg(\\/|\\?|$)|\\/r\\.php|\\/ig\\/login_vi/i.test(pathOnly) || (hasFirst && hasPass));
       const hasVisibleBusy = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(el => {
         if (!el || el.getAttribute('aria-hidden') === 'true') return false;
         const r = el.getBoundingClientRect();
@@ -1506,19 +1516,69 @@ async function waitAndFillOtp(page, job, log) {
       });
 
       const bodyLowerAll = (document.body?.innerText || '').toLowerCase();
-      const isWhatsAppDeliveryPrompt = !isCaptcha && !hasOtpField && (
+      const isErrorPage = !isCaptcha && (
+        /\\/error(\\/|\\?|$)|error\\.php/i.test(pathOnly) ||
+        (bodyLowerAll.includes('sorry, something went wrong') && (bodyLowerAll.includes('try again') || !hasFirst))
+      );
+      const isWhatsAppDeliveryPrompt = !isCaptcha && !hasOtpField && !isErrorPage && !isSaveDevice && (
         bodyLowerAll.includes('send code via whatsapp') ||
         (bodyLowerAll.includes('confirm your mobile number') && bodyLowerAll.includes('whatsapp')) ||
         (bodyLowerAll.includes('choose how you want to confirm') && bodyLowerAll.includes('whatsapp'))
       );
-      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && !isWhatsAppDeliveryPrompt && (
+      const hasMobileConsentPrompt = !isConfirmScreen && !isCaptcha && !formError && !isWhatsAppDeliveryPrompt && !isErrorPage && !isSaveDevice && (
         bodyLowerAll.includes("agree to facebook's terms") ||
-        bodyLowerAll.includes('terms and privacy policy') ||
-        bodyLowerAll.includes('save your login info')
+        bodyLowerAll.includes('terms and privacy policy')
       );
 
-      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt };
-    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false }));
+      return { url, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice };
+    })()`).catch(() => ({ url: '', isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false }));
+
+    if (screenState.isSaveDevice) {
+      await dismissSaveDeviceWithNotNow(page, log);
+      stuckOnRegStreak = 0;
+      formErrorStreak = 0;
+      continue;
+    }
+
+    if (screenState.isErrorPage) {
+      errorPageStreak++;
+      if (errorPageRetries < 1) {
+        errorPageRetries++;
+        log('⚠️ Facebook showed error page ("Sorry, something went wrong.") — clicking "Try Again" once...');
+        const retryLink = await clickButtonByTexts(page, ['try again'], ['try again']);
+        if (!retryLink) {
+          await page.evaluate(`(() => {
+            for (const el of document.querySelectorAll('a, button, [role="button"]')) {
+              if ((el.innerText || '').trim().toLowerCase() === 'try again') { el.click(); return true; }
+            }
+            return false;
+          })()`).catch(() => {});
+        }
+        await page.waitForTimeout(2500);
+        continue;
+      }
+      if (errorPageStreak >= 2) {
+        const verified = await verifyCreatedSessionOnHomepage(page, log);
+        if (verified.status === 'created') {
+          log(`✅ Confirmed: ID WAS created despite /error page (UID: ${verified.uid})! Continuing...`);
+          return true;
+        }
+        if (verified.status === 'checkpoint') {
+          job.failStage = 'Checkpoint';
+          job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+          job.hitCheckpoint = true;
+          return false;
+        }
+        job.failStage = 'Signup Error';
+        job.failReason = 'Facebook returned error page ("Sorry, something went wrong." on /error).';
+        job.hitFormError = true;
+        log(`⛔ [Signup Error] ${job.failReason}`);
+        return false;
+      }
+      await page.waitForTimeout(1000);
+      continue;
+    }
+    errorPageStreak = 0;
 
     if (screenState.isWhatsAppDeliveryPrompt && Date.now() - lastWhatsappClickAt > 2500) {
       const waTarget = await page.evaluate(`(() => {
@@ -2493,7 +2553,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const shouldUploadPic = autoProfilePic !== false && (hasPicFolder || aiPicFallback !== false);
     if (shouldExport && (otpFinished || (phoneOk && passOk))) {
       log(`Waiting for confirmed logged-in Facebook session before ${shouldRun2fa ? '2FA setup' : (shouldUploadPic ? 'Profile Pic & Export' : 'Sheet Export')}...`);
-      const loginInfo = await waitForLoggedInCookie(page, log, 120000, {
+      const cookieWaitTimeoutMs = (!otpFinished && item.otp) ? 8000 : 120000;
+      const loginInfo = await waitForLoggedInCookie(page, log, cookieWaitTimeoutMs, {
         failFastOnCheckpoint: true,
         auto2fa: shouldRun2fa
       });
@@ -2509,7 +2570,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         } catch {}
         log(`✅ Confirmed inside Facebook (UID: ${loginInfo.uid}). Settling session before ${shouldRun2fa ? 'opening 2FA link' : (shouldUploadPic ? 'uploading Profile Pic' : 'saving & closing')}...`);
         await dismissCookieBanner(page, log);
-        await clickButtonByTexts(page, ['ok', 'not now'], ['ok']).catch(() => {});
+        await clickButtonByTexts(page, ['not now'], ['not now']).catch(() => {});
         if ((shouldRun2fa || !shouldUploadPic) && !(limitedMode && !shouldRun2fa && !shouldUploadPic && !autoCreatePage)) {
           const curHostUrl = await page.evaluate(() => location.href).catch(() => '');
           if (!/\/\/(www|web)\.facebook\.com\//i.test(curHostUrl)) {
