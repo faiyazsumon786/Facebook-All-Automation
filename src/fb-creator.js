@@ -3592,15 +3592,6 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
   } finally {
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
-    if (finalName) {
-      activeCreatorProfiles.delete(finalName);
-      if (!keepProfile) {
-        item.profileName = null;
-        if (job.profileName === finalName) job.profileName = null;
-        await closeCreatorBrowser(null, null, finalName).catch(() => {});
-        await deleteCreatorProfile(finalName, log);
-      }
-    }
   }
 }
 

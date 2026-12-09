@@ -88,6 +88,29 @@ function deleteMatchingRowsFromSheet_(sheet, targetUid, targetProfile, targetNum
   return deleted;
 }
 
+function findRowByValue_(sheet, colIndex, targetVal) {
+  var clean = String(targetVal || "").trim();
+  if (!sheet || !clean) return -1;
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return -1;
+  var vals = sheet.getRange(2, colIndex, lastRow - 1, 1).getValues();
+  for (var i = vals.length - 1; i >= 0; i--) {
+    if (String(vals[i][0] || "").trim() === clean) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
+function upsertRow_(sheet, matchRow, rowValues) {
+  if (matchRow >= 2) {
+    sheet.getRange(matchRow, 1, 1, rowValues.length).setValues([rowValues]);
+    return { row: matchRow, updated: true };
+  }
+  sheet.appendRow(rowValues);
+  return { row: sheet.getLastRow(), updated: false };
+}
+
 function doPost(e) {
   var lock = LockService.getScriptLock();
   lock.waitLock(15000);
@@ -128,7 +151,7 @@ function doPost(e) {
       var num = String(payload.number || "").trim();
       var otp = String(payload.otp || "").trim();
       var pair = otp ? (num + "|" + otp) : num;
-      repSheet.appendRow([
+      var repRow = [
         num,
         otp,
         pair,
@@ -138,39 +161,69 @@ function doPost(e) {
         String(payload.reason || ""),
         String(payload.profileName || ""),
         String(payload.timestamp || new Date().toISOString())
-      ]);
+      ];
+      var dupRepRow = uidVal ? findRowByValue_(repSheet, 5, uidVal) : -1;
+      if (dupRepRow < 2 && num) {
+        var lastRep = repSheet.getLastRow();
+        if (lastRep >= 2) {
+          var existingRepVals = repSheet.getRange(2, 1, lastRep - 1, 6).getValues();
+          var targetStage = String(payload.stage || "").trim();
+          for (var rr = existingRepVals.length - 1; rr >= 0; rr--) {
+            if (String(existingRepVals[rr][0] || "").trim() === num && String(existingRepVals[rr][5] || "").trim() === targetStage) {
+              dupRepRow = rr + 2;
+              break;
+            }
+          }
+        }
+      }
+      var repSaved = upsertRow_(repSheet, dupRepRow, repRow);
       return ContentService
-        .createTextOutput(JSON.stringify({ ok: true, tab: repSheet.getName(), row: repSheet.getLastRow() }))
+        .createTextOutput(JSON.stringify({ ok: true, tab: repSheet.getName(), row: repSaved.row, updated: repSaved.updated }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
     var twoFaVal = String(payload.twoFactor || "").trim();
     var modeVal = String(payload.mode || "").toLowerCase();
     var isWithout2fa = (modeVal === "no_2fa") || !twoFaVal || twoFaVal.toUpperCase() === "N/A";
+    var createTab = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+    var no2faTab = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
     var targetSheet;
     if (isWithout2fa) {
       targetSheet = getOrCreateTargetSheet_(ss, ["Without 2FA", "Without 2fa", "No 2FA"], "Without 2FA", accountHeaders, "#0f766e");
     } else {
-      targetSheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+      targetSheet = createTab;
       ensureHeaders_(targetSheet, accountHeaders, "#1e293b");
     }
     if (targetSheet.getLastRow() >= 1 && targetSheet.getLastColumn() >= 8 && !targetSheet.getRange(1, 8).getValue()) {
       targetSheet.getRange(1, 8).setValue("Page").setFontWeight("bold");
     }
 
-    targetSheet.appendRow([
+    var accUid = String(payload.uid || "").trim();
+    var accProfile = String(payload.profileName || "").trim();
+    // If account was upgraded from Without 2FA -> Create ID, remove old row from Without 2FA first
+    if (!isWithout2fa && no2faTab && no2faTab.getSheetId() !== targetSheet.getSheetId()) {
+      deleteMatchingRowsFromSheet_(no2faTab, accUid, accProfile, "");
+    }
+
+    var existingAccRow = accUid ? findRowByValue_(targetSheet, 2, accUid) : -1;
+    if (existingAccRow < 2 && accProfile) {
+      existingAccRow = findRowByValue_(targetSheet, 6, accProfile);
+    }
+
+    var accRow = [
       String(payload.number || ""),
-      String(payload.uid || ""),
+      accUid,
       String(payload.pass || ""),
       twoFaVal,
       String(payload.cookies || ""),
-      String(payload.profileName || ""),
+      accProfile,
       String(payload.createdAt || new Date().toISOString()),
       String(payload.page || payload.pageStatus || "No Create")
-    ]);
+    ];
+    var accSaved = upsertRow_(targetSheet, existingAccRow, accRow);
 
     return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, tab: targetSheet.getName(), row: targetSheet.getLastRow() }))
+      .createTextOutput(JSON.stringify({ ok: true, tab: targetSheet.getName(), row: accSaved.row, updated: accSaved.updated }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
@@ -200,43 +253,61 @@ function formatLocalDateTime(date = new Date()) {
   return `${y}-${m}-${d} ${pad(hh)}:${pad(date.getMinutes())}:${pad(date.getSeconds())} ${ampm}`;
 }
 
+function writeAccountsCsvFromList(list) {
+  const csvLines = ['Number,UID,Pass,2FA,Cookies,Profile,Created At,Page'];
+  for (const rowObj of list) {
+    csvLines.push([
+      csvEscape(rowObj.number || ''),
+      csvEscape(rowObj.uid || ''),
+      csvEscape(rowObj.pass || ''),
+      csvEscape(rowObj.twoFactor || ''),
+      csvEscape(rowObj.cookies || ''),
+      csvEscape(rowObj.profileName || ''),
+      csvEscape(rowObj.createdAt || ''),
+      csvEscape(rowObj.page || rowObj.pageStatus || 'No Create')
+    ].join(','));
+  }
+  fs.writeFileSync(LOCAL_CSV, csvLines.join('\r\n') + '\r\n', 'utf8');
+}
+
+function markLocalAccountSynced(record) {
+  try {
+    if (!fs.existsSync(LOCAL_JSON)) return;
+    const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+    if (!Array.isArray(list)) return;
+    const recUid = String(record.uid || '').trim();
+    const recProf = String(record.profileName || '').trim();
+    let changed = false;
+    for (const item of list) {
+      if ((recUid && String(item?.uid || '').trim() === recUid) || (recProf && String(item?.profileName || '').trim() === recProf)) {
+        if (!item.sheetSynced) {
+          item.sheetSynced = true;
+          changed = true;
+        }
+      }
+    }
+    if (changed) fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
+  } catch {}
+}
+
 /**
  * Always persists created account credentials locally (CSV + JSON)
- * in exact order: Number, UID, Pass, 2FA, Cookies.
+ * in exact order: Number, UID, Pass, 2FA, Cookies (deduplicated by UID / Profile).
  */
 function saveAccountLocally(record) {
   fs.mkdirSync(DATA_DIR, { recursive: true });
 
   const rowObj = {
     number: String(record.number || ''),
-    uid: String(record.uid || ''),
+    uid: String(record.uid || '').trim(),
     pass: String(record.pass || ''),
     twoFactor: String(record.twoFactor || ''),
     cookies: String(record.cookies || ''),
-    profileName: String(record.profileName || ''),
+    profileName: String(record.profileName || '').trim(),
     createdAt: record.createdAt || formatLocalDateTime(),
     page: String(record.page || record.pageStatus || 'No Create')
   };
 
-  // Append to CSV
-  const hasHeader = fs.existsSync(LOCAL_CSV) && fs.statSync(LOCAL_CSV).size > 0;
-  const lines = [];
-  if (!hasHeader) {
-    lines.push('Number,UID,Pass,2FA,Cookies,Profile,Created At,Page');
-  }
-  lines.push([
-    csvEscape(rowObj.number),
-    csvEscape(rowObj.uid),
-    csvEscape(rowObj.pass),
-    csvEscape(rowObj.twoFactor),
-    csvEscape(rowObj.cookies),
-    csvEscape(rowObj.profileName),
-    csvEscape(rowObj.createdAt),
-    csvEscape(rowObj.page)
-  ].join(','));
-  fs.appendFileSync(LOCAL_CSV, lines.join('\r\n') + '\r\n', 'utf8');
-
-  // Append to JSON
   let list = [];
   try {
     if (fs.existsSync(LOCAL_JSON)) {
@@ -244,8 +315,29 @@ function saveAccountLocally(record) {
       if (Array.isArray(parsed)) list = parsed;
     }
   } catch {}
-  list.push(rowObj);
+
+  const existingIdx = list.findIndex(item =>
+    (rowObj.uid && String(item?.uid || '').trim() === rowObj.uid) ||
+    (!rowObj.uid && rowObj.profileName && String(item?.profileName || '').trim() === rowObj.profileName)
+  );
+  if (existingIdx !== -1) {
+    const prev = list[existingIdx];
+    const unchanged =
+      prev.twoFactor === rowObj.twoFactor &&
+      prev.page === rowObj.page &&
+      prev.cookies === rowObj.cookies &&
+      prev.pass === rowObj.pass;
+    list[existingIdx] = {
+      ...prev,
+      ...rowObj,
+      createdAt: prev.createdAt || rowObj.createdAt,
+      sheetSynced: unchanged ? !!prev.sheetSynced : false
+    };
+  } else {
+    list.push(rowObj);
+  }
   fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
+  writeAccountsCsvFromList(list);
 
   return { csvPath: LOCAL_CSV, jsonPath: LOCAL_JSON, record: rowObj };
 }
@@ -321,22 +413,8 @@ async function pushToLiveSheet(webhookUrl, record) {
       return { ok: false, message: check.message };
     }
 
-    // Mark matching local record as synced so manual Sync doesn't duplicate it
-    try {
-      if (fs.existsSync(LOCAL_JSON)) {
-        const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
-        if (Array.isArray(list)) {
-          let changed = false;
-          for (const item of list) {
-            if ((record.profileName && item.profileName === record.profileName) || (record.uid && item.uid === record.uid)) {
-              item.sheetSynced = true;
-              changed = true;
-            }
-          }
-          if (changed) fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
-        }
-      }
-    } catch {}
+    // Mark matching local record as synced by re-reading fresh file so parallel threads never overwrite each other
+    markLocalAccountSynced(record);
 
     const defaultTab = modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID';
     return {
@@ -506,16 +584,12 @@ async function syncLocalAccountsToSheet(webhookUrl) {
     }
     const res = await pushToLiveSheet(url, item);
     if (res.ok) {
-      item.sheetSynced = true;
+      markLocalAccountSynced(item);
       synced++;
     } else {
       failed++;
       lastError = res.message || 'Sync error';
     }
-  }
-
-  if (list.length) {
-    fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
   }
 
   // Also sync Checkpoint / Failed Number reports into their own Google Sheet tabs (leaving Die Id & Sell Id untouched)
@@ -588,20 +662,7 @@ function removeAccountLocally({ uid = '', profileName = '', number = '' } = {}) 
         });
         if (removed > 0) {
           fs.writeFileSync(LOCAL_JSON, JSON.stringify(kept, null, 2), 'utf8');
-          const csvLines = ['Number,UID,Pass,2FA,Cookies,Profile,Created At,Page'];
-          for (const rowObj of kept) {
-            csvLines.push([
-              csvEscape(rowObj.number || ''),
-              csvEscape(rowObj.uid || ''),
-              csvEscape(rowObj.pass || ''),
-              csvEscape(rowObj.twoFactor || ''),
-              csvEscape(rowObj.cookies || ''),
-              csvEscape(rowObj.profileName || ''),
-              csvEscape(rowObj.createdAt || ''),
-              csvEscape(rowObj.page || rowObj.pageStatus || 'No Create')
-            ].join(','));
-          }
-          fs.writeFileSync(LOCAL_CSV, csvLines.join('\r\n') + '\r\n', 'utf8');
+          writeAccountsCsvFromList(kept);
         }
       }
     }
