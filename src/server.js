@@ -609,7 +609,8 @@ async function handleApi(req, res, url) {
     // 6. FB Account Creator (Dynamic Proxy + Random UA + Auto-Fill Female Name)
     if (url.pathname === '/api/fb-creator/random-ua' && req.method === 'GET') {
       const limitedMode = url.searchParams.get('limitedMode') === '1' || url.searchParams.get('limitedMode') === 'true';
-      const platform = limitedMode ? 'iPhone' : (url.searchParams.get('platform') || 'Windows');
+      const reqPlat = url.searchParams.get('platform') || 'Windows';
+      const platform = limitedMode ? (reqPlat === 'Android' ? 'Android' : 'iPhone') : reqPlat;
       const userAgent = generateRandomUserAgent(platform);
       return send(res, 200, { ok: true, userAgent });
     }

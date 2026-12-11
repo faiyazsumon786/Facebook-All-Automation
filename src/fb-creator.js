@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { generateRandomProfile, generateRandomUserAgent } = require('./random');
-const { inspectProxyLocation } = require('./geo');
+const { inspectProxyLocation, inferCountryFromProxy } = require('./geo');
 const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
@@ -388,6 +388,14 @@ function applyProxyStickySession(proxy, sessionToken) {
     nextUser = `${nextUser}-time-10m`;
   }
   return { ...proxy, username: nextUser };
+}
+
+function formatProxyString(proxy) {
+  if (!proxy || !proxy.host || !proxy.port) return '';
+  if (proxy.username) {
+    return `${proxy.host}:${proxy.port}:${proxy.username}:${proxy.password || ''}`;
+  }
+  return `${proxy.host}:${proxy.port}`;
 }
 
 async function probeStickyProxySupport(parsedProxy, log) {
@@ -2339,6 +2347,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   let finalName = '';
   let keepProfile = false;
   let otpSubmitted = false;
+  let activeItemProxy = null;
+  let resolvedProxyIp = '';
 
   try {
     item.state = 'running';
@@ -2346,13 +2356,19 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     // 1. Pick Platform & Generate Always-Random User-Agent
     const targetSignupUrl = limitedMode ? FB_LIMITED_SIGNUP_URL : FB_SIGNUP_URL;
     const targetPlatform = limitedMode
-      ? 'iPhone'
+      ? (platform === 'Android'
+          ? 'Android'
+          : (platform === 'random' ? (Math.random() < 0.5 ? 'Android' : 'iPhone') : 'iPhone'))
       : (platform === 'random'
           ? (Math.random() > 0.3 ? 'Windows' : 'Android')
           : (['Windows', 'macOS', 'Linux', 'Android', 'iPhone'].includes(platform) ? platform : 'Windows'));
 
-    const profile = generateRandomProfile({ platforms: [targetPlatform], locale: 'en-US' });
-    profile.locale = 'en-US';
+    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || proxyString || '') : null;
+    const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
+      ? inferredProxyGeo.locale
+      : 'en-US';
+    const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
+    profile.locale = matchedLocale;
     if (limitedMode) {
       profile.limitedMode = true;
     }
@@ -2370,14 +2386,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     item.userAgent = profile.userAgent;
     job.userAgent = profile.userAgent;
-    log(`${limitedMode ? '📱 Limited Mobile Mode (iPhone Touch) — ' : ''}Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
+    const modeBanner = limitedMode
+      ? (targetPlatform === 'Android' ? '📱 Limited Mobile Mode (Android Chrome) — ' : '📱 Limited Mobile Mode (iPhone Touch) — ')
+      : '';
+    log(`${modeBanner}Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
 
-    // 2. Assign Folder, Unique Sticky Proxy Session & Profile Name
+    // 2. Assign Folder, Fresh Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
     profile.folder = cleanFolder;
     const itemProxy = (parsedProxy && stickySessionsEnabled)
       ? applyProxyStickySession(parsedProxy, `fb${item.index}x${crypto.randomBytes(3).toString('hex')}`)
       : parsedProxy;
+    activeItemProxy = itemProxy;
     if (itemProxy) {
       profile.proxy = itemProxy;
       // Never leak real local/ISP IP via WebRTC when running behind a proxy
@@ -2422,15 +2442,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     job.birthday = birthday.display;
     job.gender = 'Female';
 
-    const isMobileIphone = targetPlatform === 'iPhone' || limitedMode;
-    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: isMobileIphone });
-    if (isMobileIphone) {
+    const isMobileCompact = targetPlatform === 'iPhone' || targetPlatform === 'Android' || limitedMode;
+    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: isMobileCompact });
+    if (isMobileCompact) {
       const winW = tileBounds?.width || 504;
       const winH = tileBounds?.height || 860;
       const devDpr = Number(profile.dpr || 3);
       const [rw, rh] = String(profile.screenResolution || '1170_2532').split('_').map(Number);
-      const devW = rw > 0 ? Math.round(rw / devDpr) : 390;
-      const devH = rh > 0 ? Math.round(rh / devDpr) : 844;
+      const devH = Math.max(820, rh > 0 ? Math.round(rh / devDpr) : 844);
       const viewportW = Math.min(484, Math.max(390, winW - 18));
       profile.mobileDeviceMetrics = {
         width: viewportW,
@@ -2471,6 +2490,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const session = getSession(finalName);
     if (!session || !session.cdpPort) {
       throw new Error('Browser launched but CDP port could not be detected.');
+    }
+    if (session?.geo?.ip) {
+      resolvedProxyIp = String(session.geo.ip).trim();
     }
 
     connection = await connectOverCDP(session.cdpPort);
@@ -2700,21 +2722,21 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         if (!birthdayDone && ctrl.hasBirthday) {
           log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
-          await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
+          await page.waitForTimeout(550 + Math.floor(Math.random() * 450));
           const { monthOk, dayOk, yearOk } = await fillBirthdaySmart(page, birthday);
           log(`Birthday → Month:${monthOk ? 'OK' : 'Skip'} Day:${dayOk ? 'OK' : 'Skip'} Year:${yearOk ? 'OK' : 'Skip'}`);
           birthdayDone = true;
         }
 
         if (!genderDone && ctrl.hasGender) {
-          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
           const genderOk = await selectFemaleGender(page);
           log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
           genderDone = true;
         }
 
         if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
-          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          await page.waitForTimeout(550 + Math.floor(Math.random() * 450));
           const switchToMobileFirst = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['sign up with mobile number', 'use mobile number']);
           if (switchToMobileFirst) {
             log(`Clicked "${switchToMobileFirst}" to switch from email to mobile number...`);
@@ -2768,7 +2790,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         if (!passDone && ctrl.hasPassword) {
-          await page.waitForTimeout(300 + Math.floor(Math.random() * 200));
+          await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
           log('Human-typing configured password...');
           const passLoc = await locateInputByMeta(page, {
             tag: 'password',
@@ -2866,7 +2888,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let hitFeatureLimitDuringSignup = false;
       let hitRateLimitDuringSignup = false;
       if (phoneOk && passOk) {
-        await page.waitForTimeout(400 + Math.floor(Math.random() * 250));
+        await page.waitForTimeout(900 + Math.floor(Math.random() * 650));
         log('Clicking Submit / Sign Up button...');
         const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
         if (submitBtn) {
@@ -3245,6 +3267,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         const baseSuccessReason = shouldRun2fa
           ? `Account created, 2FA verified (${finalSecret}), ${picSummaryLabel}${createdPageNote ? `, ${createdPageNote}` : ''} & saved cleanly.`
           : `Account created (UID ${finalUid}), ${picSummaryLabel} (Without 2FA)${createdPageNote ? `, ${createdPageNote}` : ''} & saved cleanly.`;
+        const stickyProxyStr = (stickySessionsEnabled && activeItemProxy) ? formatProxyString(activeItemProxy) : '';
         saveCreatorReportEntry({
           number: cleanNumForSheet || cleanPhone,
           otp: item.otp,
@@ -3252,6 +3275,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           profileName: finalName,
           uid: finalUid,
           twoFactor: finalSecret,
+          goodProxyString: stickyProxyStr,
+          proxyIp: resolvedProxyIp,
           status: issueNotes.length ? 'partial' : 'success',
           stage: issueNotes.length ? (shouldRun2fa ? '2FA / Profile Pic' : 'Profile Pic') : (shouldRun2fa ? 'Complete' : 'Complete (No 2FA)'),
           reason: issueNotes.length
@@ -3548,7 +3573,7 @@ function startFbCreatorJob(payload) {
 function getFbCreatorJob(jobId) {
   const job = fbCreatorJobs.get(jobId);
   if (!job) return null;
-  const { controller, ...safe } = job;
+  const { controller, _recentUas, ...safe } = job;
   return safe;
 }
 

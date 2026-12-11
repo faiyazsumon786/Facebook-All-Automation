@@ -1,6 +1,6 @@
 (() => {
   const DEFAULT_PROXY = 'resi-ipv4-6.gw.tprx.io:8080:nwbjefc8qs4w-country-us-rotate:9lhdPEPQzc25uV6vMjrq';
-  const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbwaCloeyMElgtCUrSBlk3xLGCic7Ya2HPqu3UfDOi4hZ8xb8Tup7F83PlHBsrfn_nyE/exec';
+  const DEFAULT_SHEET_URL = 'https://script.google.com/macros/s/AKfycbxM12u5HCEB099mG248SN1dlwoSQsHq4UU29SE0H1nz8FXlmtNtn_x45ZYPKe6hdLhm/exec';
   const STORAGE_KEYS = {
     proxyString: 'reels-fc-proxy-string',
     proxyScheme: 'reels-fc-proxy-scheme',
@@ -322,7 +322,8 @@
     const preview = $('fc-ua-preview');
     if (!preview) return;
     const limitedMode = $('fc-limited-mode')?.checked === true;
-    const platform = limitedMode ? 'iPhone' : ($('fc-platform')?.value || 'Windows');
+    const selectedPlat = $('fc-platform')?.value || 'Windows';
+    const platform = limitedMode ? (selectedPlat === 'Android' ? 'Android' : 'iPhone') : selectedPlat;
     try {
       const res = window.api
         ? await window.api.get(`/fb-creator/random-ua?platform=${encodeURIComponent(platform)}&limitedMode=${limitedMode ? '1' : '0'}`)
@@ -1108,8 +1109,9 @@
         <div style="color:${r.status === 'success' ? '#94a3b8' : '#fca5a5'};font-size:11px;">
           ${r.stage ? `<b>[${escapeHtml(r.stage)}]</b> ` : ''}${escapeHtml(r.reason || '—')}
         </div>
-        <div style="color:#64748b;font-size:10px;margin-top:2px;">
-          ${escapeHtml(r.timestamp || '')}${r.profileName ? ` · Profile: ${escapeHtml(r.profileName)}` : ''}
+        <div style="color:#64748b;font-size:10px;margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span>${escapeHtml(r.timestamp || '')}${r.profileName ? ` · Profile: ${escapeHtml(r.profileName)}` : ''}</span>
+          ${r.goodProxyString ? `<button type="button" data-copy-good-proxy="${escapeHtml(r.goodProxyString)}" class="btn-ghost" style="border:1px solid rgba(52,211,153,0.35);color:#6ee7b7;font-size:10px;padding:1px 6px;border-radius:4px;cursor:pointer;" title="Copy this Sticky Proxy (${escapeHtml(r.goodProxyString)})">🌐 ${r.proxyIp ? `IP: ${escapeHtml(r.proxyIp)} · ` : ''}📋 Copy Proxy</button>` : ''}
         </div>
       </div>`;
     }).join('');
@@ -1462,6 +1464,12 @@
       $('btn-download-fc-xlsx')?.addEventListener('click', downloadFcReportsXlsx);
       $('btn-download-fc-report')?.addEventListener('click', downloadFcReportsCsv);
       $('btn-clear-fc-report')?.addEventListener('click', clearFcReports);
+      $('fc-report-list')?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('[data-copy-good-proxy]');
+        if (!btn) return;
+        const pStr = btn.getAttribute('data-copy-good-proxy') || '';
+        if (pStr) writeClipboardText(pStr, 'Copied Sticky Proxy!');
+      });
       $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
       $('btn-cancel-fb-creator')?.addEventListener('click', cancelFbCreator);
     } else {

@@ -77,10 +77,9 @@ function detectInstalledChromeVersion() {
 }
 
 function androidUa(model) {
-  const ver = rnd(ANDROID_VERSIONS);
   const detected = detectInstalledChromeVersion();
-  // Match Chrome UA-reduction / real installed major cleanly
-  return `Mozilla/5.0 (Linux; Android ${ver}; ${model}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.major}.0.0.0 Mobile Safari/537.36`;
+  // Real modern Chrome on Android uses UA Reduction ("Android 10; K"); real model & OS go in Sec-CH-UA headers
+  return `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.major}.0.0.0 Mobile Safari/537.36`;
 }
 
 function buildUaCandidate(target, baseMajor, offset, forceEdge = false) {
@@ -174,13 +173,18 @@ function mobileFromDevice(platform) {
     };
   }
   let pool = LIB.standardDevices.filter((d) => d.type === 'phone');
-  pool = pool.filter((d) => !/^iPhone/.test(d.title) && !/JioPhone|Facebook|Nest/.test(d.title));
-  if (!pool.length) pool = LIB.standardDevices.filter((d) => d.type === 'phone');
+  pool = pool.filter((d) => {
+    if (/^(iPhone|iPad)|JioPhone|Facebook|Nest|Surface|Duo|Fold|Tab/i.test(d.title)) return false;
+    const vw = d.screen?.vertical?.width || 390;
+    const vh = d.screen?.vertical?.height || 844;
+    return vw >= 360 && vw <= 440 && vh >= 780;
+  });
+  if (!pool.length) pool = LIB.standardDevices.filter((d) => d.type === 'phone' && !/iPhone|Surface|Duo|Fold|Tab/i.test(d.title));
   const d = rnd(pool);
-  const vertical = d.screen ? d.screen.vertical : { width: 360, height: 800 };
+  const vertical = d.screen ? d.screen.vertical : { width: 390, height: 844 };
   const dpr = d.screen && d.screen['device-pixel-ratio'] ? d.screen['device-pixel-ratio'] : rnd(ANDROID_DPR);
   const res = `${Math.round(vertical.width * dpr)}_${Math.round(vertical.height * dpr)}`;
-  const model = SAMSUNG_MODELS[d.title] || d.title.replace(/ /g, '').replace(/[()]/g, '');
+  const model = SAMSUNG_MODELS[d.title] || d.title.replace(/[()]/g, '').trim();
   return {
     userAgent: androidUa(model),
     dpr,

@@ -92,16 +92,19 @@ function buildUaMetadata(p) {
   let uaMeta;
   let navPlatform = 'Win32';
   if (isMobile) {
-    const model = (p.device && p.device.model) || 'SM-M145F';
+    const androidUaMatch = /Android\s+([\d.]+);\s*([^)]+)\)/i.exec(uaStr);
+    const parsedAndroidModel = androidUaMatch && androidUaMatch[2] && androidUaMatch[2].trim() !== 'K' ? androidUaMatch[2].trim() : '';
+    const parsedAndroidVer = parsedAndroidModel && androidUaMatch ? (androidUaMatch[1].includes('.') ? androidUaMatch[1] : `${androidUaMatch[1]}.0.0`) : '';
     const isIos = platform === 'iPhone';
-    navPlatform = isIos ? 'iPhone' : 'Linux armv81';
+    const model = isIos ? ((p.device && p.device.model) || 'iPhone16,2') : (parsedAndroidModel || (p.device && p.device.model) || 'SM-A546B');
+    navPlatform = isIos ? 'iPhone' : 'Linux armv8l';
     uaMeta = {
       brands,
       fullVersion: full,
       fullVersionList,
       mobile: true,
       platform: isIos ? 'iOS' : 'Android',
-      platformVersion: isIos ? (ch.platform_version || '18.5') : (ch.platform_version || '14.0.0'),
+      platformVersion: isIos ? (ch.platform_version || '18.5') : (parsedAndroidVer || ch.platform_version || '14.0.0'),
       architecture: ch.architecture || (isIos ? '' : 'arm'),
       model,
       bitness: ch.bitness || '64',
@@ -124,11 +127,11 @@ function buildUaMetadata(p) {
       wow64: ch.wow64 === '1'
     };
   }
-  return { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari };
+  return { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari, isMobile };
 }
 
 function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false } = {}) {
-  const { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari } = buildUaMetadata(p);
+  const { major, full, ram, cpu, dnt, uaMeta, navPlatform, isIosSafari, isMobile } = buildUaMetadata(p);
   const seedKey = String(p.id || p.name || `${Date.now()}`);
   const glVendor = p.webgl && p.webgl.vendor ? String(p.webgl.vendor) : '';
   const glRenderer = p.webgl && p.webgl.renderer ? String(p.webgl.renderer) : '';
@@ -136,7 +139,7 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
   return `(function(){
     var major=${JSON.stringify(major)}, full=${JSON.stringify(full)}, ram=${Number(ram)}, cpu=${Number(cpu)}, dnt=${dnt ? JSON.stringify(dnt) : 'null'};
     var meta=${JSON.stringify(uaMeta)}, navPlatform=${JSON.stringify(navPlatform)};
-    var spoofFp=${Boolean(spoofChromeFp)}, hasCdpUa=${Boolean(hasCdpUaOverride)}, isIosSafari=${Boolean(isIosSafari)}, seedKey=${JSON.stringify(seedKey)};
+    var spoofFp=${Boolean(spoofChromeFp)}, hasCdpUa=${Boolean(hasCdpUaOverride)}, isIosSafari=${Boolean(isIosSafari)}, isMobile=${Boolean(isMobile)}, seedKey=${JSON.stringify(seedKey)};
     var glVendor=${JSON.stringify(glVendor)}, glRenderer=${JSON.stringify(glRenderer)};
 
     var nativeNames = new WeakMap();
@@ -195,6 +198,12 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
       try { if (!delete Navigator.prototype.userAgentData) patchProtoGetter(Navigator.prototype, 'userAgentData', undefined); } catch(e) { patchProtoGetter(Navigator.prototype, 'userAgentData', undefined); }
       try { if (!delete Navigator.prototype.connection) patchProtoGetter(Navigator.prototype, 'connection', undefined); } catch(e) {}
       try {
+        var nonIosNavKeys = ['bluetooth', 'usb', 'hid', 'serial', 'presentation'];
+        for (var nik = 0; nik < nonIosNavKeys.length; nik++) {
+          try { delete Navigator.prototype[nonIosNavKeys[nik]]; } catch(e3) {}
+        }
+      } catch(e) {}
+      try {
         var emptyPlugins = Object.create(PluginArray.prototype);
         Object.defineProperties(emptyPlugins, {
           length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
@@ -222,8 +231,37 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
         }
       } catch(e) { try { window.chrome = undefined; } catch(e2) {} }
     } else {
-      patchProtoGetter(Navigator.prototype, 'deviceMemory', ram);
-      try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
+      var quantRam = ram <= 2 ? 2 : (ram >= 6 ? 8 : 4);
+      patchProtoGetter(Navigator.prototype, 'deviceMemory', quantRam);
+      if (isMobile) {
+        try {
+          var emptyAndroidPlugins = Object.create(PluginArray.prototype);
+          Object.defineProperties(emptyAndroidPlugins, {
+            length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
+            item: { value: maskNative(function(){ return null; }, 'item'), configurable: true },
+            namedItem: { value: maskNative(function(){ return null; }, 'namedItem'), configurable: true },
+            refresh: { value: maskNative(function(){}, 'refresh'), configurable: true }
+          });
+          emptyAndroidPlugins[Symbol.iterator] = function() { return { next: function() { return { done: true, value: undefined }; } }; };
+          patchProtoGetter(Navigator.prototype, 'plugins', emptyAndroidPlugins);
+          var emptyAndroidMimes = Object.create(MimeTypeArray.prototype);
+          Object.defineProperties(emptyAndroidMimes, {
+            length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
+            item: { value: maskNative(function(){ return null; }, 'item'), configurable: true },
+            namedItem: { value: maskNative(function(){ return null; }, 'namedItem'), configurable: true }
+          });
+          emptyAndroidMimes[Symbol.iterator] = function() { return { next: function() { return { done: true, value: undefined }; } }; };
+          patchProtoGetter(Navigator.prototype, 'mimeTypes', emptyAndroidMimes);
+        } catch(e) {}
+      }
+      if (isMobile) {
+        try {
+          if (!window.chrome) window.chrome = {};
+          if (window.chrome.runtime) { try { delete window.chrome.runtime; } catch(e3) {} }
+        } catch(e) {}
+      } else {
+        try { if (!window.chrome) window.chrome = { runtime: {} }; else if (!window.chrome.runtime) window.chrome.runtime = {}; } catch(e) {}
+      }
     }
 
     // Leave native Blink C++ webdriver getter untouched when already false; only mask if true

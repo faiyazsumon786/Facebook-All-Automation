@@ -16,8 +16,11 @@ const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
     var sheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+    var hRow = (sheet.getLastRow() >= 1 && sheet.getLastColumn() >= 1)
+      ? sheet.getRange(1, 1, 1, Math.min(12, sheet.getLastColumn())).getValues()[0].map(function(x){ return String(x || "").trim(); })
+      : [];
     return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, status: "Connected to Sheet: " + ss.getName() + " (Tab: " + sheet.getName() + ", Rows: " + sheet.getLastRow() + ")" }))
+      .createTextOutput(JSON.stringify({ ok: true, status: "Connected to Sheet: " + ss.getName() + " (Tab: " + sheet.getName() + ", Rows: " + sheet.getLastRow() + ", Headers: " + JSON.stringify(hRow) + ")" }))
       .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService
@@ -68,14 +71,14 @@ function getOrCreateTargetSheet_(ss, candidates, createName, headers, headerBg) 
 
 function normalizeHeaderKey_(h) {
   var k = String(h || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
-  if (k === "number" || k === "phone" || k === "mobile") return "number";
-  if (k === "uid" || k === "userid") return "uid";
-  if (k === "pass" || k === "password") return "pass";
-  if (k === "2fa" || k === "twofa" || k === "twofactor") return "2fa";
-  if (k === "cookies" || k === "cookie") return "cookies";
-  if (k === "profile" || k === "profilename") return "profile";
-  if (k === "createdat" || k === "createdate" || k === "date") return "createdat";
-  if (k === "page" || k === "pagestatus") return "page";
+  if (k === "number" || k === "phone" || k === "phonenumber" || k === "mobile" || k === "mobilenumber") return "number";
+  if (k === "uid" || k === "userid" || k === "fbuid" || k === "accountuid" || k === "fbid" || k === "id") return "uid";
+  if (k === "pass" || k === "password" || k === "fbpass" || k === "fbpassword") return "pass";
+  if (k === "2fa" || k === "twofa" || k === "twofactor" || k === "2fakey" || k === "2facode" || k === "2fasecret" || k === "secret" || k === "secretkey") return "2fa";
+  if (k === "cookies" || k === "cookie" || k === "fbcookies") return "cookies";
+  if (k === "profile" || k === "profilename" || k === "browserprofile") return "profile";
+  if (k === "createdat" || k === "createdate" || k === "createddate" || k === "createdtime" || k === "date" || k === "time") return "createdat";
+  if (k === "page" || k === "pagestatus" || k === "pagename") return "page";
   return k;
 }
 
@@ -227,7 +230,8 @@ function doPost(e) {
       ensureHeaders_(targetSheet, accountHeadersWith2fa, "#1e293b");
     }
     var hdrInfo = getHeaderMap_(targetSheet);
-    if (!hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
+    var hasStandardHeaders = Boolean(hdrInfo.map.number && hdrInfo.map.uid && hdrInfo.map.pass);
+    if (hasStandardHeaders && !hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
       var pageCol = hdrInfo.count + 1;
       targetSheet.getRange(1, pageCol).setValue("Page").setFontWeight("bold");
       hdrInfo = getHeaderMap_(targetSheet);
@@ -246,6 +250,17 @@ function doPost(e) {
     if (existingAccRow < 2 && accProfile) {
       existingAccRow = findRowByValue_(targetSheet, profCol, accProfile);
     }
+    if (existingAccRow < 2 && targetSheet.getLastRow() >= 2) {
+      var lastR = targetSheet.getLastRow();
+      var scanStart = Math.max(2, lastR - 10);
+      var scanVals = targetSheet.getRange(scanStart, 1, lastR - scanStart + 1, 2).getValues();
+      for (var sv = 0; sv < scanVals.length; sv++) {
+        if (!String(scanVals[sv][0] || "").trim() && !String(scanVals[sv][1] || "").trim()) {
+          existingAccRow = scanStart + sv;
+          break;
+        }
+      }
+    }
 
     var fieldMap = {
       number: String(payload.number || ""),
@@ -258,7 +273,7 @@ function doPost(e) {
       page: String(payload.page || payload.pageStatus || "No Create")
     };
     var accRow = [];
-    if (hdrInfo.count > 0) {
+    if (hasStandardHeaders && hdrInfo.count > 0) {
       var row1Vals = targetSheet.getRange(1, 1, 1, hdrInfo.count).getValues()[0];
       for (var c = 0; c < row1Vals.length; c++) {
         var normKey = normalizeHeaderKey_(row1Vals[c]);
@@ -769,6 +784,8 @@ function saveCreatorReportEntry(entry) {
       profileName: String(entry.profileName || '').trim(),
       uid: String(entry.uid || '').trim(),
       twoFactor: String(entry.twoFactor || '').trim(),
+      goodProxyString: String(entry.goodProxyString || '').trim(),
+      proxyIp: String(entry.proxyIp || '').trim(),
       status: entry.status || 'failed',
       stage: String(entry.stage || '').trim(),
       reason: String(entry.reason || '').trim()
