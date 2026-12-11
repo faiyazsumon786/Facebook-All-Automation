@@ -499,11 +499,12 @@ function kernelExe() {
 
 function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {}) {
   const { exe, isSunBrowser } = kernelExe();
+  const isNativeGuest = !!profile.nativeGuestMode && !isSunBrowser;
   const { staticConfig, metrics: m, fbccId } = buildKernelConfig(profile, userDataDir);
   const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
 
   if (profile.writePrefs !== false) {
-    writePreferences(userDataDir, m, profile.userAgent, !!profile.isMobile);
+    writePreferences(userDataDir, m, profile.userAgent, !!profile.isMobile && !isNativeGuest);
   }
 
   const staticPath = path.join(userDataDir, md5(fbccId + '_static'));
@@ -609,7 +610,24 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   if (sunBrowserParams.LoadExtensionErrorBox === false) protectedArgs.push('--protected-loadextensionerrorbox');
   if (sunBrowserParams.AllowScanPorts === '') protectedArgs.push('--protected-allowscanports');
 
-  const args = [
+  const args = isNativeGuest ? [
+    ...(profile.useGuestFlag ? ['--guest'] : []),
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-notifications',
+    '--disable-save-password-bubble',
+    '--disable-background-mode',
+    '--disable-background-timer-throttling',
+    '--disable-renderer-backgrounding',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-blink-features=AutomationControlled',
+    '--test-type',
+    '--password-store=basic',
+    '--use-mock-keychain',
+    `--user-data-dir=${userDataDir}`,
+    `--remote-debugging-port=${cdpPort}`,
+    ...(!profile.windowPosition ? ['--window-position=0,0'] : [])
+  ] : [
     '--force-color-profile=srgb',
     '--metrics-recording-only',
     '--no-first-run',
@@ -640,7 +658,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     '--disable-ipc-flooding-protection'
   ];
   if (profile.userAgent && !profile.skipUserAgentFlag) args.push(`--user-agent=${profile.userAgent}`);
-  if (profile.locale) args.push(`--lang=${profile.locale}`);
+  if (profile.locale && !isNativeGuest) args.push(`--lang=${profile.locale}`);
   if (profile.startMaximized) {
     // Normal maximized window: the title bar and standard window controls stay
     // visible. `--start-maximized` must not be combined with `--window-size`,
@@ -666,15 +684,15 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     args.push('--force-webrtc-ip-handling-policy');
     args.push('--webrtc-ip-handling-policy=disable_non_proxied_udp');
   }
-  if (profile.tlsSwitch && profile.tls) {
+  if (!isNativeGuest && profile.tlsSwitch && profile.tls) {
     args.push('--cipher-suite-blacklist=' + profile.tls);
-  } else if (profile.tlsFeaturesDisabled) {
+  } else if (!isNativeGuest && profile.tlsFeaturesDisabled) {
     args.push('--cipher-suite-blacklist=0x1301');
   }
-  if (profile.hardwareAcceleration === 'off' || profile.hardwareAcceleration === 'disabled') {
+  if (!isNativeGuest && (profile.hardwareAcceleration === 'off' || profile.hardwareAcceleration === 'disabled')) {
     args.push('--disable-gpu');
   }
-  if (profile.webgpu === 'off') {
+  if (!isNativeGuest && profile.webgpu === 'off') {
     const idx = args.findIndex((a) => a.startsWith('--disable-features='));
     if (idx !== -1) args[idx] += ',WebGPU,WebGPUService';
     else args.push('--disable-features=WebGPU,WebGPUService');

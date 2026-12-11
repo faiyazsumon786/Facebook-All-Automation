@@ -14,6 +14,7 @@
     password: 'reels-fc-password',
     phoneOtpList: 'reels-fc-phone-otp-list',
     autoPlus: 'reels-fc-auto-plus',
+    autoFilter: 'reels-fc-auto-filter',
     parallel: 'reels-fc-parallel',
     auto2fa: 'reels-fc-auto-2fa',
     creatorMode: 'reels-fc-creator-mode',
@@ -49,6 +50,7 @@
   let lastReportSettledCount = -1;
   const consumedItemIndices = new Set();
   let sessionUsedCount = 0;
+  let lastFilterSummary = '';
 
   function $(id) {
     return document.getElementById(id);
@@ -140,6 +142,115 @@
     return { phone, otp };
   }
 
+  function normalizePhoneDigits(value) {
+    return String(value || '').replace(/[^\d]/g, '');
+  }
+
+  function isValidPhoneDigits(digits) {
+    if (!digits || digits.length < 8 || digits.length > 15) return false;
+    if (/^0{4,}/.test(digits)) return false;
+    if (/^(\d)\1{6,}$/.test(digits)) return false;
+    if (/^(?:0123456789|1234567890|9876543210)/.test(digits)) return false;
+    return true;
+  }
+
+  function getKnownSettledPhoneDigits() {
+    const settled = new Set();
+    if (!Array.isArray(cachedReports)) return settled;
+    for (const r of cachedReports) {
+      if (!r) continue;
+      if (r.status === 'success' || isNumberProblemReport(r) || isCheckpointReport(r)) {
+        const d = normalizePhoneDigits(r.number);
+        if (d.length >= 8) settled.add(d);
+      }
+    }
+    return settled;
+  }
+
+  function filterPhoneListEntries(rawText, autoPlus = true) {
+    const lines = String(rawText || '').split(/\r?\n/);
+    const badSet = getKnownSettledPhoneDigits();
+    const seenIndexByDigits = new Map();
+    const keptItems = [];
+    let removedInvalid = 0;
+    let removedDuplicate = 0;
+    let removedKnownBad = 0;
+
+    for (const rawLine of lines) {
+      const trimmed = String(rawLine || '').trim();
+      if (!trimmed) continue;
+      const parsed = parseSingleLine(trimmed, autoPlus);
+      const digits = parsed ? normalizePhoneDigits(parsed.phone) : '';
+      if (!parsed || !isValidPhoneDigits(digits)) {
+        removedInvalid++;
+        continue;
+      }
+      if (badSet.has(digits)) {
+        removedKnownBad++;
+        continue;
+      }
+      if (seenIndexByDigits.has(digits)) {
+        removedDuplicate++;
+        const existingIdx = seenIndexByDigits.get(digits);
+        if (existingIdx !== undefined && !keptItems[existingIdx].otp && parsed.otp) {
+          keptItems[existingIdx].otp = parsed.otp;
+          keptItems[existingIdx].line = trimmed.includes('|') ? `${keptItems[existingIdx].rawPhone}|${parsed.otp}` : `${keptItems[existingIdx].rawPhone} ${parsed.otp}`;
+        }
+        continue;
+      }
+      const rawPhoneToken = parsed.phone.replace(/^\+/, '');
+      seenIndexByDigits.set(digits, keptItems.length);
+      keptItems.push({
+        rawPhone: trimmed.startsWith('+') ? `+${rawPhoneToken}` : rawPhoneToken,
+        otp: parsed.otp,
+        line: trimmed
+      });
+    }
+
+    return {
+      cleanedText: keptItems.map(item => item.line).join('\n'),
+      keptCount: keptItems.length,
+      removedInvalid,
+      removedDuplicate,
+      removedKnownBad,
+      totalRemoved: removedInvalid + removedDuplicate + removedKnownBad
+    };
+  }
+
+  function applySmartNumberFilter({ reason = 'manual', quietIfClean = false } = {}) {
+    const ta = $('fc-phone-otp-list');
+    if (!ta) return { totalRemoved: 0, keptCount: 0 };
+    const autoPlus = $('fc-auto-plus')?.checked !== false;
+    const raw = ta.value || '';
+    if (!raw.trim()) {
+      lastFilterSummary = '';
+      if (!quietIfClean && window.toast) window.toast('Number list is empty.');
+      return { totalRemoved: 0, keptCount: 0 };
+    }
+
+    const res = filterPhoneListEntries(raw, autoPlus);
+    if (res.totalRemoved > 0) {
+      const prevScroll = ta.scrollTop;
+      ta.value = res.cleanedText;
+      ta.scrollTop = prevScroll;
+      try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, res.cleanedText); } catch {}
+
+      const parts = [];
+      if (res.removedInvalid > 0) parts.push(`${res.removedInvalid} invalid`);
+      if (res.removedDuplicate > 0) parts.push(`${res.removedDuplicate} duplicate`);
+      if (res.removedKnownBad > 0) parts.push(`${res.removedKnownBad} already in report`);
+      lastFilterSummary = `🧹 Auto-filtered (${parts.join(' · ')})`;
+      if (window.toast) window.toast(`${lastFilterSummary} — ${res.keptCount} valid left`);
+    } else {
+      if (reason === 'manual') {
+        lastFilterSummary = '';
+        if (!quietIfClean && window.toast) window.toast(`✅ All ${res.keptCount} number(s) look valid & unique!`);
+      }
+    }
+    updateCredPreview();
+    return res;
+  }
+
   function parseBulkAccounts(rawText, autoPlus = true) {
     const lines = String(rawText || '').split(/\r?\n/);
     const accounts = [];
@@ -170,15 +281,21 @@
     const usedBadge = sessionUsedCount > 0
       ? ` · ✅ Used: <b style="color:#4ade80;">${sessionUsedCount}</b>`
       : '';
+    const filterNote = lastFilterSummary
+      ? `<div style="margin-top:4px;color:#fbbf24;font-size:11.5px;">${escapeHtml(lastFilterSummary)}</div>`
+      : '';
+    const missingPlusWarn = (!autoPlus && accounts.some(a => /^\d{11,15}$/.test(a.phone)))
+      ? `<div style="margin-top:4px;color:#f59e0b;font-size:11.5px;">⚠️ <code>+</code> prefix বন্ধ আছে — কিছু নাম্বার Reject হলে <b>Auto-add +</b> চালু করে দেখুন।</div>`
+      : '';
 
     if (!accounts.length) {
-      previewEl.innerHTML = `📋 Remaining: <i>0 lines (will open 1 blank browser)</i>${usedBadge} &nbsp;·&nbsp; ${passText}`;
+      previewEl.innerHTML = `📋 Remaining: <i>0 lines (will open 1 blank browser)</i>${usedBadge} &nbsp;·&nbsp; ${passText}${filterNote}`;
       return;
     }
 
     const first = accounts[0];
     const otpCount = accounts.filter(a => a.otp).length;
-    previewEl.innerHTML = `📋 Remaining: <b>${accounts.length}</b> (<b>${otpCount}</b> with OTP)${usedBadge} · Next: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}`;
+    previewEl.innerHTML = `📋 Remaining: <b>${accounts.length}</b> (<b>${otpCount}</b> with OTP)${usedBadge} · Next: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}${filterNote}${missingPlusWarn}`;
   }
 
   let proxyGeoCache = { key: '', status: '', data: null };
@@ -323,7 +440,7 @@
     if (!preview) return;
     const limitedMode = $('fc-limited-mode')?.checked === true;
     const selectedPlat = $('fc-platform')?.value || 'Windows';
-    const platform = limitedMode ? (selectedPlat === 'Android' ? 'Android' : 'iPhone') : selectedPlat;
+    const platform = limitedMode ? (selectedPlat === 'iPhone' ? 'iPhone' : 'Android') : selectedPlat;
     try {
       const res = window.api
         ? await window.api.get(`/fb-creator/random-ua?platform=${encodeURIComponent(platform)}&limitedMode=${limitedMode ? '1' : '0'}`)
@@ -396,6 +513,11 @@
       const savedAutoPlus = localStorage.getItem(STORAGE_KEYS.autoPlus);
       if ($('fc-auto-plus') && savedAutoPlus !== null) {
         $('fc-auto-plus').checked = savedAutoPlus === 'true';
+      }
+
+      const savedAutoFilter = localStorage.getItem(STORAGE_KEYS.autoFilter);
+      if ($('fc-auto-filter') && savedAutoFilter !== null) {
+        $('fc-auto-filter').checked = savedAutoFilter === 'true';
       }
 
       const savedList = localStorage.getItem(STORAGE_KEYS.phoneOtpList);
@@ -534,6 +656,10 @@
     const autoFill = $('fc-auto-fill')?.checked !== false;
     const warmupFirst = $('fc-warmup-first')?.checked !== false;
     const password = $('fc-password')?.value || '';
+    const rawListBefore = $('fc-phone-otp-list')?.value || '';
+    if (rawListBefore.trim() && $('fc-auto-filter')?.checked !== false) {
+      applySmartNumberFilter({ reason: 'start', quietIfClean: true });
+    }
     const rawList = $('fc-phone-otp-list')?.value || '';
     const autoPlus = $('fc-auto-plus')?.checked !== false;
     const parallel = Math.min(10, Math.max(1, Math.round(Number($('fc-parallel')?.value) || 1)));
@@ -544,6 +670,12 @@
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
     const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
+
+    if (rawListBefore.trim() && !accounts.length) {
+      if (window.toast) window.toast('⚠️ ফিল্টারের পর কোনো ভ্যালিড/নতুন নাম্বার বাকি নেই! পুরনো নাম্বার রি-ট্রাই করতে চাইলে Report Clear করুন।', true);
+      $('fc-phone-otp-list')?.focus();
+      return;
+    }
 
     if (proxyString) {
       const check = parseProxyPreview(proxyString, proxyScheme);
@@ -1280,12 +1412,26 @@
 
       $('fc-phone-otp-list')?.addEventListener('input', (e) => {
         if (!activeJobId) sessionUsedCount = 0;
+        lastFilterSummary = '';
         try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, e.target.value); } catch {}
         updateCredPreview();
       });
 
+      $('fc-phone-otp-list')?.addEventListener('paste', () => {
+        setTimeout(() => {
+          if ($('fc-auto-filter')?.checked !== false) {
+            applySmartNumberFilter({ reason: 'paste', quietIfClean: true });
+          }
+        }, 0);
+      });
+
+      $('fc-phone-filter')?.addEventListener('click', () => {
+        applySmartNumberFilter({ reason: 'manual', quietIfClean: false });
+      });
+
       $('fc-phone-clear')?.addEventListener('click', () => {
         if (!activeJobId) sessionUsedCount = 0;
+        lastFilterSummary = '';
         if ($('fc-phone-otp-list')) {
           $('fc-phone-otp-list').value = '';
           try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, ''); } catch {}
@@ -1297,6 +1443,10 @@
       $('fc-auto-plus')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.autoPlus, e.target.checked); } catch {}
         updateCredPreview();
+      });
+
+      $('fc-auto-filter')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.autoFilter, e.target.checked); } catch {}
       });
 
       $('fc-parallel-less')?.addEventListener('click', () => updateParallel(Number($('fc-parallel')?.value || 1) - 1));

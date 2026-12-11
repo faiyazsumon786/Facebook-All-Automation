@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { generateRandomProfile, generateRandomUserAgent } = require('./random');
+const { generateRandomProfile, generateRandomUserAgent, detectInstalledChromeVersion } = require('./random');
 const { inspectProxyLocation, inferCountryFromProxy } = require('./geo');
 const { listProfiles, loadProfile } = require('./index');
 const { numberNewProfile } = require('./profile-numbers');
@@ -255,11 +255,41 @@ const MONTH_ABBR = [
   'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
 ];
 
-function generateRandomBirthday() {
+const MALE_FIRST_NAMES = [
+  'Aaron', 'Adam', 'Adrian', 'Alan', 'Albert', 'Alex', 'Alexander', 'Alfred', 'Andrew', 'Anthony',
+  'Arthur', 'Austin', 'Barry', 'Benjamin', 'Bernard', 'Blake', 'Bradley', 'Brandon', 'Brent', 'Brett',
+  'Brian', 'Bruce', 'Bryan', 'Caleb', 'Calvin', 'Cameron', 'Carl', 'Carlos', 'Carter', 'Charles',
+  'Chase', 'Christian', 'Christopher', 'clarence', 'Clark', 'Clayton', 'Clifford', 'clinton', 'Cody', 'Cole',
+  'Colin', 'Connor', 'Corey', 'Craig', 'Curtis', 'Dale', 'Damian', 'Daniel', 'Darren', 'David',
+  'Dean', 'Dennis', 'Derek', 'Devin', 'Dominic', 'Donald', 'Douglas', 'Drew', 'Dustin', 'Dylan',
+  'Earl', 'Eddie', 'Edgar', 'Edward', 'Edwin', 'Eli', 'Elijah', 'Elliott', 'Eric', 'Erik',
+  'Ernest', 'Ethan', 'Eugene', 'Evan', 'Felix', 'Fernando', 'Floyd', 'Francis', 'Frank', 'Franklin',
+  'Frederick', 'Gabriel', 'Garrett', 'Gary', 'Gavin', 'George', 'Gerald', 'Gilbert', 'Glenn', 'Gordon',
+  'Graham', 'Grant', 'Gregory', 'Harold', 'Harrison', 'Harry', 'Harvey', 'Hector', 'Henry', 'Herbert',
+  'Howard', 'Hudson', 'Hugh', 'Hunter', 'Ian', 'Isaac', 'Isaiah', 'Ivan', 'Jack', 'Jackson',
+  'Jacob', 'James', 'Jared', 'Jason', 'Jasper', 'Javier', 'Jay', 'Jeffrey', 'Jeremy', 'Jerome',
+  'Jerry', 'Jesse', 'Joel', 'John', 'Jonathan', 'Jordan', 'Jorge', 'Jose', 'Joseph', 'Joshua',
+  'Julian', 'Justin', 'Keith', 'Kenneth', 'Kevin', 'Kyle', 'Lance', 'Larry', 'Lawrence', 'Leo',
+  'Leonard', 'Levi', 'Liam', 'Lloyd', 'Logan', 'Louis', 'Lucas', 'Luke', 'Malcolm', 'Marcus',
+  'Mark', 'Marshall', 'Martin', 'Mason', 'Matthew', 'Maurice', 'Max', 'Maxwell', 'Michael', 'Miles',
+  'Mitchell', 'Nathan', 'Nathaniel', 'Neil', 'Nelson', 'Nicholas', 'Noah', 'Nolan', 'Norman', 'Oliver',
+  'Omar', 'Oscar', 'Owen', 'Patrick', 'Paul', 'Peter', 'Philip', 'Phillip', 'Preston', 'Rafael',
+  'Ralph', 'Randall', 'Randy', 'Raymond', 'Ricardo', 'Richard', 'Riley', 'Robert', 'Rodney', 'Roger',
+  'Ronald', 'Ross', 'Roy', 'Russell', 'Ryan', 'Samuel', 'Scott', 'Sean', 'Sebastian', 'Seth',
+  'Shane', 'Shawn', 'Simon', 'Spencer', 'Stanley', 'Stephen', 'Steven', 'Stuart', 'Taylor', 'Terrance',
+  'Theodore', 'Thomas', 'Timothy', 'Todd', 'Tony', 'Travis', 'Trevor', 'Troy', 'Tyler', 'Victor',
+  'Vincent', 'Wade', 'Wallace', 'Walter', 'Warren', 'Wayne', 'Wesley', 'William', 'Wyatt', 'Zachary'
+].map(n => n.charAt(0).toUpperCase() + n.slice(1));
+
+function generateRandomBirthday(options = {}) {
+  const rawMin = Number(options?.minYear);
+  const rawMax = Number(options?.maxYear);
+  const minYear = Number.isFinite(rawMin) ? Math.floor(rawMin) : 1997;
+  const maxYear = Number.isFinite(rawMax) && rawMax >= minYear ? Math.floor(rawMax) : Math.max(minYear, 2002);
   const monthIdx = Math.floor(Math.random() * 12); // 0..11
   const monthNum = monthIdx + 1;
   const day = 1 + Math.floor(Math.random() * 28); // 1..28
-  const year = 1997 + Math.floor(Math.random() * 6); // 1997..2002
+  const year = minYear + Math.floor(Math.random() * (maxYear - minYear + 1));
   return {
     monthNum,
     monthName: MONTH_NAMES[monthIdx],
@@ -270,16 +300,18 @@ function generateRandomBirthday() {
   };
 }
 
-function generateRandomFemaleName() {
+function generateRandomPersonName(gender = 'female') {
+  const isMale = String(gender || '').toLowerCase() === 'male';
+  const firstPool = isMale ? MALE_FIRST_NAMES : FEMALE_FIRST_NAMES;
   loadUsedNamesHistory();
-  const firstWindow = Math.max(10, Math.floor(FEMALE_FIRST_NAMES.length * 0.85));
+  const firstWindow = Math.max(10, Math.floor(firstPool.length * 0.85));
   const lastWindow = Math.max(10, Math.floor(LAST_NAMES.length * 0.85));
   let firstName = '';
   let lastName = '';
   let fullName = '';
 
   for (let attempt = 0; attempt < 12; attempt++) {
-    firstName = pickNonRepeatingFromPool(FEMALE_FIRST_NAMES, recentFirstNames, firstWindow);
+    firstName = pickNonRepeatingFromPool(firstPool, recentFirstNames, firstWindow);
     lastName = pickNonRepeatingFromPool(LAST_NAMES, recentLastNames, lastWindow);
     fullName = `${firstName} ${lastName}`;
     if (!recentFullNames.has(fullName)) break;
@@ -293,6 +325,14 @@ function generateRandomFemaleName() {
   recentFullNames.add(fullName);
   saveUsedNamesHistory();
   return { firstName, lastName, fullName };
+}
+
+function generateRandomFemaleName() {
+  return generateRandomPersonName('female');
+}
+
+function generateRandomMaleName() {
+  return generateRandomPersonName('male');
 }
 
 /**
@@ -910,13 +950,15 @@ async function fillNameFieldHuman(page, tag, value) {
 
   if (!rect) return false;
 
-  // Human-like mouse move, hover pause, click, and natural typing speed
+  // Human-like mouse move, hover pause, click with subtle natural jitter, and typing
+  const clickX = rect.x + (Math.random() * 4 - 2);
+  const clickY = rect.y + (Math.random() * 3 - 1.5);
   if (typeof page.mouseMove === 'function') {
-    await page.mouseMove(rect.x, rect.y);
-    await page.waitForTimeout(120 + Math.floor(Math.random() * 140));
+    await page.mouseMove(clickX, clickY);
+    await page.waitForTimeout(140 + Math.floor(Math.random() * 160));
   }
-  await page.mouseClick(rect.x, rect.y);
-  await page.waitForTimeout(250 + Math.floor(Math.random() * 200));
+  await page.mouseClick(clickX, clickY);
+  await page.waitForTimeout(280 + Math.floor(Math.random() * 220));
 
   await page.evaluate(`((sel) => {
     const el = document.querySelector(sel);
@@ -1206,7 +1248,7 @@ async function detectSignupControls(page) {
       Array.from(document.querySelectorAll('[role="combobox"], [role="radio"], [role="button"], label, button, div, span')).some(el => {
         if (!isVis(el)) return false;
         const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        return txt === 'female' || txt === 'select your gender' || txt === 'gender';
+        return txt === 'female' || txt === 'male' || txt === 'select your gender' || txt === 'gender';
       });
     const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
       const t = (el.getAttribute('type') || 'text').toLowerCase();
@@ -1221,9 +1263,13 @@ async function detectSignupControls(page) {
   })()`).catch(() => ({ hasBirthday: false, hasGender: false, hasPhone: false, hasPassword: false }));
 }
 
-async function selectFemaleGender(page) {
+async function selectGender(page, gender = 'female') {
+  const isMale = String(gender || '').toLowerCase() === 'male';
+  const wantedLabel = isMale ? 'male' : 'female';
+  const sexValue = isMale ? '2' : '1';
+
   // 1. Direct radio / card option FIRST (handles Mobile "What's your gender?" & classic radio cleanly)
-  const radioTarget = await page.evaluate(`(() => {
+  const radioTarget = await page.evaluate(`((wanted, sexVal) => {
     const isVis = (el) => {
       if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
       const r = el.getBoundingClientRect();
@@ -1233,7 +1279,7 @@ async function selectFemaleGender(page) {
       return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
     };
 
-    const radio = document.querySelector('input[type="radio"][name="sex"][value="1"]');
+    const radio = document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
     if (radio && isVis(radio)) {
       radio.scrollIntoView({ block: 'center' });
       const r = radio.getBoundingClientRect();
@@ -1247,7 +1293,7 @@ async function selectFemaleGender(page) {
       const r = el.getBoundingClientRect();
       if (r.height < 22 || r.height > 110 || r.width < 45) continue;
       const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-      if (txt === 'female') {
+      if (txt === wanted) {
         const isRole = el.matches('[role="radio"], label, [role="button"], button') || !!el.querySelector('input[type="radio"], [role="radio"]');
         hits.push({ el, isRole, area: r.width * r.height });
       }
@@ -1258,12 +1304,12 @@ async function selectFemaleGender(page) {
       return b.area - a.area;
     });
     const chosen = hits[0].el;
-    chosen.setAttribute('data-fc-female-target', '1');
+    chosen.setAttribute('data-fc-gender-target', '1');
     chosen.scrollIntoView({ block: 'center' });
     const r = chosen.getBoundingClientRect();
     const clickX = r.width > 180 ? (r.left + Math.min(r.width * 0.65, r.width - 28)) : (r.left + r.width / 2);
     return { x: clickX, y: r.top + r.height / 2, mode: 'row' };
-  })()`).catch(() => null);
+  })(${JSON.stringify(wantedLabel)}, ${JSON.stringify(sexValue)})`).catch(() => null);
 
   if (radioTarget) {
     if (typeof page.mouseMove === 'function') await page.mouseMove(radioTarget.x, radioTarget.y);
@@ -1272,9 +1318,9 @@ async function selectFemaleGender(page) {
     await page.waitForTimeout(300);
 
     // Ensure React/Bloks registered the selection on mobile cards
-    const isChecked = await page.evaluate(`(() => {
-      const target = document.querySelector('[data-fc-female-target="1"]');
-      const radioInp = target?.querySelector('input[type="radio"]') || document.querySelector('input[type="radio"][name="sex"][value="1"]');
+    const isChecked = await page.evaluate(`((sexVal) => {
+      const target = document.querySelector('[data-fc-gender-target="1"]');
+      const radioInp = target?.querySelector('input[type="radio"]') || document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
       if (radioInp && radioInp.checked) return true;
       if (target && (target.getAttribute('aria-checked') === 'true' || target.querySelector('[aria-checked="true"]'))) return true;
       if (target) {
@@ -1286,11 +1332,11 @@ async function selectFemaleGender(page) {
         return (t === 'next' || t === 'continue') && (b.disabled || b.getAttribute('aria-disabled') === 'true');
       });
       return !nextDisabled;
-    })()`).catch(() => true);
+    })(${JSON.stringify(sexValue)})`).catch(() => true);
 
     await page.evaluate(`(() => {
-      const target = document.querySelector('[data-fc-female-target="1"]');
-      if (target) target.removeAttribute('data-fc-female-target');
+      const target = document.querySelector('[data-fc-gender-target="1"]');
+      if (target) target.removeAttribute('data-fc-gender-target');
     })()`).catch(() => {});
 
     if (isChecked) {
@@ -1302,11 +1348,15 @@ async function selectFemaleGender(page) {
   // 2. Desktop Meta Account dropdown ("Select your gender")
   const dropdownOk = await selectMetaDropdown(page, {
     triggerLabels: ['select your gender', 'gender'],
-    optionTokens: ['female'],
+    optionTokens: [wantedLabel],
     nativeSelector: 'select[name="preferred_pronoun"]',
     nativeValueCandidates: []
   });
   return !!dropdownOk;
+}
+
+async function selectFemaleGender(page) {
+  return selectGender(page, 'female');
 }
 
 async function locateInputByMeta(page, { tag, preferredSelectors = [], metaKeywords = [], excludeTags = [], allowPassword = false }) {
@@ -1466,6 +1516,116 @@ async function verifyCreatedSessionOnHomepage(page, log) {
   return { status: 'rejected', uid: '' };
 }
 
+async function locateOtpInput(page) {
+  const otpInput = await locateInputByMeta(page, {
+    tag: 'otp',
+    preferredSelectors: ['input[name="code"]', 'input[id="code_in_cliff"]', 'input[name="c"]', 'input[autocomplete="one-time-code"]'],
+    metaKeywords: ['confirmation code', 'enter code', 'enter the code', 'code', 'otp', 'fb-'],
+    excludeTags: ['first', 'last', 'phone', 'password'],
+    allowPassword: false
+  });
+  if (otpInput && otpInput.found) return true;
+  return page.evaluate(`(() => {
+    const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search'].includes(t)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 18 && el.offsetParent !== null;
+    });
+    if (inputs.length === 1) {
+      inputs[0].setAttribute('data-fc-target', 'otp');
+      return true;
+    }
+    return false;
+  })()`).catch(() => false);
+}
+
+async function clickResendCodeOnce(page, log, attemptLabel = '') {
+  const primaryTexts = [
+    'resend code to sms',
+    'send code via sms',
+    'send sms again',
+    'resend sms',
+    'resend code',
+    'send code again',
+    're-send code',
+    'resend confirmation code',
+    'send confirmation code again',
+    'resend'
+  ];
+  const secondaryTexts = [
+    "i didn't receive the code",
+    "i didn't receive a code",
+    "didn't receive the code",
+    "didn't receive a code",
+    "i didn't get the code",
+    "i didn't get a code",
+    'send new code',
+    'request another code'
+  ];
+  const clickMatch = async (targets, insideDialogOnly = false) => {
+    const rect = await page.evaluate(`((targetList, dialogOnly) => {
+      const root = dialogOnly ? (document.querySelector('[role="dialog"]') || document) : document;
+      const els = Array.from(root.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"]'));
+      const matches = [];
+      for (const el of els) {
+        if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
+        if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        if (href.startsWith('mailto:') || href.startsWith('tel:') || href.includes('/help')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 18 || r.height < 14 || r.right <= 0 || r.left >= window.innerWidth) continue;
+        const st = getComputedStyle(el);
+        if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+        const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (!txt || txt.length > 80) continue;
+        if (txt.includes('whatsapp') && targetList.includes('resend code to sms')) continue;
+        const exactIdx = targetList.indexOf(txt);
+        const partialIdx = exactIdx !== -1 ? -1 : targetList.findIndex(p => txt.includes(p));
+        if (exactIdx !== -1 || partialIdx !== -1) {
+          matches.push({ el, exactRank: exactIdx !== -1 ? 0 : 1, listIdx: exactIdx !== -1 ? exactIdx : partialIdx, area: r.width * r.height });
+        }
+      }
+      if (!matches.length) return null;
+      matches.sort((a, b) => (a.exactRank - b.exactRank) || (a.listIdx - b.listIdx) || (a.area - b.area));
+      const chosen = matches[0].el;
+      chosen.scrollIntoView({ block: 'center' });
+      const r = chosen.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (chosen.innerText || chosen.value || '').trim() };
+    })(${JSON.stringify(targets)}, ${Boolean(insideDialogOnly)})`).catch(() => null);
+    if (!rect || rect.x <= 0) return null;
+    if (typeof page.mouseMove === 'function') {
+      await page.mouseMove(rect.x, rect.y);
+      await page.waitForTimeout(100);
+    }
+    await page.mouseClick(rect.x, rect.y);
+    return rect.text || 'Resend';
+  };
+
+  let clicked = await clickMatch(primaryTexts, false);
+  if (!clicked) {
+    clicked = await clickMatch(secondaryTexts, false);
+    if (clicked) {
+      let confirmModal = null;
+      for (let waitTry = 0; waitTry < 4 && !confirmModal; waitTry++) {
+        await page.waitForTimeout(450);
+        confirmModal = await clickMatch([...primaryTexts, 'send code via sms', 'send sms'], false)
+          || await clickMatch(['send', 'ok', 'yes'], true);
+      }
+      if (confirmModal) {
+        clicked = `${clicked} → ${confirmModal}`;
+      }
+    }
+  }
+  const tag = attemptLabel ? ` (${attemptLabel})` : '';
+  if (clicked) {
+    log(`🔁 Resend code${tag}: clicked "${clicked}"`);
+  } else {
+    log(`⚠️ Resend code${tag}: resend button/link not found on OTP screen — continuing...`);
+  }
+  return clicked;
+}
+
 async function waitAndFillOtp(page, job, log) {
   const deadline = Date.now() + 180000;
   let waitedLogged = false;
@@ -1476,10 +1636,12 @@ async function waitAndFillOtp(page, job, log) {
   let formErrorLogged = '';
   let regRetryUsed = false;
   let lastMobileConsentAt = 0;
+  let mobileConsentClicks = 0;
   let lastWhatsappClickAt = 0;
   let errorPageRetries = 0;
   let errorPageStreak = 0;
   let loggedInBypassStreak = 0;
+  let limitedResendReloadDone = false;
 
   while (Date.now() < deadline) {
     if (job.controller.signal.aborted) {
@@ -1564,7 +1726,7 @@ async function waitAndFillOtp(page, job, log) {
 
       let formError = '';
       if (isOnRegForm) {
-        const errRe = /an error occurred(?: during your registration)?|error occurred during your registration|something went wrong.*try again|title or symbol in your name|name policies|recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|please enter a valid mobile|enter a valid mobile|valid mobile number|enter a valid phone|valid phone number|invalid mobile|invalid phone|incorrect phone|incorrect number|password must|try another|cannot create|can't create an account|unable to create|create a new account later|too many attempts|please try again later/i;
+        const errRe = /an error occurred(?: during your registration)?|error occurred during your registration|something went wrong.*try again|title or symbol in your name|name policies|recently used to verify|try a different number|different account|already in use|already registered|already an account|associated with an existing|please enter a valid mobile|enter a valid mobile|valid mobile number|enter a valid phone|valid phone number|invalid mobile|invalid phone|incorrect phone|incorrect number|password must|try another|cannot create|can't create an account|we couldn't create an account|couldn't create an account|couldn't create your account|unable to create|create a new account later|too many attempts|please try again later/i;
         const candidates = [];
         const errNodes = Array.from(document.querySelectorAll('[role="alert"], [aria-live], [id*="error"], div[style*="color"], span, div, p'));
         for (const n of errNodes) {
@@ -1851,11 +2013,20 @@ async function waitAndFillOtp(page, job, log) {
     }
 
     if (screenState.hasMobileConsentPrompt && Date.now() - lastMobileConsentAt > 2500) {
+      mobileConsentClicks++;
+      if (mobileConsentClicks > 2) {
+        job.failStage = 'Signup Form';
+        job.failReason = 'Stuck on "Agree to Facebook\'s terms" after clicking "I agree" repeatedly.';
+        job.hitFormError = true;
+        job.hitRateLimit = true;
+        log(`⛔ [Signup Form] ${job.failReason}`);
+        return false;
+      }
       const consentBtn = await clickButtonByTexts(page, ['i agree', 'agree', 'sign up', 'not now'], ['i agree']);
       if (consentBtn) {
         lastMobileConsentAt = Date.now();
-        log(`Mobile consent step: clicked "${consentBtn}"...`);
-        await page.waitForTimeout(1600);
+        log(`Mobile consent step: clicked "${consentBtn}" (${mobileConsentClicks}/2)...`);
+        await page.waitForTimeout(2200);
         continue;
       }
     }
@@ -1865,7 +2036,7 @@ async function waitAndFillOtp(page, job, log) {
       stuckOnRegStreak = 0;
       const isTransientRegErr =
         /an error occurred|during your registration|something went wrong/i.test(screenState.formError) &&
-        !/recently used|already in use|already registered|already an account|associated|highlighted red|invalid mobile|invalid phone|password must/i.test(screenState.formError);
+        !/recently used|already in use|already registered|already an account|associated|highlighted red|invalid mobile|invalid phone|password must|couldn't create/i.test(screenState.formError);
 
       if (isTransientRegErr && !regRetryUsed && formErrorStreak >= 2) {
         regRetryUsed = true;
@@ -1888,7 +2059,9 @@ async function waitAndFillOtp(page, job, log) {
         job.failReason = formErrorLogged;
         log(`⛔ ${job.failStage}: ${formErrorLogged}`);
       }
-      if (formErrorStreak >= 4) {
+      const isHardRejectNow = /highlighted red|valid (phone|mobile)|invalid (phone|mobile)|please enter a valid|recently used|different account|already in use|already registered|already an account|associated with/i.test(formErrorLogged);
+      const isCreateRejectedToast = /couldn't create|unable to create|can't create/i.test(formErrorLogged);
+      if (formErrorStreak >= (isHardRejectNow ? 1 : (isCreateRejectedToast ? 2 : 4))) {
         job.hitFormError = true;
         if (!/phone|mobile|number|recently used|different account|already in use|already registered|already an account|associated|name policies|password must/i.test(formErrorLogged)) {
           job.hitRateLimit = true;
@@ -1939,31 +2112,7 @@ async function waitAndFillOtp(page, job, log) {
     captchaStreak = 0;
 
     if (screenState.isConfirmScreen) {
-      const otpInput = await locateInputByMeta(page, {
-        tag: 'otp',
-        preferredSelectors: ['input[name="code"]', 'input[id="code_in_cliff"]', 'input[autocomplete="one-time-code"]'],
-        metaKeywords: ['confirmation code', 'enter code', 'enter the code', 'code', 'otp', 'fb-'],
-        excludeTags: ['first', 'last', 'phone', 'password'],
-        allowPassword: false
-      });
-
-      // Fallback: if on confirmation screen and still not matched by keyword, pick first visible text/tel/number input
-      let foundOtp = otpInput && otpInput.found;
-      if (!foundOtp) {
-        foundOtp = await page.evaluate(`(() => {
-          const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
-            const t = (el.getAttribute('type') || 'text').toLowerCase();
-            if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search'].includes(t)) return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 40 && r.height > 18 && el.offsetParent !== null;
-          });
-          if (inputs.length === 1) {
-            inputs[0].setAttribute('data-fc-target', 'otp');
-            return true;
-          }
-          return false;
-        })()`).catch(() => false);
-      }
+      const foundOtp = await locateOtpInput(page);
 
       if (foundOtp) {
         const currentOtp = String(job.otp || '').trim();
@@ -1973,23 +2122,49 @@ async function waitAndFillOtp(page, job, log) {
             log('⏳ Verification screen reached! Enter your OTP in the app and click "⚡ Send" (or type directly in browser)...');
           }
         } else {
-          log('⏳ Confirmation screen loaded — waiting 3s naturally before typing OTP...');
-          await page.waitForTimeout(3000);
-          if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+          if (job.isLimitedMode && !limitedResendReloadDone) {
+            limitedResendReloadDone = true;
+            log('⏳ Confirmation screen loaded — waiting 3s before 1st resend code...');
+            await page.waitForTimeout(3000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
-          // Re-check EU/Cookie dialog in case it appeared after confirmemail.php rendered
-          const lateCookie = await dismissCookieBanner(page, log);
-          if (lateCookie) {
-            await page.waitForTimeout(600);
+            await clickResendCodeOnce(page, log, '1/2');
+            await page.waitForTimeout(2000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+            await clickResendCodeOnce(page, log, '2/2');
+            await page.waitForTimeout(2000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+            log('🔄 Reloading OTP confirmation page...');
+            await page.evaluate('try { window.onbeforeunload = null; } catch {}').catch(() => {});
+            await page.reload().catch(async () => {
+              await page.evaluate('try { window.onbeforeunload = null; location.reload(); } catch {}').catch(() => {});
+            });
+            await page.waitForTimeout(2000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+            if (await dismissCookieBanner(page, log)) {
+              await page.waitForTimeout(500);
+            }
+            let relocated = await locateOtpInput(page);
+            if (!relocated) {
+              await page.waitForTimeout(1200);
+              relocated = await locateOtpInput(page);
+            }
+          } else {
+            log('⏳ Confirmation screen loaded — waiting 3s naturally before typing OTP...');
+            await page.waitForTimeout(3000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+            // Re-check EU/Cookie dialog in case it appeared after confirmemail.php rendered
+            const lateCookie = await dismissCookieBanner(page, log);
+            if (lateCookie) {
+              await page.waitForTimeout(600);
+            }
+
+            await locateOtpInput(page);
           }
-
-          await locateInputByMeta(page, {
-            tag: 'otp',
-            preferredSelectors: ['input[name="code"]', 'input[id="code_in_cliff"]', 'input[autocomplete="one-time-code"]'],
-            metaKeywords: ['confirmation code', 'enter code', 'enter the code', 'code', 'otp', 'fb-'],
-            excludeTags: ['first', 'last', 'phone', 'password'],
-            allowPassword: false
-          });
 
           log(`Human-typing OTP verification code: "${currentOtp}"...`);
           await page.waitForTimeout(300);
@@ -2390,24 +2565,41 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   try {
     item.state = 'running';
 
-    // 1. Pick Platform & Generate Always-Random User-Agent
+    // 1. Pick Platform & Clean Native Guest-Style Chrome Configuration
     const targetSignupUrl = limitedMode ? FB_LIMITED_SIGNUP_URL : FB_SIGNUP_URL;
     const targetPlatform = limitedMode
-      ? (platform === 'Android' ? 'Android' : 'iPhone')
+      ? (platform === 'iPhone' ? 'iPhone' : 'Android')
       : (platform === 'random'
           ? (Math.random() > 0.3 ? 'Windows' : 'Android')
           : (['Windows', 'macOS', 'Linux', 'Android', 'iPhone'].includes(platform) ? platform : 'Windows'));
 
-    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || proxyString || '') : null;
+    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || job.payload?.proxyString || parsedProxy.host || '') : null;
     const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
       ? inferredProxyGeo.locale
       : 'en-US';
     const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
     profile.locale = matchedLocale;
+    profile.nativeGuestMode = true;
+    profile.useGuestFlag = true;
+    profile.hardwareAcceleration = 'default';
+    profile.webgpu = 'on';
+    profile.tlsFeaturesDisabled = false;
+    profile.canvas = { mode: 'real' };
+    profile.audioContext = { mode: 'real' };
+    profile.clientRects = { mode: 'real' };
+    profile.webrtc = parsedProxy ? 'proxy-udp' : 'real';
+
     if (limitedMode) {
       profile.limitedMode = true;
     }
-    if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1 || limitedMode) {
+
+    if (targetPlatform === 'Windows') {
+      // Exact genuine Windows Chrome (matching Guest Browser / Inspect Mobile Mode with zero UA or JS mismatch)
+      const detected = detectInstalledChromeVersion();
+      profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
+      profile.skipUserAgentFlag = true;
+      profile.skipCdpUaOverride = true;
+    } else if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1 || limitedMode) {
       if (!job._recentUas) job._recentUas = new Set();
       if (job._recentUas.size >= 8) job._recentUas.clear();
       profile.userAgent = generateRandomUserAgent(targetPlatform, {
@@ -2415,6 +2607,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         excludeUas: job._recentUas
       });
       job._recentUas.add(profile.userAgent);
+      profile.skipUserAgentFlag = true;
     } else {
       profile.userAgent = customUserAgent.trim();
     }
@@ -2422,9 +2615,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     item.userAgent = profile.userAgent;
     job.userAgent = profile.userAgent;
     const modeBanner = limitedMode
-      ? (targetPlatform === 'Android' ? '📱 Limited Mobile Mode (Android Chrome) — ' : '📱 Limited Mobile Mode (iPhone Touch) — ')
-      : '';
-    log(`${modeBanner}Generated random User-Agent (${targetPlatform}, ${profile.locale}): ${profile.userAgent} [CPU:${profile.hardware?.cpu || 8} · RAM:${profile.hardware?.ram || 8}GB]`);
+      ? (targetPlatform === 'Android'
+          ? '📱 Limited Mobile Mode (Android Chrome · Native DevTools) — '
+          : (targetPlatform === 'iPhone'
+              ? '📱 Limited Mobile Mode (iPhone DevTools · Native) — '
+              : '📱 Limited Mobile Mode (Guest Inspect Mobile · Native Chrome) — '))
+      : '🌐 Native Guest-Style Chrome — ';
+    log(`${modeBanner}UA (${targetPlatform}): ${profile.userAgent} [Direct Native FP]`);
 
     // 2. Assign Folder, Fresh Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
@@ -2462,15 +2659,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     job.profileName = finalName;
     log(`Created temporary session profile "${finalName}" (will be saved only if account confirms).`);
 
-    // 3. Generate Random Female Name & Random Birthday (1997-2002)
-    const prevFemaleName = String(item.femaleName || '').trim();
-    let femaleName = generateRandomFemaleName();
-    for (let nTry = 0; nTry < 4 && prevFemaleName && `${femaleName.firstName} ${femaleName.lastName}` === prevFemaleName; nTry++) {
-      femaleName = generateRandomFemaleName();
+    // 3. Generate Random Name & Birthday (Limited Mobile: Male + <1990; Desktop: Female + 1997-2002)
+    const targetGender = limitedMode ? 'male' : 'female';
+    const prevName = String(item.femaleName || '').trim();
+    let generatedName = generateRandomPersonName(targetGender);
+    for (let nTry = 0; nTry < 4 && prevName && `${generatedName.firstName} ${generatedName.lastName}` === prevName; nTry++) {
+      generatedName = generateRandomPersonName(targetGender);
     }
-    const firstName = (customFirstName && customFirstName.trim()) ? customFirstName.trim() : femaleName.firstName;
-    const lastName = (customLastName && customLastName.trim()) ? customLastName.trim() : femaleName.lastName;
-    const birthday = generateRandomBirthday();
+    const firstName = (customFirstName && customFirstName.trim()) ? customFirstName.trim() : generatedName.firstName;
+    const lastName = (customLastName && customLastName.trim()) ? customLastName.trim() : generatedName.lastName;
+    const birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
     item.femaleName = `${firstName} ${lastName}`;
     item.birthday = birthday.display;
     job.femaleName = item.femaleName;
@@ -2482,9 +2680,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     if (isMobileCompact) {
       const winW = tileBounds?.width || 504;
       const winH = tileBounds?.height || 860;
-      const devDpr = Number(profile.dpr || 3);
+      const devDpr = (targetPlatform === 'iPhone' || targetPlatform === 'Android') ? Number(profile.dpr || 3) : 2.625;
       const [rw, rh] = String(profile.screenResolution || '1170_2532').split('_').map(Number);
-      const devH = Math.max(820, rh > 0 ? Math.round(rh / devDpr) : 844);
+      const devH = Math.max(844, (targetPlatform === 'iPhone' || targetPlatform === 'Android') && rh > 0 ? Math.round(rh / devDpr) : 844);
       const viewportW = Math.min(484, Math.max(390, winW - 18));
       profile.mobileDeviceMetrics = {
         width: viewportW,
@@ -2694,8 +2892,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         throw new Error('Could not find First name / Last name fields on signup page.');
       }
 
-      // 6. Human-like Typing of Random Female Name
-      log(`Human-typing female name: "${firstName} ${lastName}"...`);
+      // 6. Human-like Typing of Random Name
+      log(`Human-typing ${targetGender} name: "${firstName} ${lastName}"...`);
       await page.waitForTimeout(450 + Math.floor(Math.random() * 300));
       const fnOk = await fillNameFieldHuman(page, 'first', firstName);
       await page.waitForTimeout(350 + Math.floor(Math.random() * 300));
@@ -2765,8 +2963,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         if (!genderDone && ctrl.hasGender) {
           await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
-          const genderOk = await selectFemaleGender(page);
-          log(`Gender (Female) → ${genderOk ? 'OK' : 'Manual'}`);
+          const genderOk = await selectGender(page, targetGender);
+          log(`Gender (${targetGender === 'male' ? 'Male' : 'Female'}) → ${genderOk ? 'OK' : 'Manual'}`);
           genderDone = true;
         }
 
@@ -2862,7 +3060,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         const mobileErr = await page.evaluate(`(() => {
           const lower = (document.body?.innerText || '').toLowerCase();
-          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|cannot create|can't create an account|unable to create|try a different number|an error occurred|something went wrong|too many attempts|please try again later)/i);
+          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|please enter a valid|not a valid|cannot create|can't create an account|unable to create|try a different number|an error occurred|something went wrong|too many attempts|please try again later)/i);
           return m ? m[0] : '';
         })()`).catch(() => '');
         if (mobileErr) {
@@ -2931,6 +3129,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           await page.waitForTimeout(2500);
           const otpProxyJob = {
             controller: job.controller,
+            isLimitedMode: !!limitedMode,
             canRetryFeatureLimit: !featureLimitRetryUsed && !parsedProxy,
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
@@ -3167,6 +3366,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           if (cleanPassword) savedProfile.password = cleanPassword;
           if (finalSecret) savedProfile.twoFactorSecret = finalSecret;
           if (finalCookies) savedProfile.importCookie = finalCookies;
+          delete savedProfile.useGuestFlag;
           savedProfile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: 'Created via FB Creator' };
           fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
         } catch {}
@@ -3833,6 +4033,7 @@ module.exports = {
   applyProxyStickySession,
   cleanupUncreatedCreatorProfiles,
   generateRandomFemaleName,
+  generateRandomMaleName,
   generateRandomBirthday,
   startFbCreatorJob,
   getFbCreatorJob,

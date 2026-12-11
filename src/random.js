@@ -85,12 +85,12 @@ function androidUa(model) {
 function buildUaCandidate(target, baseMajor, offset, forceEdge = false) {
   const verMajor = Math.max(120, baseMajor - offset);
   if (target === 'macOS' || target === 'MacOS') {
-    const macVers = ['10_15_7', '13_6_4', '14_5_0', '14_6_1', '15_1_1', '15_2_0'];
-    const osVer = macVers[offset % macVers.length];
-    return `Mozilla/5.0 (Macintosh; Intel Mac OS X ${osVer}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${verMajor}.0.0.0 Safari/537.36`;
+    return `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${verMajor}.0.0.0 Safari/537.36`;
   }
   if (target === 'Linux') {
-    const distro = offset % 2 === 0 ? 'X11; Linux x86_64' : 'X11; Ubuntu; Linux x86_64';
+    const distro = (offset <= 1 && forceEdge)
+      ? 'X11; CrOS x86_64 14541.0.0'
+      : 'X11; Linux x86_64';
     return `Mozilla/5.0 (${distro}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${verMajor}.0.0.0 Safari/537.36`;
   }
   if (forceEdge) {
@@ -127,14 +127,20 @@ function generateRandomUserAgent(platform = 'Windows', opts = {}) {
   }
 
   const detected = detectInstalledChromeVersion();
-  const baseMajor = Number(detected.major) || 146;
-  const offsets = [0, 1, 2, 3, 4];
+  if (opts?.nativeExact && target === 'Windows') {
+    return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
+  }
+
+  const baseMajor = Number(detected.major) || 158;
+  const offsets = [0, 1, 2, 3, 4, 5]; // e.g. 158 down to 153
 
   if (target === 'Windows') {
-    // Rotate cleanly across slotIndex when launching parallel browsers so no two slots share UA
+    // Rotate cleanly across Chrome 158..153 first (plus Edge variants) so parallel slots stay distinct
     const variants = [];
     for (const off of offsets) {
       variants.push({ off, edge: false });
+    }
+    for (const off of offsets.slice(0, 4)) {
       variants.push({ off, edge: true });
     }
     const startIdx = Number.isInteger(opts?.slotIndex) ? (opts.slotIndex % variants.length) : Math.floor(Math.random() * variants.length);
@@ -147,6 +153,24 @@ function generateRandomUserAgent(platform = 'Windows', opts = {}) {
     }
     const fallback = variants[startIdx % variants.length];
     return buildUaCandidate('Windows', baseMajor, fallback.off, fallback.edge);
+  }
+
+  if (target === 'Linux') {
+    const linuxVariants = [];
+    for (const off of offsets) {
+      linuxVariants.push({ off, cros: false });
+      if (off <= 1) linuxVariants.push({ off, cros: true }); // CrOS 158 & 157
+    }
+    const startIdx = Number.isInteger(opts?.slotIndex) ? (opts.slotIndex % linuxVariants.length) : Math.floor(Math.random() * linuxVariants.length);
+    for (let i = 0; i < linuxVariants.length; i++) {
+      const v = linuxVariants[(startIdx + i) % linuxVariants.length];
+      const candidate = buildUaCandidate('Linux', baseMajor, v.off, v.cros);
+      if (!exclude || !exclude.has(candidate)) {
+        return candidate;
+      }
+    }
+    const fallback = linuxVariants[startIdx % linuxVariants.length];
+    return buildUaCandidate('Linux', baseMajor, fallback.off, fallback.cros);
   }
 
   const startOff = Number.isInteger(opts?.slotIndex) ? (opts.slotIndex % offsets.length) : Math.floor(Math.random() * offsets.length);
@@ -291,4 +315,4 @@ function generateBatch(count, opts = {}) {
   return out;
 }
 
-module.exports = { generateRandomProfile, generateBatch, randomMac, generateRandomUserAgent };
+module.exports = { generateRandomProfile, generateBatch, randomMac, generateRandomUserAgent, detectInstalledChromeVersion };

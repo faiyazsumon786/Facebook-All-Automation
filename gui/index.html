@@ -1772,9 +1772,12 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
 
         <div style="margin-bottom:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">
             <label style="font-weight:600;font-size:12.5px;">Number &amp; OTP List (প্রতি লাইনে ১টি: <code>Number OTP</code> বা <code>Number|OTP</code>)</label>
-            <button type="button" id="fc-phone-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear list">Clear</button>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" id="fc-phone-filter" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Remove invalid, duplicate, and already-failed numbers">🧹 Filter Bad</button>
+              <button type="button" id="fc-phone-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear list">Clear</button>
+            </div>
           </div>
           <textarea id="fc-phone-otp-list" rows="4" placeholder="393760489982 21735&#10;393760489983|48291&#10;(1 line = 1 FB account — space বা | উভয় ফরম্যাটই চলবে)" autocomplete="off" style="font-family:monospace;font-size:12.5px;line-height:1.55;"></textarea>
         </div>
@@ -1783,6 +1786,10 @@ if (window.fsApp?.integratedTitleBar) {
           <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted);">
             <input type="checkbox" id="fc-auto-plus" checked>
             <span>Auto-add <code>+</code> prefix for international numbers (e.g. <code>393760489982</code> → <code>+393760489982</code>)</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:var(--muted);">
+            <input type="checkbox" id="fc-auto-filter" checked>
+            <span>Auto-filter Invalid, Duplicate &amp; Failed numbers on Paste</span>
           </label>
         </div>
 
@@ -1841,9 +1848,9 @@ if (window.fsApp?.integratedTitleBar) {
         <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);">
           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;color:#6ee7b7;">
             <input type="checkbox" id="fc-limited-mode">
-            <span>📱 Limited Mobile Mode (limited.facebook.com — Device থেকে iPhone Safari বা Android Chrome বাছাই করুন)</span>
+            <span>📱 Limited Mobile Mode (limited.facebook.com — Native DevTools Mobile)</span>
           </label>
-          <p class="muted" style="margin:4px 0 0 24px;font-size:11px;line-height:1.45;">টিক দিলে অটো <b>Mobile Touch (iPhone)</b> মোডে <code>limited.facebook.com/reg/?cid=103&amp;refsrc=deprecated&amp;soft=hjk</code> দিয়ে অ্যাকাউন্ট খুলবে। অফ থাকলে স্বাভাবিক <code>www.facebook.com/reg/</code> চলবে।</p>
+          <p class="muted" style="margin:4px 0 0 24px;font-size:11px;line-height:1.45;">টিক দিলে <b>Guest Inspect Mobile</b>-এর মতো কোনো JS স্পুফিং ছাড়াই আসল Chrome Mobile (<code>Android Chrome</code> / Device থেকে চাইলে <code>iPhone</code>) দিয়ে <code>limited.facebook.com</code>-এর স্টেপ-বাই-স্টেপ মোবাইল পেজে অ্যাকাউন্ট খুলবে।</p>
         </div>
 
         <div style="margin-bottom:10px;">

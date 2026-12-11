@@ -3,6 +3,7 @@ const path = require('path');
 const { resolveGeo } = require('./geo');
 const { launchKernel, waitForCdp } = require('./kernel');
 const { connectOverCDP } = require('./cdp');
+const { detectInstalledChromeVersion } = require('./random');
 
 const { storageRoot, packaged } = require('./storage');
 
@@ -58,8 +59,12 @@ function buildUaMetadata(p) {
   const rawFull = (uaStr.match(/Chrome\/([\d.]+)/) || [])[1] || `${major}.0.0.0`;
   const edgeMatch = uaStr.match(/Edg\/(\d+)\.([\d.]+)/);
   const ch = p.clientHints || {};
-  // Seed unique realistic build.patch per profile when UA uses reduced ".0.0.0"
-  let fallbackBp = ch.build_patch;
+  // Seed build.patch from real installed Chrome when major matches (avoid mismatching Chromium/TLS build)
+  const detectedChrome = detectInstalledChromeVersion();
+  const detectedBp = (detectedChrome && detectedChrome.major === major && detectedChrome.full)
+    ? detectedChrome.full.split('.').slice(2).join('.')
+    : '';
+  let fallbackBp = ch.build_patch || detectedBp;
   if (!fallbackBp) {
     const s = String(p.id || p.name || major);
     let h = 2166136261;
@@ -372,9 +377,10 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
 async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
   signal?.throwIfAborted();
   const p = { ...profile, ...overrides };
-  const geo = await resolveGeo(p);
+  const hasProxy = !!(p.proxy && (p.proxy.host || p.proxy.server));
+  const geo = (p.nativeGuestMode && !hasProxy) ? {} : await resolveGeo(p);
   signal?.throwIfAborted();
-  const resolved = resolveAuto(p, geo);
+  const resolved = (p.nativeGuestMode && !hasProxy) ? { ...p } : resolveAuto(p, geo);
   if (!resolved.userAgent) {
     resolved.userAgent = defaultUserAgent(resolved);
   }
@@ -445,12 +451,15 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
         };
       }
     }
+    const isNativeGuest = !!resolved.nativeGuestMode && !launched.isSunBrowser;
     const emulationPayload = {
-      timezoneId: resolved.timezoneId,
-      geolocation: resolved.geolocation,
-      locale: resolved.locale,
+      ...(isNativeGuest && !hasProxy ? {} : {
+        timezoneId: resolved.timezoneId,
+        geolocation: resolved.geolocation,
+        locale: resolved.locale
+      }),
       ...(deviceMetrics ? { deviceMetrics, touch: true } : {}),
-      ...(launched.isSunBrowser ? {} : {
+      ...(launched.isSunBrowser || resolved.skipCdpUaOverride ? {} : {
         userAgent: resolved.userAgent,
         acceptLanguage: acceptLang,
         platform: navPlatform,
@@ -463,13 +472,18 @@ async function launchProfileObject(profile, overrides = {}, { signal } = {}) {
     if (connection.page && typeof connection.page.applyEmulation === 'function') {
       await connection.page.applyEmulation(emulationPayload).catch(() => {});
     }
-    const uaPatchScript = kernelUaDataPatch(resolved, {
-      spoofChromeFp: !launched.isSunBrowser,
-      hasCdpUaOverride: !launched.isSunBrowser
-    });
-    await connection.context.addInitScript(uaPatchScript);
-    if (connection.page && typeof connection.page.addInitScript === 'function') {
-      await connection.page.addInitScript(uaPatchScript).catch(() => {});
+    if (connection.page && typeof connection.page.forceActive === 'function') {
+      await connection.page.forceActive().catch(() => {});
+    }
+    if (!isNativeGuest) {
+      const uaPatchScript = kernelUaDataPatch(resolved, {
+        spoofChromeFp: !launched.isSunBrowser,
+        hasCdpUaOverride: !launched.isSunBrowser
+      });
+      await connection.context.addInitScript(uaPatchScript);
+      if (connection.page && typeof connection.page.addInitScript === 'function') {
+        await connection.page.addInitScript(uaPatchScript).catch(() => {});
+      }
     }
     signal?.throwIfAborted();
 
