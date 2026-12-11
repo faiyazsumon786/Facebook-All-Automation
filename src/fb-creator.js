@@ -1124,6 +1124,43 @@ async function fillBirthdaySmart(page, birthday) {
     return { monthOk: true, dayOk: true, yearOk: true };
   }
 
+  // Handle "Date of birth (DD/MM/YYYY)" or "(MM/DD/YYYY)" text/masked inputs on m.facebook.com/reg/
+  const dobTextInfo = await page.evaluate(`(() => {
+    const isVis = (el) => {
+      if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 40 && r.height > 16 && r.right > 0 && r.left < window.innerWidth;
+    };
+    const inputs = Array.from(document.querySelectorAll('input')).filter(el => {
+      const t = (el.getAttribute('type') || 'text').toLowerCase();
+      return ['text', 'tel', 'number', ''].includes(t) && isVis(el);
+    });
+    for (const el of inputs) {
+      const wrapTxt = (el.closest('label, div')?.innerText || '').toLowerCase();
+      const meta = [el.getAttribute('aria-label'), el.placeholder, el.name, wrapTxt].join(' ').toLowerCase();
+      if (/date of birth|dd\\/mm\\/yyyy|mm\\/dd\\/yyyy|yyyy\\/mm\\/dd/.test(meta)) {
+        el.setAttribute('data-fc-target', 'dobtext');
+        const fmt = /mm\\s*\\/\\s*dd/i.test(meta) ? 'mdy' : 'dmy';
+        return { found: true, fmt };
+      }
+    }
+    return { found: false };
+  })()`).catch(() => ({ found: false }));
+
+  if (dobTextInfo && dobTextInfo.found) {
+    const dd = String(birthday.day).padStart(2, '0');
+    const mm = String(birthday.monthNum).padStart(2, '0');
+    const yyyy = String(birthday.year);
+    const dobFormatted = dobTextInfo.fmt === 'mdy' ? `${mm}/${dd}/${yyyy}` : `${dd}/${mm}/${yyyy}`;
+    const ok = await fillNameFieldHuman(page, 'dobtext', dobFormatted);
+    const curVal = await page.evaluate(`document.querySelector('[data-fc-target="dobtext"]')?.value || ''`).catch(() => '');
+    if (!String(curVal).includes(yyyy)) {
+      const dobDigits = dobTextInfo.fmt === 'mdy' ? `${mm}${dd}${yyyy}` : `${dd}${mm}${yyyy}`;
+      await fillNameFieldHuman(page, 'dobtext', dobDigits);
+    }
+    return { monthOk: ok, dayOk: ok, yearOk: ok };
+  }
+
   const monthOk = await selectMetaDropdown(page, {
     triggerLabels: ['month', 'birth month'],
     optionTokens: [birthday.monthName, birthday.monthAbbr, String(birthday.monthNum), String(birthday.monthNum).padStart(2, '0')],
@@ -1162,7 +1199,7 @@ async function detectSignupControls(page) {
       Array.from(document.querySelectorAll('[role="combobox"], [role="button"], button, label, input')).some(el => {
         if (!isVis(el)) return false;
         const txt = (el.innerText || el.getAttribute('aria-label') || el.placeholder || '').trim().toLowerCase();
-        return txt === 'month' || txt === 'day' || txt === 'year' || txt.includes('birthday');
+        return txt === 'month' || txt === 'day' || txt === 'year' || txt.includes('birthday') || txt.includes('date of birth') || /dd\\s*\\/\\s*mm|mm\\s*\\/\\s*dd/.test(txt);
       });
     const hasGender =
       isVis(document.querySelector('input[type="radio"][name="sex"], select[name="preferred_pronoun"]')) ||
@@ -2356,9 +2393,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     // 1. Pick Platform & Generate Always-Random User-Agent
     const targetSignupUrl = limitedMode ? FB_LIMITED_SIGNUP_URL : FB_SIGNUP_URL;
     const targetPlatform = limitedMode
-      ? (platform === 'Android'
-          ? 'Android'
-          : (platform === 'random' ? (Math.random() < 0.5 ? 'Android' : 'iPhone') : 'iPhone'))
+      ? (platform === 'Android' ? 'Android' : 'iPhone')
       : (platform === 'random'
           ? (Math.random() > 0.3 ? 'Windows' : 'Android')
           : (['Windows', 'macOS', 'Linux', 'Android', 'iPhone'].includes(platform) ? platform : 'Windows'));

@@ -255,6 +255,13 @@ function generateRandomProfile(opts = {}) {
     profile.dpr = dev.dpr;
     profile.screenResolution = dev.screenResolution;
     profile.device = { name: dev.name, model: dev.model, mac: randomMac() };
+    if (platform === 'Android') {
+      const det = detectInstalledChromeVersion();
+      profile.clientHints = {
+        platform_version: rnd(['14.0.0', '15.0.0']),
+        build_patch: det.full.split('.').slice(2).join('.') || '8127.108'
+      };
+    }
   } else {
     profile.screenResolution = rnd(DESKTOP_RES);
     profile.dpr = rnd(DESKTOP_DPR);

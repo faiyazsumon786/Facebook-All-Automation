@@ -235,6 +235,12 @@ function kernelUaDataPatch(p, { spoofChromeFp = false, hasCdpUaOverride = false 
       patchProtoGetter(Navigator.prototype, 'deviceMemory', quantRam);
       if (isMobile) {
         try {
+          var nonMobileNavKeys = ['hid', 'serial'];
+          for (var nmk = 0; nmk < nonMobileNavKeys.length; nmk++) {
+            try { delete Navigator.prototype[nonMobileNavKeys[nmk]]; } catch(e4) {}
+          }
+        } catch(e) {}
+        try {
           var emptyAndroidPlugins = Object.create(PluginArray.prototype);
           Object.defineProperties(emptyAndroidPlugins, {
             length: { get: maskNative(function(){ return 0; }, 'get length'), enumerable: true, configurable: true },
