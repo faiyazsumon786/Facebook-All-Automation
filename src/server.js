@@ -41,6 +41,8 @@ const {
 const {
   startFbCreatorJob,
   getFbCreatorJob,
+  pauseFbCreatorJob,
+  resumeFbCreatorJob,
   cancelFbCreatorJob,
   cancelAllFbCreatorJobs,
   setFbCreatorOtp,
@@ -759,6 +761,18 @@ async function handleApi(req, res, url) {
       const job = getFbCreatorJob(jobId);
       if (!job) return send(res, 404, { error: 'Job not found' });
       return send(res, 200, { ok: true, job });
+    }
+
+    if (url.pathname === '/api/fb-creator/pause' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ok = pauseFbCreatorJob(body.id);
+      return send(res, 200, { ok });
+    }
+
+    if (url.pathname === '/api/fb-creator/resume' && req.method === 'POST') {
+      const body = await readBody(req);
+      const ok = resumeFbCreatorJob(body.id);
+      return send(res, 200, { ok });
     }
 
     if (url.pathname === '/api/fb-creator/cancel' && req.method === 'POST') {

@@ -43,6 +43,7 @@
 
   let isInitialized = false;
   let activeJobId = null;
+  let isJobPaused = false;
   let pollTimer = null;
   let clearedLogOffset = 0;
   let lastPolledLogCount = 0;
@@ -634,6 +635,9 @@
     if (type === 'running') {
       badge.style.background = 'rgba(245,158,11,0.18)';
       badge.style.color = '#fbbf24';
+    } else if (type === 'paused') {
+      badge.style.background = 'rgba(245,158,11,0.22)';
+      badge.style.color = '#fde047';
     } else if (type === 'completed') {
       badge.style.background = 'rgba(16,185,129,0.18)';
       badge.style.color = '#34d399';
@@ -687,10 +691,19 @@
     }
 
     const startBtn = $('btn-start-fb-creator');
+    const pauseBtn = $('btn-pause-fb-creator');
     const cancelBtn = $('btn-cancel-fb-creator');
     if (startBtn) {
       startBtn.disabled = true;
       startBtn.textContent = `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
+    }
+    if (pauseBtn) {
+      isJobPaused = false;
+      pauseBtn.disabled = false;
+      pauseBtn.textContent = '⏸️ Pause';
+      pauseBtn.style.color = '#fbbf24';
+      pauseBtn.style.borderColor = 'rgba(251,191,36,0.45)';
+      pauseBtn.classList.remove('hidden');
     }
     if (cancelBtn) {
       cancelBtn.disabled = false;
@@ -748,7 +761,9 @@
         startBtn.disabled = false;
         startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
       }
+      pauseBtn?.classList.add('hidden');
       cancelBtn?.classList.add('hidden');
+      isJobPaused = false;
       setStatusBadge('Failed', 'failed');
       appendLog('❌ ' + err.message);
       if (window.toast) window.toast(err.message, true);
@@ -845,10 +860,32 @@
 
         if (job.state === 'stopping' || job.stopRequested) {
           setStatusBadge('Stopping...', 'running');
+          const pauseBtn = $('btn-pause-fb-creator');
           const cancelBtn = $('btn-cancel-fb-creator');
+          if (pauseBtn) pauseBtn.disabled = true;
           if (cancelBtn) {
             cancelBtn.disabled = true;
             cancelBtn.textContent = '⏳ Finishing Active...';
+          }
+        } else if (job.state === 'paused' || job.paused) {
+          isJobPaused = true;
+          setStatusBadge('Paused', 'paused');
+          const pauseBtn = $('btn-pause-fb-creator');
+          if (pauseBtn) {
+            pauseBtn.disabled = false;
+            pauseBtn.textContent = '▶️ Resume';
+            pauseBtn.style.color = '#4ade80';
+            pauseBtn.style.borderColor = 'rgba(74,222,128,0.45)';
+          }
+        } else if (job.state === 'running') {
+          isJobPaused = false;
+          setStatusBadge('Running', 'running');
+          const pauseBtn = $('btn-pause-fb-creator');
+          if (pauseBtn) {
+            pauseBtn.disabled = false;
+            pauseBtn.textContent = '⏸️ Pause';
+            pauseBtn.style.color = '#fbbf24';
+            pauseBtn.style.borderColor = 'rgba(251,191,36,0.45)';
           }
         }
 
@@ -856,12 +893,19 @@
           clearInterval(pollTimer);
           pollTimer = null;
           activeJobId = null;
+          isJobPaused = false;
 
           const startBtn = $('btn-start-fb-creator');
+          const pauseBtn = $('btn-pause-fb-creator');
           const cancelBtn = $('btn-cancel-fb-creator');
           if (startBtn) {
             startBtn.disabled = false;
             startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+          }
+          if (pauseBtn) {
+            pauseBtn.disabled = false;
+            pauseBtn.textContent = '⏸️ Pause';
+            pauseBtn.classList.add('hidden');
           }
           if (cancelBtn) {
             cancelBtn.disabled = false;
@@ -885,6 +929,35 @@
         }
       } catch {}
     }, 1000);
+  }
+
+  async function togglePauseFbCreator() {
+    if (!activeJobId) return;
+    const pauseBtn = $('btn-pause-fb-creator');
+    if (pauseBtn) pauseBtn.disabled = true;
+    const targetAction = isJobPaused ? 'resume' : 'pause';
+    try {
+      const res = await apiPost(`/fb-creator/${targetAction}`, { id: activeJobId });
+      if (res?.ok) {
+        isJobPaused = targetAction === 'pause';
+        if (isJobPaused) {
+          setStatusBadge('Paused', 'paused');
+          if (pauseBtn) {
+            pauseBtn.textContent = '▶️ Resume';
+            pauseBtn.style.color = '#4ade80';
+            pauseBtn.style.borderColor = 'rgba(74,222,128,0.45)';
+          }
+        } else {
+          setStatusBadge('Running', 'running');
+          if (pauseBtn) {
+            pauseBtn.textContent = '⏸️ Pause';
+            pauseBtn.style.color = '#fbbf24';
+            pauseBtn.style.borderColor = 'rgba(251,191,36,0.45)';
+          }
+        }
+      }
+    } catch {}
+    if (pauseBtn) pauseBtn.disabled = false;
   }
 
   async function cancelFbCreator() {
@@ -1621,6 +1694,7 @@
         if (pStr) writeClipboardText(pStr, 'Copied Sticky Proxy!');
       });
       $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
+      $('btn-pause-fb-creator')?.addEventListener('click', togglePauseFbCreator);
       $('btn-cancel-fb-creator')?.addEventListener('click', cancelFbCreator);
     } else {
       loadFcFolders();

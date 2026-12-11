@@ -737,12 +737,19 @@ function isFeatureLimitText(lower = '') {
   );
 }
 
-async function handleFeatureLimitScreen(page, log) {
+async function handleFeatureLimitScreen(page, log, { instantExit = false } = {}) {
   const state = await page.evaluate(() => ({
     url: location.href,
     lower: (document.body?.innerText || '').toLowerCase()
   }), 3500).catch(() => ({ url: '', lower: '' }));
   if (!isFeatureLimitText(state.lower)) return 'none';
+
+  if (instantExit) {
+    if (typeof log === 'function') {
+      log('⚠️ Facebook showed rate-limit notice ("We limit how often you can...") — closing browser immediately...');
+    }
+    return 'still_limited';
+  }
 
   if (typeof log === 'function') {
     log('⚠️ Facebook showed rate-limit notice ("We limit how often you can...") — clicking "OK"...');
@@ -817,13 +824,15 @@ async function handleFeatureLimitScreen(page, log) {
   return 'still_limited';
 }
 
-async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeoutMs = 45000 } = {}) {
-  const deadline = Date.now() + timeoutMs;
+async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeoutMs = 45000, instantRateLimitExit = false, job = null } = {}) {
+  let deadline = Date.now() + timeoutMs;
   let lastClickAt = 0;
   let netRetries = 0;
   let diagLogged = false;
 
   while (Date.now() < deadline) {
+    deadline += await waitIfPaused(job);
+    if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
     // Detect browser / proxy connection error pages and retry rotating proxy up to 3 times
     const errCode = await page.evaluate(`(() => {
       if (location.href.startsWith('chrome-error://')) {
@@ -847,7 +856,7 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
 
     await dismissCookieBanner(page);
 
-    const flState = await handleFeatureLimitScreen(page, log);
+    const flState = await handleFeatureLimitScreen(page, log, { instantExit: instantRateLimitExit });
     if (flState === 'still_limited') {
       return { found: false, rateLimited: true };
     }
@@ -1627,7 +1636,7 @@ async function clickResendCodeOnce(page, log, attemptLabel = '') {
 }
 
 async function waitAndFillOtp(page, job, log) {
-  const deadline = Date.now() + 180000;
+  let deadline = Date.now() + 180000;
   let waitedLogged = false;
   let captchaLogged = false;
   let captchaStreak = 0;
@@ -1644,6 +1653,7 @@ async function waitAndFillOtp(page, job, log) {
   let limitedResendReloadDone = false;
 
   while (Date.now() < deadline) {
+    deadline += await waitIfPaused(job);
     if (job.controller.signal.aborted) {
       throw new Error('Cancelled by user');
     }
@@ -1902,6 +1912,14 @@ async function waitAndFillOtp(page, job, log) {
     }
 
     if (screenState.isFeatureLimit) {
+      if (job.allowFreshBrowserRetry) {
+        job.failStage = 'Signup Form';
+        job.failReason = 'Rate limited ("We limit how often you can post, comment or do other things...").';
+        job.hitFormError = true;
+        job.hitRateLimit = true;
+        log(`⚠️ [Rate Limit] ${job.failReason}`);
+        return false;
+      }
       const flRes = await handleFeatureLimitScreen(page, log);
       if (flRes === 'dismissed' && job.canRetryFeatureLimit) {
         job.hitFeatureLimitRetry = true;
@@ -2176,9 +2194,10 @@ async function waitAndFillOtp(page, job, log) {
             log(`✅ OTP "${currentOtp}" entered${clickedBtn ? ` & clicked "${clickedBtn}"` : ''}! Waiting for Facebook confirmation to finish...`);
 
             // Wait until Facebook finishes verifying the OTP and redirects off confirmemail/code screen
-            const confirmDeadline = Date.now() + 32000;
+            let confirmDeadline = Date.now() + 32000;
             let confirmed = false;
             while (Date.now() < confirmDeadline && !job.controller.signal.aborted) {
+              confirmDeadline += await waitIfPaused(job);
               await page.waitForTimeout(1000);
               await dismissCookieBanner(page, log);
               const postState = await page.evaluate(`(() => {
@@ -2529,6 +2548,45 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
   return { x, y, width, height };
 }
 
+async function waitIfPaused(job) {
+  if (!job || !job.paused) return 0;
+  if (job.stopRequested || job.controller?.signal?.aborted) return 0;
+  const pausedAt = Date.now();
+  await new Promise((resolve) => {
+    if (!job._pauseWaiters) job._pauseWaiters = new Set();
+    const entry = { resolve };
+    job._pauseWaiters.add(entry);
+    const sig = job.controller?.signal;
+    if (sig) {
+      const onAbort = () => {
+        job._pauseWaiters?.delete(entry);
+        resolve();
+      };
+      sig.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+  return Math.max(0, Date.now() - pausedAt);
+}
+
+function attachPauseGateToPage(page, job) {
+  if (!page || !job || page._pauseGateAttached) return page;
+  page._pauseGateAttached = true;
+  const methods = ['waitForTimeout', 'evaluate', 'mouseClick', 'mouseMove', 'touchTap', 'humanType', 'keyboardType', 'keyboardPress', 'goto', 'reload'];
+  for (const m of methods) {
+    if (typeof page[m] !== 'function') continue;
+    const orig = page[m].bind(page);
+    page[m] = async (...args) => {
+      await waitIfPaused(job);
+      if (job.controller?.signal?.aborted) throw new Error('Cancelled by user');
+      const res = await orig(...args);
+      await waitIfPaused(job);
+      if (job.controller?.signal?.aborted) throw new Error('Cancelled by user');
+      return res;
+    };
+  }
+  return page;
+}
+
 async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true, preOtpRetryCount = 0, maxPreOtpRetries = 1 } = {}) {
   const {
     platform = 'Windows',
@@ -2663,13 +2721,17 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     // 3. Generate Random Name & Birthday (Limited Mobile: Male + <1990; Desktop: Female + 1997-2002)
     const targetGender = limitedMode ? 'male' : 'female';
     const prevName = String(item.femaleName || '').trim();
+    const prevBirthday = String(item.birthday || '').trim();
     let generatedName = generateRandomPersonName(targetGender);
     for (let nTry = 0; nTry < 4 && prevName && `${generatedName.firstName} ${generatedName.lastName}` === prevName; nTry++) {
       generatedName = generateRandomPersonName(targetGender);
     }
     const firstName = (customFirstName && customFirstName.trim()) ? customFirstName.trim() : generatedName.firstName;
     const lastName = (customLastName && customLastName.trim()) ? customLastName.trim() : generatedName.lastName;
-    const birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
+    let birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
+    for (let bTry = 0; bTry < 4 && prevBirthday && birthday.display === prevBirthday; bTry++) {
+      birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
+    }
     item.femaleName = `${firstName} ${lastName}`;
     item.birthday = birthday.display;
     job.femaleName = item.femaleName;
@@ -2697,6 +2759,10 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     // 4. Launch Chrome Browser with Proxy, Matched Timezone/Geo & Random UA
+    await waitIfPaused(job);
+    if (job.controller.signal.aborted || job.stopRequested) {
+      throw new Error('Cancelled by user');
+    }
     const warmSites = ['https://en.wikipedia.org/wiki/Main_Page', 'https://www.google.com/', 'https://www.bing.com/'];
     const warmSite = warmSites[Math.floor(Math.random() * warmSites.length)];
     const initialUrl = warmupFirst !== false ? warmSite : targetSignupUrl;
@@ -2730,7 +2796,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     connection = await connectOverCDP(session.cdpPort);
-    page = connection.page || await connection.context.newPage();
+    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
 
     if (page?.session) {
       await page.session.send('Page.enable', {}, 3000).catch(() => {});
@@ -2833,7 +2899,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false } = {}) => {
       if (allowRetryRateLimit && allowFreshBrowserRetry && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
-        log(`🔄 [${stage}] Pre-OTP issue ("${reason}") — OTP unused! Closing browser "${finalName}" and retrying with NEW IP + NEW name (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
+        log(`🔄 [${stage}] Rate-limit / pre-OTP notice ("${reason}") — OTP unused! Closing browser "${finalName}" and retrying SAME number with NEW browser, NEW name & NEW DOB (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
         await closeCreatorBrowser(page, connection, finalName).catch(() => {});
         page = null;
         connection = null;
@@ -2872,7 +2938,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       }
 
       log('Waiting for Facebook signup form (First name & Last name fields)...');
-      const located = await waitForSignupForm(page, log, targetSignupUrl, { timeoutMs: signupAttempt > 0 ? 18000 : 45000 });
+      const located = await waitForSignupForm(page, log, targetSignupUrl, {
+        timeoutMs: signupAttempt > 0 ? 18000 : 45000,
+        instantRateLimitExit: allowFreshBrowserRetry,
+        job
+      });
       if (located && located.rateLimited) {
         const resOutcome = await triggerFatalOrFreshRetry(
           'Signup Form',
@@ -2914,8 +2984,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let retryAfterFeatureLimit = false;
 
       for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
-        const flPre = await handleFeatureLimitScreen(page, log);
-        if (flPre === 'dismissed' && !featureLimitRetryUsed && !parsedProxy) {
+        const flPre = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry });
+        if (flPre === 'dismissed' && !featureLimitRetryUsed && !parsedProxy && !allowFreshBrowserRetry) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
@@ -3044,8 +3114,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           break;
         }
 
-        const flMid = await handleFeatureLimitScreen(page, log);
-        if (flMid === 'dismissed' && !featureLimitRetryUsed && !parsedProxy) {
+        const flMid = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry });
+        if (flMid === 'dismissed' && !featureLimitRetryUsed && !parsedProxy && !allowFreshBrowserRetry) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
@@ -3131,7 +3201,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           const otpProxyJob = {
             controller: job.controller,
             isLimitedMode: !!limitedMode,
-            canRetryFeatureLimit: !featureLimitRetryUsed && !parsedProxy,
+            allowFreshBrowserRetry: !!allowFreshBrowserRetry,
+            canRetryFeatureLimit: !allowFreshBrowserRetry && !featureLimitRetryUsed && !parsedProxy,
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
             get otpSubmitted() { return otpSubmitted; },
@@ -3677,10 +3748,13 @@ async function executeFbCreatorJob(job) {
         await new Promise(r => setTimeout(r, staggerMs));
       }
       while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
+        await waitIfPaused(job);
+        if (job.stopRequested || job.controller.signal.aborted) break;
         const current = items[cursor++];
         if (!current) break;
-        const maxPreOtpRetries = parsedProxy ? 3 : 1;
+        const maxPreOtpRetries = 1;
         for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+          await waitIfPaused(job);
           if (job.stopRequested || job.controller.signal.aborted) {
             if (ipAttempt > 0) {
               current.state = 'cancelled';
@@ -3793,6 +3867,8 @@ function startFbCreatorJob(payload) {
     error: null,
     startedAt: Date.now(),
     completedAt: null,
+    paused: false,
+    _pauseWaiters: new Set(),
     stopRequested: false,
     controller: new AbortController()
   };
@@ -3810,8 +3886,33 @@ function startFbCreatorJob(payload) {
 function getFbCreatorJob(jobId) {
   const job = fbCreatorJobs.get(jobId);
   if (!job) return null;
-  const { controller, _recentUas, ...safe } = job;
+  const { controller, _recentUas, _pauseWaiters, ...safe } = job;
   return safe;
+}
+
+function pauseFbCreatorJob(jobId) {
+  const job = fbCreatorJobs.get(jobId);
+  if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
+  if (job.paused) return true;
+  job.paused = true;
+  job.state = 'paused';
+  logJob(job, '⏸️ Paused by user — active browser(s) & queue frozen until Resume...');
+  return true;
+}
+
+function resumeFbCreatorJob(jobId) {
+  const job = fbCreatorJobs.get(jobId);
+  if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
+  job.paused = false;
+  job.state = 'running';
+  if (job._pauseWaiters && job._pauseWaiters.size) {
+    for (const waiter of job._pauseWaiters) {
+      try { waiter.resolve(); } catch {}
+    }
+    job._pauseWaiters.clear();
+  }
+  logJob(job, '▶️ Resumed — continuing from where paused...');
+  return true;
 }
 
 function cancelFbCreatorJob(jobId, { force = false } = {}) {
@@ -3819,6 +3920,13 @@ function cancelFbCreatorJob(jobId, { force = false } = {}) {
   if (!job || ['completed', 'failed', 'cancelled'].includes(job.state)) return false;
 
   job.stopRequested = true;
+  job.paused = false;
+  if (job._pauseWaiters && job._pauseWaiters.size) {
+    for (const waiter of job._pauseWaiters) {
+      try { waiter.resolve(); } catch {}
+    }
+    job._pauseWaiters.clear();
+  }
 
   if (force) {
     // Immediate kill (triggered by sidebar "Stop all")
@@ -4039,6 +4147,8 @@ module.exports = {
   generateRandomBirthday,
   startFbCreatorJob,
   getFbCreatorJob,
+  pauseFbCreatorJob,
+  resumeFbCreatorJob,
   cancelFbCreatorJob,
   cancelAllFbCreatorJobs,
   setFbCreatorOtp,
