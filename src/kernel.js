@@ -612,6 +612,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
 
   const args = isNativeGuest ? [
     ...(profile.useGuestFlag ? ['--guest'] : []),
+    ...(profile.muteAudio ? ['--mute-audio'] : []),
     '--no-first-run',
     '--no-default-browser-check',
     '--disable-notifications',

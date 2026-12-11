@@ -2591,6 +2591,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     if (limitedMode) {
       profile.limitedMode = true;
+      profile.muteAudio = true;
     }
 
     if (targetPlatform === 'Windows') {
@@ -3367,6 +3368,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           if (finalSecret) savedProfile.twoFactorSecret = finalSecret;
           if (finalCookies) savedProfile.importCookie = finalCookies;
           delete savedProfile.useGuestFlag;
+          delete savedProfile.muteAudio;
           savedProfile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: 'Created via FB Creator' };
           fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
         } catch {}
