@@ -1550,8 +1550,8 @@ async function locateOtpInput(page) {
   })()`).catch(() => false);
 }
 
-async function clickResendCodeOnce(page, log, attemptLabel = '') {
-  const primaryTexts = [
+async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsApp = false } = {}) {
+  const smsFirstTexts = [
     'resend code to sms',
     'send code via sms',
     'send sms again',
@@ -1563,6 +1563,18 @@ async function clickResendCodeOnce(page, log, attemptLabel = '') {
     'send confirmation code again',
     'resend'
   ];
+  const whatsappFirstTexts = [
+    'send code via whatsapp',
+    'resend code to whatsapp',
+    'resend code via whatsapp',
+    'send code by whatsapp',
+    'send by whatsapp',
+    'send via whatsapp',
+    'get code on whatsapp',
+    'whatsapp',
+    ...smsFirstTexts
+  ];
+  const primaryTexts = preferWhatsApp ? whatsappFirstTexts : smsFirstTexts;
   const secondaryTexts = [
     "i didn't receive the code",
     "i didn't receive a code",
@@ -1573,10 +1585,15 @@ async function clickResendCodeOnce(page, log, attemptLabel = '') {
     'send new code',
     'request another code'
   ];
-  const clickMatch = async (targets, insideDialogOnly = false) => {
-    const rect = await page.evaluate(`((targetList, dialogOnly) => {
-      const root = dialogOnly ? (document.querySelector('[role="dialog"]') || document) : document;
-      const els = Array.from(root.querySelectorAll('button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"]'));
+  const clickMatch = async (targets, insideDialogOnly = false, skipWhatsapp = false) => {
+    const rect = await page.evaluate(`((targetList, dialogOnly, skipWa) => {
+      const dlg = document.querySelector('[role="dialog"]');
+      if (dialogOnly && !dlg) return null;
+      const root = dialogOnly ? dlg : document;
+      const sel = dialogOnly
+        ? 'button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"], [role="radio"], label'
+        : 'button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"]';
+      const els = Array.from(root.querySelectorAll(sel));
       const matches = [];
       for (const el of els) {
         if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
@@ -1588,12 +1605,18 @@ async function clickResendCodeOnce(page, log, attemptLabel = '') {
         const st = getComputedStyle(el);
         if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
         const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        if (!txt || txt.length > 80) continue;
-        if (txt.includes('whatsapp') && targetList.includes('resend code to sms')) continue;
+        if (!txt || txt.length > 90) continue;
+        if (skipWa && txt.includes('whatsapp')) continue;
         const exactIdx = targetList.indexOf(txt);
         const partialIdx = exactIdx !== -1 ? -1 : targetList.findIndex(p => txt.includes(p));
         if (exactIdx !== -1 || partialIdx !== -1) {
-          matches.push({ el, exactRank: exactIdx !== -1 ? 0 : 1, listIdx: exactIdx !== -1 ? exactIdx : partialIdx, area: r.width * r.height });
+          matches.push({
+            el,
+            exactRank: exactIdx !== -1 ? 0 : 1,
+            listIdx: exactIdx !== -1 ? exactIdx : partialIdx,
+            area: r.width * r.height,
+            isRadio: el.matches('[role="radio"], label') || !!el.querySelector('input[type="radio"], [role="radio"]')
+          });
         }
       }
       if (!matches.length) return null;
@@ -1601,29 +1624,37 @@ async function clickResendCodeOnce(page, log, attemptLabel = '') {
       const chosen = matches[0].el;
       chosen.scrollIntoView({ block: 'center' });
       const r = chosen.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (chosen.innerText || chosen.value || '').trim() };
-    })(${JSON.stringify(targets)}, ${Boolean(insideDialogOnly)})`).catch(() => null);
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (chosen.innerText || chosen.value || '').trim(), isRadio: matches[0].isRadio };
+    })(${JSON.stringify(targets)}, ${Boolean(insideDialogOnly)}, ${Boolean(skipWhatsapp)})`).catch(() => null);
     if (!rect || rect.x <= 0) return null;
     if (typeof page.mouseMove === 'function') {
       await page.mouseMove(rect.x, rect.y);
       await page.waitForTimeout(100);
     }
     await page.mouseClick(rect.x, rect.y);
-    return rect.text || 'Resend';
+    return rect;
   };
 
-  let clicked = await clickMatch(primaryTexts, false);
+  const skipWa = !preferWhatsApp;
+  let clickedObj = await clickMatch(primaryTexts, false, skipWa);
+  let clicked = clickedObj ? (clickedObj.text || 'Resend') : null;
   if (!clicked) {
-    clicked = await clickMatch(secondaryTexts, false);
-    if (clicked) {
-      let confirmModal = null;
-      for (let waitTry = 0; waitTry < 4 && !confirmModal; waitTry++) {
+    const secObj = await clickMatch(secondaryTexts, false, false);
+    if (secObj) {
+      clicked = secObj.text || 'Resend';
+      let confirmModalObj = null;
+      for (let waitTry = 0; waitTry < 4 && !confirmModalObj; waitTry++) {
         await page.waitForTimeout(450);
-        confirmModal = await clickMatch([...primaryTexts, 'send code via sms', 'send sms'], false)
-          || await clickMatch(['send', 'ok', 'yes'], true);
+        confirmModalObj = await clickMatch(primaryTexts, false, skipWa)
+          || await clickMatch([...primaryTexts, 'send', 'ok', 'yes'], true, skipWa);
       }
-      if (confirmModal) {
-        clicked = `${clicked} → ${confirmModal}`;
+      if (confirmModalObj) {
+        clicked = `${clicked} → ${confirmModalObj.text || 'Resend'}`;
+        if (confirmModalObj.isRadio) {
+          await page.waitForTimeout(300);
+          const dlgSubmit = await clickMatch(['continue', 'send', 'resend', 'ok', 'next'], true, false);
+          if (dlgSubmit) clicked = `${clicked} → ${dlgSubmit.text || 'Continue'}`;
+        }
       }
     }
   }
@@ -2141,17 +2172,18 @@ async function waitAndFillOtp(page, job, log) {
             log('⏳ Verification screen reached! Enter your OTP in the app and click "⚡ Send" (or type directly in browser)...');
           }
         } else {
-          if (job.isLimitedMode && !limitedResendReloadDone) {
+          if (!limitedResendReloadDone) {
             limitedResendReloadDone = true;
-            log('⏳ Confirmation screen loaded — waiting 3s before 1st resend code...');
+            const resendOpts = { preferWhatsApp: !job.isLimitedMode };
+            log(`⏳ Confirmation screen loaded — waiting 3s before 1st resend code${resendOpts.preferWhatsApp ? ' (WhatsApp priority)' : ''}...`);
             await page.waitForTimeout(3000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
-            await clickResendCodeOnce(page, log, '1/2');
+            await clickResendCodeOnce(page, log, '1/2', resendOpts);
             await page.waitForTimeout(2000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
-            await clickResendCodeOnce(page, log, '2/2');
+            await clickResendCodeOnce(page, log, '2/2', resendOpts);
             await page.waitForTimeout(2000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
