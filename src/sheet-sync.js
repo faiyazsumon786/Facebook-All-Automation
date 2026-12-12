@@ -177,15 +177,44 @@ function doPost(e) {
     if (action === "report") {
       var cat = String(payload.category || "").toLowerCase();
       var uidVal = String(payload.uid || "").trim();
+      var num = String(payload.number || "").trim();
+      var otp = String(payload.otp || "").trim();
+      var pair = otp ? (num + "|" + otp) : num;
+      var tsVal = String(payload.timestamp || new Date().toISOString());
+
+      if (cat === "valid_number" || cat === "valid") {
+        var validHeaders = ["Number|OTP", "Stage", "Reason", "Time"];
+        var validSheet = getOrCreateTargetSheet_(ss, ["Valid Number", "Valid Numbers"], "Valid Number", validHeaders, "#15803d");
+        var dupValidRow = -1;
+        var lastValid = validSheet.getLastRow();
+        if (lastValid >= 2 && pair) {
+          var existingValidVals = validSheet.getRange(2, 1, lastValid - 1, 1).getValues();
+          for (var vr = existingValidVals.length - 1; vr >= 0; vr--) {
+            var curCell = String(existingValidVals[vr][0] || "").trim();
+            if (curCell === pair || (num && (curCell === num || curCell.indexOf(num + "|") === 0))) {
+              dupValidRow = vr + 2;
+              break;
+            }
+          }
+        }
+        var validRow = [
+          pair,
+          String(payload.stage || "Valid Number"),
+          String(payload.reason || ""),
+          tsVal
+        ];
+        var validSaved = upsertRow_(validSheet, dupValidRow, validRow);
+        return ContentService
+          .createTextOutput(JSON.stringify({ ok: true, tab: validSheet.getName(), row: validSaved.row, updated: validSaved.updated }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+
       var repSheet;
       if (cat === "checkpoint") {
         repSheet = getOrCreateTargetSheet_(ss, ["Checkpoint Id", "Checkpoint ID", "Checkpoint"], "Checkpoint Id", reportHeaders, "#c2410c");
       } else {
         repSheet = getOrCreateTargetSheet_(ss, ["Failed Number", "Failed Numbers", "Number Problem"], "Failed Number", reportHeaders, "#b45309");
       }
-      var num = String(payload.number || "").trim();
-      var otp = String(payload.otp || "").trim();
-      var pair = otp ? (num + "|" + otp) : num;
       var repRow = [
         num,
         otp,
@@ -195,7 +224,7 @@ function doPost(e) {
         String(payload.stage || ""),
         String(payload.reason || ""),
         String(payload.profileName || ""),
-        String(payload.timestamp || new Date().toISOString())
+        tsVal
       ];
       var dupRepRow = uidVal ? findRowByValue_(repSheet, 5, uidVal) : -1;
       if (dupRepRow < 2 && num) {
@@ -512,8 +541,10 @@ async function testSheetWebhook(webhookUrl) {
 
 function classifyCreatorReport(entry) {
   if (!entry || entry.status === 'success') return 'success';
+  if (entry.category === 'valid_number' || entry.status === 'valid') return 'valid_number';
   const stage = String(entry.stage || '').toLowerCase();
   const reason = String(entry.reason || '').toLowerCase();
+  if (stage.includes('valid number') && !stage.includes('invalid')) return 'valid_number';
   const text = `${stage} ${reason}`;
   if (
     text.includes('checkpoint') ||

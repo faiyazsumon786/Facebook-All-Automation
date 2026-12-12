@@ -640,6 +640,7 @@ async function dismissCookieBanner(page, log = null) {
 
 const FB_SIGNUP_URL = 'https://www.facebook.com/reg/';
 const FB_LIMITED_SIGNUP_URL = 'https://limited.facebook.com/reg/?cid=103&refsrc=deprecated&soft=hjk';
+const FB_FILTER_REG_URL = 'https://www.facebook.com/reg/?entry_point=login';
 
 async function locateNameInputs(page) {
   return page.evaluate(`(() => {
@@ -2548,6 +2549,464 @@ function computeParallelWindowBounds(slotIndex = 0, totalSlots = 1, screenBounds
   return { x, y, width, height };
 }
 
+async function inspectRegPhoneValidation(page) {
+  return page.evaluate(`(() => {
+    const url = location.href;
+    const bodyLower = (document.body?.innerText || '').toLowerCase();
+    const isRateLimited =
+      bodyLower.includes('we limit how often you can') ||
+      bodyLower.includes("you can't use this feature") ||
+      bodyLower.includes('protect the community from spam') ||
+      url.includes('/error');
+    const isBlocked =
+      bodyLower.includes("confirm you're human") ||
+      bodyLower.includes('security check') ||
+      /\\/checkpoint(\\/|\\?|$)/i.test(location.pathname || '');
+
+    const isRedCss = (col) => {
+      if (!col || col === 'none' || col === 'transparent') return false;
+      const m = /rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/i.exec(col);
+      if (m) {
+        const r = Number(m[1]), g = Number(m[2]), b = Number(m[3]);
+        const a = m[4] === undefined ? 1 : Number(m[4]);
+        return a > 0.25 && r >= 150 && r > g * 1.45 && r > b * 1.45;
+      }
+      const srgb = /color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\s*\\)/i.exec(col);
+      if (srgb) {
+        const r = Number(srgb[1]), g = Number(srgb[2]), b = Number(srgb[3]);
+        const a = srgb[4] === undefined ? 1 : Number(srgb[4]);
+        return a > 0.25 && r >= 0.52 && r > g * 1.65 && r > b * 1.65;
+      }
+      return false;
+    };
+
+    const inp = document.querySelector('[data-fc-target="filter-phone"]') ||
+      document.querySelector('input[name="reg_email__"]') ||
+      document.querySelector('input[type="tel"]');
+    const currentVal = inp ? String(inp.value || '').trim() : '';
+
+    let redBorder = false;
+    let redText = '';
+    let isBusy = false;
+    const alertRe = /recently used|try a different number|different account|already in use|already registered|already an account|associated with|valid mobile|valid phone|invalid mobile|invalid phone|please enter a valid|unable to verify|cannot be used|not valid/i;
+
+    if (inp) {
+      if (inp.getAttribute('aria-invalid') === 'true') redBorder = true;
+      let cur = inp;
+      for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+        const st = getComputedStyle(cur);
+        if (
+          isRedCss(st.borderTopColor) ||
+          isRedCss(st.borderBottomColor) ||
+          isRedCss(st.borderLeftColor) ||
+          isRedCss(st.borderRightColor) ||
+          isRedCss(st.outlineColor) ||
+          isRedCss(st.boxShadow)
+        ) {
+          redBorder = true;
+        }
+        if (!isBusy && cur.querySelector('[role="progressbar"], [aria-busy="true"]')) {
+          isBusy = true;
+        }
+        cur = cur.parentElement;
+      }
+
+      // Inspect wrapper/siblings around reg_email__ for Facebook's inline red alert message
+      let box = inp.parentElement;
+      for (let lvl = 0; lvl < 5 && box && box !== document.body; lvl++) {
+        const nodes = box.querySelectorAll('[role="alert"], label, span, div, p');
+        for (const n of nodes) {
+          if (!n.offsetWidth && !n.offsetHeight) continue;
+          const t = (n.innerText || '').replace(/\\s+/g, ' ').trim();
+          if (!t || t.length < 8 || t.length > 260) continue;
+          if (/^mobile number or email address$/i.test(t) || /^you may receive notifications/i.test(t)) continue;
+          if (alertRe.test(t) || isRedCss(getComputedStyle(n).color)) {
+            if (!redText || t.length < redText.length) redText = t;
+          }
+        }
+        if (redText) break;
+        box = box.parentElement;
+      }
+    }
+
+    if (!redText && alertRe.test(bodyLower)) {
+      const hits = [];
+      for (const n of document.querySelectorAll('[role="alert"], [aria-live], div, span, p')) {
+        if (!n.offsetWidth && !n.offsetHeight) continue;
+        const t = (n.innerText || '').replace(/\\s+/g, ' ').trim();
+        if (t && t.length >= 12 && t.length <= 240 && alertRe.test(t)) hits.push(t);
+      }
+      hits.sort((a, b) => a.length - b.length);
+      if (hits[0]) redText = hits[0];
+    }
+
+    return {
+      hasInput: !!inp,
+      currentVal,
+      hasRedError: Boolean(redBorder || redText),
+      reason: redText || (redBorder ? 'Mobile number highlighted red on facebook.com/reg/.' : ''),
+      isBusy,
+      isRateLimited,
+      isBlocked
+    };
+  })()`).catch(() => ({ hasInput: false, currentVal: '', hasRedError: false, reason: '', isBusy: false, isRateLimited: false, isBlocked: false }));
+}
+
+async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, nextItemFn }) {
+  const {
+    proxyString = '',
+    screenBounds = null,
+    sheetUrl = ''
+  } = job.payload || {};
+  const prefix = parallelSlots > 1 ? `[Filter #${slotIndex + 1}] ` : '[Filter] ';
+  const log = (msg) => logJob(job, `${prefix}${msg}`);
+
+  let connection = null;
+  let page = null;
+  let sessionName = null;
+  let checkedInBrowser = 0;
+  let needsPageReload = false;
+  let needsBrowserRestart = false;
+
+  const cleanupSlotBrowser = async () => {
+    try { page?.session?.close?.(); } catch {}
+    try { connection?.browser?.session?.close?.(); } catch {}
+    page = null;
+    connection = null;
+    if (sessionName) {
+      const targetName = sessionName;
+      sessionName = null;
+      activeCreatorProfiles.delete(targetName);
+      await closeCreatorBrowser(null, null, targetName).catch(() => {});
+      await deleteCreatorProfile(targetName, () => {}).catch(() => {});
+    }
+  };
+
+  const waitForFilterPhoneInput = async (timeoutMs = 25000) => {
+    let deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      deadline += await waitIfPaused(job);
+      if (job.stopRequested || job.controller.signal.aborted) return null;
+      await dismissCookieBanner(page, log);
+      const st = await inspectRegPhoneValidation(page);
+      if (st.isRateLimited || st.isBlocked) return { rateLimited: true };
+      const loc = await locateInputByMeta(page, {
+        tag: 'filter-phone',
+        preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+        metaKeywords: ['mobile number or email', 'mobile number', 'phone number'],
+        excludeTags: ['first', 'last', 'password'],
+        allowPassword: false
+      });
+      if (loc && loc.found) return loc;
+      await page.waitForTimeout(450);
+    }
+    return null;
+  };
+
+  const openFreshFilterBrowser = async () => {
+    await cleanupSlotBrowser();
+    await waitIfPaused(job);
+    if (job.stopRequested || job.controller.signal.aborted) return false;
+
+    const detected = detectInstalledChromeVersion();
+    const profile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
+    profile.locale = 'en-US';
+    profile.nativeGuestMode = true;
+    profile.useGuestFlag = true;
+    profile.muteAudio = true;
+    profile.skipUserAgentFlag = true;
+    profile.skipCdpUaOverride = true;
+    profile.hardwareAcceleration = 'default';
+    profile.webgpu = 'on';
+    profile.tlsFeaturesDisabled = false;
+    profile.canvas = { mode: 'real' };
+    profile.audioContext = { mode: 'real' };
+    profile.clientRects = { mode: 'real' };
+    profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
+
+    const slotProxy = (parsedProxy && stickySessionsEnabled)
+      ? applyProxyStickySession(parsedProxy, `flt${slotIndex + 1}x${crypto.randomBytes(3).toString('hex')}`)
+      : parsedProxy;
+    if (slotProxy) {
+      profile.proxy = slotProxy;
+      profile.webrtc = 'proxy-udp';
+    } else {
+      profile.webrtc = 'real';
+    }
+
+    const profilesDir = path.join(storageRoot, 'profiles');
+    fs.mkdirSync(profilesDir, { recursive: true });
+    const baseName = `fb-filter-${crypto.randomBytes(3).toString('hex')}`;
+    sessionName = baseName;
+    profile.name = sessionName;
+    profile.folder = 'General';
+    profile.createdAt = new Date().toISOString();
+    numberNewProfile(profile, profilesDir);
+    activeCreatorProfiles.add(sessionName);
+    fs.writeFileSync(path.join(profilesDir, sessionName + '.json'), JSON.stringify(profile, null, 2));
+
+    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: false });
+    log(`🌐 Launching Filter Guest Chrome${tileBounds ? ` [${tileBounds.width}x${tileBounds.height}]` : ''} → ${FB_FILTER_REG_URL}`);
+    await startProfile(sessionName, tileBounds
+      ? {
+          startMaximized: false,
+          ephemeralDebugPort: true,
+          windowOverride: { width: tileBounds.width, height: tileBounds.height },
+          windowPosition: { x: tileBounds.x, y: tileBounds.y },
+          openUrl: FB_FILTER_REG_URL
+        }
+      : { startMaximized: true, openUrl: FB_FILTER_REG_URL }
+    );
+
+    const session = getSession(sessionName);
+    if (!session || !session.cdpPort) throw new Error('Filter browser failed to expose CDP port.');
+    connection = await connectOverCDP(session.cdpPort);
+    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
+    await page.session?.send('Page.enable', {}, 3000).catch(() => {});
+    await page.forceActive().catch(() => {});
+
+    const ready = await waitForFilterPhoneInput(30000);
+    if (!ready || ready.rateLimited) {
+      return false;
+    }
+    checkedInBrowser = 0;
+    needsPageReload = false;
+    needsBrowserRestart = false;
+    return true;
+  };
+
+  try {
+    while (!job.stopRequested && !job.controller.signal.aborted) {
+      await waitIfPaused(job);
+      if (job.stopRequested || job.controller.signal.aborted) break;
+
+      const item = nextItemFn();
+      if (!item) break;
+
+      item.state = 'running';
+      const cleanPhone = String(item.phone || '').trim();
+      const cleanNum = cleanPhone.replace(/^\+/, '');
+      const pair = item.otp ? `${cleanNum}|${item.otp}` : cleanNum;
+      item.femaleName = 'Filter Check';
+      item.profileName = sessionName || '';
+
+      let resolvedOutcome = false;
+      for (let attempt = 0; attempt < 2 && !resolvedOutcome; attempt++) {
+        if (job.stopRequested || job.controller.signal.aborted) break;
+
+        if (!page || !page.isOpen() || needsBrowserRestart) {
+          const opened = await openFreshFilterBrowser().catch(() => false);
+          if (!opened) {
+            needsBrowserRestart = true;
+            continue;
+          }
+          item.profileName = sessionName || '';
+        } else if (needsPageReload || checkedInBrowser >= 10) {
+          await page.evaluate('try { window.onbeforeunload = null; } catch {}').catch(() => {});
+          await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+          const ready = await waitForFilterPhoneInput(18000);
+          if (!ready || ready.rateLimited) {
+            needsBrowserRestart = true;
+            continue;
+          }
+          checkedInBrowser = 0;
+          needsPageReload = false;
+        }
+
+        const phoneLoc = await locateInputByMeta(page, {
+          tag: 'filter-phone',
+          preferredSelectors: ['input[name="reg_email__"]', 'input[type="tel"]'],
+          metaKeywords: ['mobile number or email', 'mobile number', 'phone number'],
+          excludeTags: ['first', 'last', 'password'],
+          allowPassword: false
+        });
+        if (!phoneLoc || !phoneLoc.found) {
+          needsBrowserRestart = true;
+          continue;
+        }
+
+        // Focus phone input, clear previous value cleanly, and type/paste number
+        await page.mouseMove(phoneLoc.x, phoneLoc.y);
+        await page.waitForTimeout(80);
+        await page.mouseClick(phoneLoc.x, phoneLoc.y);
+        await page.waitForTimeout(100);
+        await page.evaluate(`(() => {
+          const el = document.querySelector('[data-fc-target="filter-phone"]') || document.querySelector('input[name="reg_email__"]');
+          if (!el) return;
+          el.focus();
+          if (el.value) {
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(el, '');
+            else el.value = '';
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+        })()`).catch(() => {});
+        await page.waitForTimeout(80);
+        await page.keyboardType(cleanPhone, 22);
+        await page.waitForTimeout(150);
+
+        // Verify value stuck; fallback direct React setter if keyboard skipped
+        const typedVal = await page.evaluate(`document.querySelector('[data-fc-target="filter-phone"]')?.value || ''`).catch(() => '');
+        if (String(typedVal).trim() !== cleanPhone) {
+          await page.evaluate(`((v) => {
+            const el = document.querySelector('[data-fc-target="filter-phone"]') || document.querySelector('input[name="reg_email__"]');
+            if (!el) return;
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+            if (setter) setter.call(el, v);
+            else el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          })(${JSON.stringify(cleanPhone)})`).catch(() => {});
+        }
+
+        // Click outside empty whitespace (blur trigger so Facebook runs live phone check)
+        const outsidePt = await page.evaluate(`(() => {
+          const vw = window.innerWidth, vh = window.innerHeight;
+          const candidates = [
+            [Math.max(16, Math.round(vw * 0.08)), Math.round(vh * 0.35)],
+            [Math.min(vw - 20, Math.round(vw * 0.92)), Math.round(vh * 0.35)],
+            [Math.round(vw * 0.5), 40]
+          ];
+          for (const [cx, cy] of candidates) {
+            const hit = document.elementFromPoint(cx, cy);
+            if (hit && !hit.closest('a, button, input, select, label, [role="button"]')) {
+              return { x: cx, y: cy };
+            }
+          }
+          const h1 = document.querySelector('h1, h2');
+          if (h1) {
+            const r = h1.getBoundingClientRect();
+            if (r.width > 10 && r.height > 10) return { x: r.left + 8, y: r.top + r.height / 2 };
+          }
+          return { x: 24, y: 200 };
+        })()`).catch(() => ({ x: 24, y: 200 }));
+
+        await page.mouseMove(outsidePt.x, outsidePt.y);
+        await page.waitForTimeout(60);
+        await page.mouseClick(outsidePt.x, outsidePt.y);
+        await page.evaluate(`(() => {
+          const el = document.querySelector('[data-fc-target="filter-phone"]') || document.querySelector('input[name="reg_email__"]');
+          if (el && document.activeElement === el) el.blur();
+          if (el) el.dispatchEvent(new Event('blur', { bubbles: true }));
+        })()`).catch(() => {});
+
+        // Poll Facebook blur validation (up to 2.8s normal, +1.2s if busy spinner active)
+        let checkDeadline = Date.now() + 2800;
+        let extendedForBusy = false;
+        let finalCheckState = null;
+        while (Date.now() < checkDeadline) {
+          checkDeadline += await waitIfPaused(job);
+          if (job.stopRequested || job.controller.signal.aborted) break;
+          await page.waitForTimeout(350);
+          const st = await inspectRegPhoneValidation(page);
+          finalCheckState = st;
+          if (st.isRateLimited || st.isBlocked) break;
+          if (st.hasRedError) break;
+          if (st.isBusy && !extendedForBusy) {
+            extendedForBusy = true;
+            checkDeadline += 1200;
+          }
+        }
+
+        if (job.stopRequested || job.controller.signal.aborted) {
+          item.state = 'cancelled';
+          item.error = 'Cancelled during filter check.';
+          break;
+        }
+
+        if (finalCheckState && (finalCheckState.isRateLimited || finalCheckState.isBlocked)) {
+          log(`⚠️ Rate-limit/block while checking ${pair} — rotating fresh Guest browser...`);
+          needsBrowserRestart = true;
+          continue;
+        }
+
+        checkedInBrowser++;
+        if (finalCheckState && finalCheckState.hasRedError) {
+          const reason = finalCheckState.reason || 'Phone number rejected / highlighted red on facebook.com/reg/.';
+          item.state = 'failed';
+          item.failStage = 'Failed Number';
+          item.failReason = reason;
+          item.error = reason;
+          job.failed++;
+          needsPageReload = true; // Reload so red validation never leaks to next number
+
+          const savedRep = saveCreatorReportEntry({
+            number: cleanNum,
+            otp: item.otp,
+            femaleName: 'Filter Check',
+            profileName: sessionName || '',
+            uid: '',
+            status: 'failed',
+            category: 'number_problem',
+            stage: 'Failed Number',
+            reason
+          });
+          let sheetNote = '';
+          if (sheetUrl && sheetUrl.trim()) {
+            const syncRes = await pushReportToLiveSheet(sheetUrl, savedRep);
+            sheetNote = syncRes.ok ? ` → Sheet "${syncRes.tab || 'Failed Number'}"` : ` (Sheet err: ${syncRes.message})`;
+          }
+          log(`❌ [Failed Number] ${pair} — ${reason}${sheetNote}`);
+          resolvedOutcome = true;
+        } else {
+          const reason = 'Verified clean on facebook.com/reg/?entry_point=login (no red alert).';
+          item.state = 'completed';
+          item.failStage = 'Valid Number';
+          item.failReason = reason;
+          item.sheetSynced = false;
+          job.completed++;
+
+          const savedRep = saveCreatorReportEntry({
+            number: cleanNum,
+            otp: item.otp,
+            femaleName: 'Filter Check',
+            profileName: sessionName || '',
+            uid: '',
+            status: 'valid',
+            category: 'valid_number',
+            stage: 'Valid Number',
+            reason
+          });
+          let sheetNote = '';
+          if (sheetUrl && sheetUrl.trim()) {
+            const syncRes = await pushReportToLiveSheet(sheetUrl, savedRep);
+            if (syncRes.ok) item.sheetSynced = true;
+            sheetNote = syncRes.ok ? ` → Sheet "${syncRes.tab || 'Valid Number'}"` : ` (Sheet err: ${syncRes.message})`;
+          }
+          log(`✅ [Valid Number] ${pair}${sheetNote}`);
+          resolvedOutcome = true;
+        }
+      }
+
+      if (!resolvedOutcome && item.state === 'running') {
+        const reason = 'Filter browser hit rate-limit/network block twice.';
+        item.state = 'failed';
+        item.failStage = 'Failed Number';
+        item.failReason = reason;
+        item.error = reason;
+        job.failed++;
+        const savedRep = saveCreatorReportEntry({
+          number: cleanNum,
+          otp: item.otp,
+          femaleName: 'Filter Check',
+          profileName: sessionName || '',
+          uid: '',
+          status: 'failed',
+          category: 'number_problem',
+          stage: 'Failed Number',
+          reason
+        });
+        if (sheetUrl && sheetUrl.trim()) {
+          await pushReportToLiveSheet(sheetUrl, savedRep).catch(() => {});
+        }
+        log(`❌ [Failed Number] ${pair} — ${reason}`);
+      }
+    }
+  } finally {
+    await cleanupSlotBrowser();
+  }
+}
+
 async function waitIfPaused(job) {
   if (!job || !job.paused) return 0;
   if (job.stopRequested || job.controller?.signal?.aborted) return 0;
@@ -3739,54 +4198,75 @@ async function executeFbCreatorJob(job) {
     const limit = Math.min(job.parallel, items.length);
     let cursor = 0;
 
-    logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
-
-    const worker = async (slotIndex) => {
-      // Stagger parallel startups slightly so multiple browsers don't stampede /reg/ at the exact same ms
-      if (slotIndex > 0) {
-        const staggerMs = slotIndex * 1600 + Math.floor(Math.random() * 500);
-        await new Promise(r => setTimeout(r, staggerMs));
-      }
-      while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
-        await waitIfPaused(job);
-        if (job.stopRequested || job.controller.signal.aborted) break;
-        const current = items[cursor++];
-        if (!current) break;
-        const maxPreOtpRetries = 1;
-        for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
-          await waitIfPaused(job);
-          if (job.stopRequested || job.controller.signal.aborted) {
-            if (ipAttempt > 0) {
-              current.state = 'cancelled';
-              current.error = 'Cancelled before fresh-browser retry.';
-            }
-            break;
+    if (job.payload?.filterOnlyMode === true) {
+      logJob(job, `🔍 Filter Mode Active: Checking ${items.length} number(s) across ${limit} parallel browser(s) on ${FB_FILTER_REG_URL}...`);
+      const nextFilterItem = () => {
+        if (job.stopRequested || job.controller.signal.aborted || cursor >= items.length) return null;
+        return items[cursor++] || null;
+      };
+      await Promise.all(
+        Array.from({ length: limit }, async (_, slotIdx) => {
+          if (slotIdx > 0) {
+            await new Promise(r => setTimeout(r, slotIdx * 1200 + Math.floor(Math.random() * 400)));
           }
-          if (ipAttempt > 0) {
-            current.state = 'queued';
-            current.profileName = null;
-            current.uid = null;
-            current.failStage = null;
-            current.failReason = null;
-            current.error = null;
-            await new Promise(r => setTimeout(r, 900));
-          }
-          const outcome = await runSingleAccountItem(job, current, parsedProxy, {
-            slotIndex,
+          await runFilterWorkerSlot(job, parsedProxy, {
+            slotIndex: slotIdx,
             parallelSlots: limit,
             stickySessionsEnabled,
-            allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
-            preOtpRetryCount: ipAttempt,
-            maxPreOtpRetries
+            nextItemFn: nextFilterItem
           });
-          if (outcome !== 'fresh_retry_rate_limit') {
-            break;
+        })
+      );
+    } else {
+      logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
+
+      const worker = async (slotIndex) => {
+        // Stagger parallel startups slightly so multiple browsers don't stampede /reg/ at the exact same ms
+        if (slotIndex > 0) {
+          const staggerMs = slotIndex * 1600 + Math.floor(Math.random() * 500);
+          await new Promise(r => setTimeout(r, staggerMs));
+        }
+        while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
+          await waitIfPaused(job);
+          if (job.stopRequested || job.controller.signal.aborted) break;
+          const current = items[cursor++];
+          if (!current) break;
+          const maxPreOtpRetries = 1;
+          for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+            await waitIfPaused(job);
+            if (job.stopRequested || job.controller.signal.aborted) {
+              if (ipAttempt > 0) {
+                current.state = 'cancelled';
+                current.error = 'Cancelled before fresh-browser retry.';
+              }
+              break;
+            }
+            if (ipAttempt > 0) {
+              current.state = 'queued';
+              current.profileName = null;
+              current.uid = null;
+              current.failStage = null;
+              current.failReason = null;
+              current.error = null;
+              await new Promise(r => setTimeout(r, 900));
+            }
+            const outcome = await runSingleAccountItem(job, current, parsedProxy, {
+              slotIndex,
+              parallelSlots: limit,
+              stickySessionsEnabled,
+              allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
+              preOtpRetryCount: ipAttempt,
+              maxPreOtpRetries
+            });
+            if (outcome !== 'fresh_retry_rate_limit') {
+              break;
+            }
           }
         }
-      }
-    };
+      };
 
-    await Promise.all(Array.from({ length: limit }, (_, slotIdx) => worker(slotIdx)));
+      await Promise.all(Array.from({ length: limit }, (_, slotIdx) => worker(slotIdx)));
+    }
 
     if (job.controller.signal.aborted) {
       job.state = 'cancelled';

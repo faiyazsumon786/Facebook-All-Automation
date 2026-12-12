@@ -1791,6 +1791,10 @@ if (window.fsApp?.integratedTitleBar) {
             <input type="checkbox" id="fc-auto-filter" checked>
             <span>Auto-filter Invalid, Duplicate &amp; Failed numbers on Paste</span>
           </label>
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-size:11.5px;color:#38bdf8;font-weight:600;flex-basis:100%;">
+            <input type="checkbox" id="fc-filter-only-mode">
+            <span>🔍 Live Number Filter Mode Only (<code>facebook.com/reg/?entry_point=login</code> — Valid → Sheet "Valid Number" | Red Alert → "Failed Number")</span>
+          </label>
         </div>
 
         <div id="fc-cred-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
@@ -1938,6 +1942,7 @@ if (window.fsApp?.integratedTitleBar) {
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <select id="fc-report-filter" style="width:auto;padding:4px 8px;font-size:11.5px;">
               <option value="all" selected>All</option>
+              <option value="valid_number">🟢 Valid Numbers Only</option>
               <option value="checkpoint">⛔ Checkpoint Only</option>
               <option value="number_problem">📵 Number Problem Only</option>
               <option value="failed">❌ Failed / Issues Only</option>

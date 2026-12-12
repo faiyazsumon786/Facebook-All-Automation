@@ -325,10 +325,12 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
 
   const checkpoints = [];
   const failedNumbers = [];
+  const validNumbers = [];
 
   for (const r of (reports || [])) {
     const cat = classifyCreatorReport(r);
     if (cat === 'checkpoint') checkpoints.push(r);
+    else if (cat === 'valid_number') validNumbers.push(r);
     else if (cat !== 'success') failedNumbers.push(r);
   }
 
@@ -424,6 +426,12 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
       headerStyle: 11,
       columns: reportColumns,
       rows: failedNumbers.map(r => mapReportRow(r, 'Failed Number'))
+    },
+    {
+      name: 'Valid Number',
+      headerStyle: 1,
+      columns: reportColumns,
+      rows: validNumbers.map(r => mapReportRow(r, 'Valid Number'))
     }
   ]);
 }

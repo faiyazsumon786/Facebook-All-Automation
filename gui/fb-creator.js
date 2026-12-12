@@ -15,6 +15,7 @@
     phoneOtpList: 'reels-fc-phone-otp-list',
     autoPlus: 'reels-fc-auto-plus',
     autoFilter: 'reels-fc-auto-filter',
+    filterOnlyMode: 'reels-fc-filter-only-mode',
     parallel: 'reels-fc-parallel',
     auto2fa: 'reels-fc-auto-2fa',
     creatorMode: 'reels-fc-creator-mode',
@@ -288,15 +289,19 @@
     const missingPlusWarn = (!autoPlus && accounts.some(a => /^\d{11,15}$/.test(a.phone)))
       ? `<div style="margin-top:4px;color:#f59e0b;font-size:11.5px;">⚠️ <code>+</code> prefix বন্ধ আছে — কিছু নাম্বার Reject হলে <b>Auto-add +</b> চালু করে দেখুন।</div>`
       : '';
+    const filterModeOn = $('fc-filter-only-mode')?.checked === true;
+    const filterModeBadge = filterModeOn
+      ? `<div style="margin-top:4px;color:#38bdf8;font-size:11.5px;">🔍 <b>Live Number Filter Mode ON:</b> শুধুমাত্র নাম্বার চেক হবে (Valid → Google Sheet <b>Valid Number</b> | Red Alert → <b>Failed Number</b>)</div>`
+      : '';
 
     if (!accounts.length) {
-      previewEl.innerHTML = `📋 Remaining: <i>0 lines (will open 1 blank browser)</i>${usedBadge} &nbsp;·&nbsp; ${passText}${filterNote}`;
+      previewEl.innerHTML = `📋 Remaining: <i>0 lines (will open 1 blank browser)</i>${usedBadge} &nbsp;·&nbsp; ${passText}${filterNote}${filterModeBadge}`;
       return;
     }
 
     const first = accounts[0];
     const otpCount = accounts.filter(a => a.otp).length;
-    previewEl.innerHTML = `📋 Remaining: <b>${accounts.length}</b> (<b>${otpCount}</b> with OTP)${usedBadge} · Next: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}${filterNote}${missingPlusWarn}`;
+    previewEl.innerHTML = `📋 Remaining: <b>${accounts.length}</b> (<b>${otpCount}</b> with OTP)${usedBadge} · Next: 📱 <b style="color:#34d399;">${escapeHtml(first.phone)}</b>${first.otp ? ` · 🔑 <b style="color:#fbbf24;">${escapeHtml(first.otp)}</b>` : ''} &nbsp;·&nbsp; ${passText}${filterNote}${missingPlusWarn}${filterModeBadge}`;
   }
 
   let proxyGeoCache = { key: '', status: '', data: null };
@@ -521,6 +526,11 @@
         $('fc-auto-filter').checked = savedAutoFilter === 'true';
       }
 
+      const savedFilterOnly = localStorage.getItem(STORAGE_KEYS.filterOnlyMode);
+      if ($('fc-filter-only-mode') && savedFilterOnly !== null) {
+        $('fc-filter-only-mode').checked = savedFilterOnly === 'true';
+      }
+
       const savedList = localStorage.getItem(STORAGE_KEYS.phoneOtpList);
       if ($('fc-phone-otp-list') && savedList !== null) {
         $('fc-phone-otp-list').value = savedList;
@@ -674,7 +684,13 @@
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
     const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
+    const filterOnlyMode = $('fc-filter-only-mode')?.checked === true;
 
+    if (filterOnlyMode && !accounts.length) {
+      if (window.toast) window.toast('⚠️ Live Number Filter Mode-এ চালানোর জন্য অন্তত ১টি নাম্বার দিন!', true);
+      $('fc-phone-otp-list')?.focus();
+      return;
+    }
     if (rawListBefore.trim() && !accounts.length) {
       if (window.toast) window.toast('⚠️ ফিল্টারের পর কোনো ভ্যালিড/নতুন নাম্বার বাকি নেই! পুরনো নাম্বার রি-ট্রাই করতে চাইলে Report Clear করুন।', true);
       $('fc-phone-otp-list')?.focus();
@@ -695,7 +711,9 @@
     const cancelBtn = $('btn-cancel-fb-creator');
     if (startBtn) {
       startBtn.disabled = true;
-      startBtn.textContent = `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
+      startBtn.textContent = filterOnlyMode
+        ? `Filtering (${accounts.length} number${accounts.length > 1 ? 's' : ''})...`
+        : `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
     }
     if (pauseBtn) {
       isJobPaused = false;
@@ -714,7 +732,9 @@
     lastPolledLogCount = 0;
     if ($('fc-live-logs')) $('fc-live-logs').innerHTML = '';
     setStatusBadge('Running', 'running');
-    appendLog(`[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile · iPhone' : platform} | Parallel: ${parallel}]...`);
+    appendLog(filterOnlyMode
+      ? `[System] Starting Live Number Filter Mode for ${accounts.length} number(s) [Parallel: ${parallel}] → facebook.com/reg/?entry_point=login...`
+      : `[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile' : platform} | Parallel: ${parallel}]...`);
 
     try {
       const payload = {
@@ -723,6 +743,7 @@
         autoStickySession: $('fc-sticky-session')?.checked !== false,
         platform,
         limitedMode,
+        filterOnlyMode,
         alwaysRandomUa,
         customUserAgent: $('fc-ua-preview')?.value || '',
         folder,
@@ -759,7 +780,9 @@
     } catch (err) {
       if (startBtn) {
         startBtn.disabled = false;
-        startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+        startBtn.textContent = $('fc-filter-only-mode')?.checked === true
+          ? '🔍 Launch Live Number Filter'
+          : '🚀 Launch Chrome & Create FB Account';
       }
       pauseBtn?.classList.add('hidden');
       cancelBtn?.classList.add('hidden');
@@ -900,7 +923,9 @@
           const cancelBtn = $('btn-cancel-fb-creator');
           if (startBtn) {
             startBtn.disabled = false;
-            startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+            startBtn.textContent = $('fc-filter-only-mode')?.checked === true
+              ? '🔍 Launch Live Number Filter'
+              : '🚀 Launch Chrome & Create FB Account';
           }
           if (pauseBtn) {
             pauseBtn.disabled = false;
@@ -1200,8 +1225,12 @@
     } catch {}
   }
 
+  function isValidNumberReport(r) {
+    return Boolean(r && (r.status === 'valid' || r.category === 'valid_number'));
+  }
+
   function isCheckpointReport(r) {
-    if (!r || r.status === 'success') return false;
+    if (!r || r.status === 'success' || isValidNumberReport(r)) return false;
     if (r.category) return r.category === 'checkpoint';
     const text = `${r.stage || ''} ${r.reason || ''}`.toLowerCase();
     return text.includes('checkpoint') ||
@@ -1213,7 +1242,7 @@
   }
 
   function isNumberProblemReport(r) {
-    if (!r || r.status === 'success') return false;
+    if (!r || r.status === 'success' || isValidNumberReport(r)) return false;
     if (r.category) return r.category === 'number_problem';
     if (isCheckpointReport(r)) return false;
     const stage = String(r.stage || '').toLowerCase();
@@ -1242,6 +1271,9 @@
 
   function getFilteredReports() {
     const filter = $('fc-report-filter')?.value || 'all';
+    if (filter === 'valid_number') {
+      return cachedReports.filter(isValidNumberReport);
+    }
     if (filter === 'checkpoint') {
       return cachedReports.filter(isCheckpointReport);
     }
@@ -1249,7 +1281,7 @@
       return cachedReports.filter(isNumberProblemReport);
     }
     if (filter === 'failed') {
-      return cachedReports.filter(r => r.status !== 'success');
+      return cachedReports.filter(r => r.status !== 'success' && !isValidNumberReport(r));
     }
     if (filter === 'success') {
       return cachedReports.filter(r => r.status === 'success');
@@ -1264,6 +1296,7 @@
 
     const total = cachedReports.length;
     const okCount = cachedReports.filter(r => r.status === 'success').length;
+    const validCount = cachedReports.filter(isValidNumberReport).length;
     const cpCount = cachedReports.filter(isCheckpointReport).length;
     const numProbCount = cachedReports.filter(isNumberProblemReport).length;
     const failCount = cachedReports.filter(r => r.status === 'failed' || r.status === 'cancelled').length;
@@ -1278,6 +1311,7 @@
       summaryEl.innerHTML = [
         pill('all', `Total: <b>${total}</b>`, '#e2e8f0'),
         pill('success', `✅ Success: ${okCount}`, '#4ade80'),
+        pill('valid_number', `🟢 Valid: ${validCount}`, '#38bdf8'),
         pill('checkpoint', `⛔ Checkpoint: ${cpCount}`, '#fb923c'),
         pill('number_problem', `📵 Number Prob: ${numProbCount}`, '#fbbf24'),
         pill('failed', `❌ Failed: ${failCount}`, '#f87171')
@@ -1291,15 +1325,16 @@
     }
 
     listEl.innerHTML = visible.map(r => {
+      const isValidRep = isValidNumberReport(r);
       const badgeColor = r.status === 'success'
         ? '#4ade80'
-        : (r.status === 'partial' ? '#fbbf24' : '#f87171');
+        : (isValidRep ? '#38bdf8' : (r.status === 'partial' ? '#fbbf24' : '#f87171'));
       const badgeBg = r.status === 'success'
         ? 'rgba(16,185,129,0.14)'
-        : (r.status === 'partial' ? 'rgba(245,158,11,0.14)' : 'rgba(244,63,94,0.14)');
+        : (isValidRep ? 'rgba(56,189,248,0.14)' : (r.status === 'partial' ? 'rgba(245,158,11,0.14)' : 'rgba(244,63,94,0.14)'));
       const badgeLabel = r.status === 'success'
         ? '✅ Success'
-        : (r.status === 'partial' ? '⚠️ Partial' : (r.status === 'cancelled' ? '⏹️ Cancelled' : '❌ Failed'));
+        : (isValidRep ? '🟢 Valid' : (r.status === 'partial' ? '⚠️ Partial' : (r.status === 'cancelled' ? '⏹️ Cancelled' : '❌ Failed')));
 
       return `<div style="padding:7px 8px;border-bottom:1px solid rgba(255,255,255,0.06);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px;flex-wrap:wrap;">
@@ -1311,7 +1346,7 @@
           </div>
           <span style="background:${badgeBg};color:${badgeColor};padding:1px 7px;border-radius:5px;font-weight:600;font-size:10.5px;">${badgeLabel}</span>
         </div>
-        <div style="color:${r.status === 'success' ? '#94a3b8' : '#fca5a5'};font-size:11px;">
+        <div style="color:${(r.status === 'success' || isValidRep) ? '#94a3b8' : '#fca5a5'};font-size:11px;">
           ${r.stage ? `<b>[${escapeHtml(r.stage)}]</b> ` : ''}${escapeHtml(r.reason || '—')}
         </div>
         <div style="color:#64748b;font-size:10px;margin-top:2px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -1522,6 +1557,21 @@
         try { localStorage.setItem(STORAGE_KEYS.autoFilter, e.target.checked); } catch {}
       });
 
+      const syncFilterOnlyBtnLabel = () => {
+        const startBtn = $('btn-start-fb-creator');
+        if (startBtn && !activeJobId) {
+          startBtn.textContent = $('fc-filter-only-mode')?.checked === true
+            ? '🔍 Launch Live Number Filter'
+            : '🚀 Launch Chrome & Create FB Account';
+        }
+        updateCredPreview();
+      };
+      $('fc-filter-only-mode')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.filterOnlyMode, e.target.checked); } catch {}
+        syncFilterOnlyBtnLabel();
+      });
+      syncFilterOnlyBtnLabel();
+
       $('fc-parallel-less')?.addEventListener('click', () => updateParallel(Number($('fc-parallel')?.value || 1) - 1));
       $('fc-parallel-more')?.addEventListener('click', () => updateParallel(Number($('fc-parallel')?.value || 1) + 1));
       $('fc-parallel')?.addEventListener('change', (e) => updateParallel(e.target.value));
@@ -1722,7 +1772,9 @@
       const cancelBtn = $('btn-cancel-fb-creator');
       if (startBtn) {
         startBtn.disabled = false;
-        startBtn.textContent = '🚀 Launch Chrome & Create FB Account';
+        startBtn.textContent = $('fc-filter-only-mode')?.checked === true
+          ? '🔍 Launch Live Number Filter'
+          : '🚀 Launch Chrome & Create FB Account';
       }
       if (cancelBtn) {
         cancelBtn.disabled = false;

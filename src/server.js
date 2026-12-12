@@ -722,6 +722,7 @@ async function handleApi(req, res, url) {
           autoStickySession: body.autoStickySession !== false,
           platform: body.platform || 'Windows',
           limitedMode: body.limitedMode === true,
+          filterOnlyMode: body.filterOnlyMode === true,
           alwaysRandomUa: body.alwaysRandomUa !== false,
           customUserAgent: body.customUserAgent || '',
           folder: body.folder || 'General',
