@@ -3,9 +3,85 @@ const path = require('path');
 const { storageRoot } = require('./storage');
 
 const DATA_DIR = path.join(storageRoot, 'data');
+const PROFILES_DIR = path.join(storageRoot, 'profiles');
 const LOCAL_CSV = path.join(DATA_DIR, 'created-accounts.csv');
 const LOCAL_JSON = path.join(DATA_DIR, 'created-accounts.json');
 const REPORTS_JSON = path.join(DATA_DIR, 'fb-creator-reports.json');
+const SHEET_CONFIG_JSON = path.join(DATA_DIR, 'sheet-config.json');
+
+function writeJsonAtomic(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2), 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function loadSheetUrl() {
+  try {
+    if (!fs.existsSync(SHEET_CONFIG_JSON)) return '';
+    const parsed = JSON.parse(fs.readFileSync(SHEET_CONFIG_JSON, 'utf8'));
+    const url = String(parsed?.sheetUrl || '').trim();
+    return /^https?:\/\//i.test(url) ? url : '';
+  } catch {
+    return '';
+  }
+}
+
+function saveSheetUrl(sheetUrl) {
+  const url = String(sheetUrl || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return false;
+  try {
+    const existing = loadSheetUrl();
+    if (existing === url) return true;
+    writeJsonAtomic(SHEET_CONFIG_JSON, { sheetUrl: url, updatedAt: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isTransientSheetNetworkError(msg) {
+  const lower = String(msg || '').toLowerCase();
+  if (!lower) return true;
+  if (/not bound to|who has access|invalid live sheet url|not found:\s*do(post|get)/i.test(lower)) {
+    return false;
+  }
+  return /(fetch failed|network|timeout|timed out|abort|etimedout|econn|enotfound|eai_again|socket|429|500|502|503|504|lock|too many times|service invoked)/i.test(lower);
+}
+
+function updateProfileSheetStatus(profileName, uid, statusObj) {
+  try {
+    if (!fs.existsSync(PROFILES_DIR)) return false;
+    const cleanName = String(profileName || '').trim();
+    const cleanUid = String(uid || '').trim();
+    let targetFile = cleanName ? path.join(PROFILES_DIR, `${cleanName}.json`) : '';
+    if (!targetFile || !fs.existsSync(targetFile)) {
+      if (!cleanUid) return false;
+      const files = fs.readdirSync(PROFILES_DIR).filter(f => f.endsWith('.json'));
+      for (const f of files) {
+        try {
+          const p = JSON.parse(fs.readFileSync(path.join(PROFILES_DIR, f), 'utf8'));
+          if (String(p?.uid || '').trim() === cleanUid) {
+            targetFile = path.join(PROFILES_DIR, f);
+            break;
+          }
+        } catch {}
+      }
+    }
+    if (!targetFile || !fs.existsSync(targetFile)) return false;
+    const profile = JSON.parse(fs.readFileSync(targetFile, 'utf8'));
+    profile.sheetSync = {
+      status: statusObj?.status || 'none',
+      tab: statusObj?.tab || profile.sheetSync?.tab || '',
+      error: statusObj?.error || '',
+      updatedAt: statusObj?.updatedAt || Date.now()
+    };
+    writeJsonAtomic(targetFile, profile);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
   try {
@@ -363,7 +439,7 @@ function writeAccountsCsvFromList(list) {
   fs.writeFileSync(LOCAL_CSV, csvLines.join('\r\n') + '\r\n', 'utf8');
 }
 
-function markLocalAccountSynced(record) {
+function markLocalAccountSynced(record, tab = '') {
   try {
     if (!fs.existsSync(LOCAL_JSON)) return;
     const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
@@ -373,13 +449,36 @@ function markLocalAccountSynced(record) {
     let changed = false;
     for (const item of list) {
       if ((recUid && String(item?.uid || '').trim() === recUid) || (recProf && String(item?.profileName || '').trim() === recProf)) {
-        if (!item.sheetSynced) {
+        if (!item.sheetSynced || item.lastSheetError) {
           item.sheetSynced = true;
+          item.sheetTab = tab || item.sheetTab || '';
+          item.lastSheetError = '';
+          item.lastAttemptAt = Date.now();
           changed = true;
         }
       }
     }
-    if (changed) fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
+    if (changed) writeJsonAtomic(LOCAL_JSON, list);
+  } catch {}
+}
+
+function markLocalAccountSyncFailed(record, errorMsg = '') {
+  try {
+    if (!fs.existsSync(LOCAL_JSON)) return;
+    const list = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+    if (!Array.isArray(list)) return;
+    const recUid = String(record.uid || '').trim();
+    const recProf = String(record.profileName || '').trim();
+    let changed = false;
+    for (const item of list) {
+      if ((recUid && String(item?.uid || '').trim() === recUid) || (recProf && String(item?.profileName || '').trim() === recProf)) {
+        item.sheetSynced = false;
+        item.lastSheetError = String(errorMsg || 'Sync failed').slice(0, 220);
+        item.lastAttemptAt = Date.now();
+        changed = true;
+      }
+    }
+    if (changed) writeJsonAtomic(LOCAL_JSON, list);
   } catch {}
 }
 
@@ -427,9 +526,9 @@ function saveAccountLocally(record) {
       sheetSynced: unchanged ? !!prev.sheetSynced : false
     };
   } else {
-    list.push(rowObj);
+    list.push({ ...rowObj, sheetSynced: false });
   }
-  fs.writeFileSync(LOCAL_JSON, JSON.stringify(list, null, 2), 'utf8');
+  writeJsonAtomic(LOCAL_JSON, list);
   writeAccountsCsvFromList(list);
 
   return { csvPath: LOCAL_CSV, jsonPath: LOCAL_JSON, record: rowObj };
@@ -476,6 +575,7 @@ async function pushToLiveSheet(webhookUrl, record) {
   if (!/^https?:\/\//i.test(url)) {
     return { ok: false, message: 'Invalid Live Sheet URL (must start with https://)' };
   }
+  saveSheetUrl(url);
 
   const twoFaVal = String(record.twoFactor || '').trim();
   const modeVal = record.mode || ((!twoFaVal || twoFaVal.toUpperCase() === 'N/A') ? 'no_2fa' : 'with_2fa');
@@ -503,21 +603,43 @@ async function pushToLiveSheet(webhookUrl, record) {
     const text = await res.text().catch(() => '');
     const check = parseAppsScriptResponse(res, text);
     if (!check.ok) {
-      return { ok: false, message: check.message };
+      const errMsg = check.message || 'Apps Script error';
+      markLocalAccountSyncFailed(record, errMsg);
+      updateProfileSheetStatus(record.profileName, record.uid, {
+        status: isTransientSheetNetworkError(errMsg) ? 'pending' : 'failed',
+        error: errMsg,
+        updatedAt: Date.now()
+      });
+      return { ok: false, message: errMsg };
     }
 
-    // Mark matching local record as synced by re-reading fresh file so parallel threads never overwrite each other
-    markLocalAccountSynced(record);
-
     const defaultTab = modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID';
+    const targetTab = check.parsed?.tab || defaultTab;
+
+    // Mark matching local record & profile as synced
+    markLocalAccountSynced(record, targetTab);
+    updateProfileSheetStatus(record.profileName, record.uid, {
+      status: 'synced',
+      tab: targetTab,
+      error: '',
+      updatedAt: Date.now()
+    });
+
     return {
       ok: true,
-      tab: check.parsed?.tab || defaultTab,
+      tab: targetTab,
       row: check.parsed?.row || null,
-      message: `Saved to Live Google Sheet (${check.parsed?.tab || defaultTab})`
+      message: `Saved to Live Google Sheet (${targetTab})`
     };
   } catch (err) {
-    return { ok: false, message: err.message || 'Network error while syncing sheet' };
+    const errMsg = err.message || 'Network error while syncing sheet';
+    markLocalAccountSyncFailed(record, errMsg);
+    updateProfileSheetStatus(record.profileName, record.uid, {
+      status: isTransientSheetNetworkError(errMsg) ? 'pending' : 'failed',
+      error: errMsg,
+      updatedAt: Date.now()
+    });
+    return { ok: false, message: errMsg };
   }
 }
 
@@ -526,6 +648,7 @@ async function testSheetWebhook(webhookUrl) {
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error('Please enter a valid Apps Script Web App URL (https://script.google.com/...)');
   }
+  saveSheetUrl(url);
   const res = await fetch(url, {
     method: 'GET',
     redirect: 'follow',
@@ -651,11 +774,12 @@ async function pushReportToLiveSheet(webhookUrl, entry) {
   }
 }
 
-async function syncLocalAccountsToSheet(webhookUrl) {
-  const url = String(webhookUrl || '').trim();
+async function syncLocalAccountsToSheet(webhookUrl, { accountsOnly = false, stopOnNetworkError = false } = {}) {
+  const url = String(webhookUrl || loadSheetUrl() || '').trim();
   if (!url || !/^https?:\/\//i.test(url)) {
     throw new Error('Please enter a valid Apps Script Web App URL first.');
   }
+  saveSheetUrl(url);
 
   let list = [];
   if (fs.existsSync(LOCAL_JSON)) {
@@ -663,7 +787,8 @@ async function syncLocalAccountsToSheet(webhookUrl) {
       const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
       if (Array.isArray(parsed)) list = parsed;
     } catch (err) {
-      throw new Error('Failed to read local created-accounts.json: ' + err.message);
+      if (!accountsOnly) throw new Error('Failed to read local created-accounts.json: ' + err.message);
+      list = [];
     }
   }
 
@@ -679,12 +804,30 @@ async function syncLocalAccountsToSheet(webhookUrl) {
     }
     const res = await pushToLiveSheet(url, item);
     if (res.ok) {
-      markLocalAccountSynced(item);
       synced++;
     } else {
       failed++;
       lastError = res.message || 'Sync error';
+      if (stopOnNetworkError && isTransientSheetNetworkError(lastError)) {
+        break;
+      }
     }
+  }
+
+  if (accountsOnly) {
+    return {
+      ok: failed === 0,
+      total: list.length,
+      synced,
+      skipped,
+      failed,
+      reportSynced: 0,
+      reportSkipped: 0,
+      reportFailed: 0,
+      checkpointSynced: 0,
+      numberProblemSynced: 0,
+      lastError
+    };
   }
 
   // Also sync Checkpoint / Failed Number reports into their own Google Sheet tabs (leaving Die Id & Sell Id untouched)
@@ -719,7 +862,7 @@ async function syncLocalAccountsToSheet(webhookUrl) {
   }
 
   if (reports.length) {
-    fs.writeFileSync(REPORTS_JSON, JSON.stringify(reports, null, 2), 'utf8');
+    writeJsonAtomic(REPORTS_JSON, reports);
   }
 
   return {
@@ -735,6 +878,86 @@ async function syncLocalAccountsToSheet(webhookUrl) {
     numberProblemSynced,
     lastError
   };
+}
+
+let _autoSheetSyncRunning = false;
+let _autoSheetSyncTimer = null;
+
+async function runPendingAutoSheetSyncOnce() {
+  if (_autoSheetSyncRunning) return { skipped: true };
+  const url = loadSheetUrl();
+  if (!url) return { skipped: true, reason: 'no_url' };
+  const accounts = loadLocalAccounts();
+  const hasUnsyncedLocal = accounts.some(a => !a?.sheetSynced);
+  let pendingProfiles = [];
+  try {
+    if (fs.existsSync(PROFILES_DIR)) {
+      for (const f of fs.readdirSync(PROFILES_DIR)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const p = JSON.parse(fs.readFileSync(path.join(PROFILES_DIR, f), 'utf8'));
+          if (p?.sheetSync?.status === 'pending' && p.uid) {
+            pendingProfiles.push({
+              number: p.phone || '',
+              uid: p.uid || '',
+              pass: p.password || '',
+              twoFactor: p.twoFactorSecret || '',
+              cookies: Array.isArray(p.importCookie) ? p.importCookie.join('; ') : String(p.importCookie || ''),
+              profileName: p.name || f.replace(/\.json$/i, ''),
+              createdAt: p.createdAt ? formatLocalDateTime(new Date(p.createdAt)) : formatLocalDateTime(),
+              page: p.createdPage?.pageName ? `Created (${p.createdPage.pageName})` : 'No Create'
+            });
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  if (!hasUnsyncedLocal && !pendingProfiles.length) return { skipped: true, reason: 'none_pending' };
+
+  _autoSheetSyncRunning = true;
+  try {
+    let synced = 0;
+    if (hasUnsyncedLocal) {
+      const res = await syncLocalAccountsToSheet(url, { accountsOnly: true, stopOnNetworkError: true });
+      synced += res.synced || 0;
+      if (res.failed > 0 && isTransientSheetNetworkError(res.lastError)) {
+        return { synced, pausedOffline: true };
+      }
+    }
+    for (const row of pendingProfiles) {
+      // Skip if already synced during local accounts pass above
+      const freshProf = row.profileName && fs.existsSync(path.join(PROFILES_DIR, `${row.profileName}.json`))
+        ? JSON.parse(fs.readFileSync(path.join(PROFILES_DIR, `${row.profileName}.json`), 'utf8'))
+        : null;
+      if (freshProf?.sheetSync?.status === 'synced') continue;
+      const r = await pushToLiveSheet(url, row);
+      if (r.ok) {
+        synced++;
+      } else if (isTransientSheetNetworkError(r.message)) {
+        break;
+      }
+    }
+    if (synced > 0) {
+      console.log(`[AutoSheetSync] Synced ${synced} pending account(s) to Google Sheet.`);
+    }
+    return { synced };
+  } catch (err) {
+    return { error: err.message };
+  } finally {
+    _autoSheetSyncRunning = false;
+  }
+}
+
+function startAutoSheetSyncLoop(intervalMs = 20000) {
+  if (_autoSheetSyncTimer) return _autoSheetSyncTimer;
+  _autoSheetSyncTimer = setInterval(() => {
+    runPendingAutoSheetSyncOnce().catch(() => {});
+  }, intervalMs);
+  if (typeof _autoSheetSyncTimer.unref === 'function') {
+    _autoSheetSyncTimer.unref();
+  }
+  setTimeout(() => runPendingAutoSheetSyncOnce().catch(() => {}), 4000).unref?.();
+  return _autoSheetSyncTimer;
 }
 
 function removeAccountLocally({ uid = '', profileName = '', number = '' } = {}) {
@@ -843,8 +1066,13 @@ module.exports = {
   LOCAL_CSV,
   LOCAL_JSON,
   REPORTS_JSON,
+  SHEET_CONFIG_JSON,
   csvEscape,
+  formatLocalDateTime,
   classifyCreatorReport,
+  loadSheetUrl,
+  saveSheetUrl,
+  updateProfileSheetStatus,
   loadLocalAccounts,
   saveAccountLocally,
   removeAccountLocally,
@@ -853,6 +1081,8 @@ module.exports = {
   removeFromLiveSheet,
   testSheetWebhook,
   syncLocalAccountsToSheet,
+  runPendingAutoSheetSyncOnce,
+  startAutoSheetSyncLoop,
   loadCreatorReports,
   saveCreatorReportEntry,
   clearCreatorReports

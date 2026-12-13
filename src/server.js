@@ -55,8 +55,14 @@ const {
   LOCAL_CSV,
   LOCAL_JSON,
   csvEscape,
+  formatLocalDateTime,
+  loadSheetUrl,
+  saveSheetUrl,
   testSheetWebhook,
+  pushToLiveSheet,
   syncLocalAccountsToSheet,
+  runPendingAutoSheetSyncOnce,
+  startAutoSheetSyncLoop,
   loadLocalAccounts,
   loadCreatorReports,
   clearCreatorReports
@@ -123,17 +129,18 @@ function readCreatedAccountsFallback() {
   return { byProfile, byUid };
 }
 
-function buildFolderAccountsRows(folderFilter = '') {
+function buildFolderAccountsRows(folderFilter = '', namesFilter = null) {
   const { byProfile, byUid } = readCreatedAccountsFallback();
   const rows = [];
   const names = listProfiles();
   const profiles = [];
 
   for (const name of names) {
+    if (namesFilter && !namesFilter.has(name)) continue;
     try {
       const p = loadProfile(name);
       const pFolder = (p.folder && typeof p.folder === 'string' && p.folder.trim()) ? p.folder.trim() : 'General';
-      if (folderFilter && pFolder !== folderFilter) continue;
+      if (!namesFilter && folderFilter && pFolder !== folderFilter) continue;
       profiles.push({ name, p, folder: pFolder });
     } catch {}
   }
@@ -148,14 +155,39 @@ function buildFolderAccountsRows(folderFilter = '') {
       if (m) uid = m[1];
     }
     const fallback = byProfile.get(name) || (uid ? byUid.get(String(uid)) : null);
+    const createdStr = p.createdAt
+      ? formatLocalDateTime(new Date(p.createdAt))
+      : (fallback?.createdAt || '');
+    const pageStr = p.createdPage?.pageName
+      ? `Created (${p.createdPage.pageName})`
+      : (fallback?.page || 'No Create');
     rows.push({
+      number: String(p.phone || fallback?.number || '').replace(/^\+/, '').replace(/[\r\n]+/g, '').trim(),
       uid: String(uid || fallback?.uid || '').replace(/[\r\n]+/g, '').trim(),
       pass: String(p.password || fallback?.pass || '').replace(/[\r\n]+/g, ''),
       twoFactor: String(p.twoFactorSecret || fallback?.twoFactor || '').replace(/[\r\n]+/g, '').trim(),
-      cookies: String(rawCookie || fallback?.cookies || '').replace(/[\r\n]+/g, ' ').trim()
+      cookies: String(rawCookie || fallback?.cookies || '').replace(/[\r\n]+/g, ' ').trim(),
+      page: pageStr,
+      profileName: name,
+      createdAt: createdStr
     });
   }
   return rows;
+}
+
+function buildProfilesCsvText(rows) {
+  const include2fa = rows.some(r => {
+    const val = String(r?.twoFactor || '').trim();
+    return val && val.toUpperCase() !== 'N/A';
+  });
+  const csvLines = [include2fa ? 'Number,UID,Pass,2FA,Cookies,Page,Profile,Created At' : 'Number,UID,Pass,Cookies,Page,Profile,Created At'];
+  for (const r of rows) {
+    const cols = include2fa
+      ? [csvEscape(r.number), csvEscape(r.uid), csvEscape(r.pass), csvEscape(r.twoFactor), csvEscape(r.cookies), csvEscape(r.page), csvEscape(r.profileName), csvEscape(r.createdAt)]
+      : [csvEscape(r.number), csvEscape(r.uid), csvEscape(r.pass), csvEscape(r.cookies), csvEscape(r.page), csvEscape(r.profileName), csvEscape(r.createdAt)];
+    csvLines.push(cols.join(','));
+  }
+  return '\uFEFF' + csvLines.join('\r\n') + '\r\n';
 }
 
 function send(res, code, data) {
@@ -244,16 +276,13 @@ async function handleApi(req, res, url) {
       const dateStr = new Date().toISOString().slice(0, 10);
 
       if (format === 'csv') {
-        const csvLines = ['UID,Pass,2FA,Cookies'];
-        for (const r of rows) {
-          csvLines.push([csvEscape(r.uid), csvEscape(r.pass), csvEscape(r.twoFactor), csvEscape(r.cookies)].join(','));
-        }
+        const csvText = buildProfilesCsvText(rows);
         res.writeHead(200, {
           'Content-Type': 'text/csv; charset=utf-8',
           'Content-Disposition': `attachment; filename="Accounts-${safeFolder}-${dateStr}.csv"`,
           'Cache-Control': 'no-store'
         });
-        return res.end('\uFEFF' + csvLines.join('\r\n') + '\r\n');
+        return res.end(csvText);
       }
 
       const xlsxBuf = buildAccountsXlsxBuffer(rows, folder || 'All Folders');
@@ -266,20 +295,106 @@ async function handleApi(req, res, url) {
       return res.end(xlsxBuf);
     }
 
+    if (url.pathname === '/api/profiles/export-selected' && req.method === 'POST') {
+      const body = await readBody(req);
+      const names = Array.isArray(body.names) ? body.names.map(x => String(x || '').trim()).filter(Boolean) : [];
+      if (!names.length) return send(res, 400, { error: 'No profiles selected' });
+      const format = String(body.format || 'excel').trim().toLowerCase();
+      const rows = buildFolderAccountsRows('', new Set(names));
+      if (!rows.length) return send(res, 404, { error: 'No matching profiles found to export' });
+      const dateStr = new Date().toISOString().slice(0, 10);
+
+      if (format === 'json') {
+        return send(res, 200, { ok: true, rows });
+      }
+      if (format === 'csv') {
+        const csvText = buildProfilesCsvText(rows);
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="Selected-Accounts-${dateStr}.csv"`,
+          'Cache-Control': 'no-store'
+        });
+        return res.end(csvText);
+      }
+      const xlsxBuf = buildAccountsXlsxBuffer(rows, 'Selected Accounts');
+      res.writeHead(200, {
+        'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        'Content-Disposition': `attachment; filename="Selected-Accounts-${dateStr}.xlsx"`,
+        'Content-Length': xlsxBuf.length,
+        'Cache-Control': 'no-store'
+      });
+      return res.end(xlsxBuf);
+    }
+
+    if (url.pathname === '/api/profiles/sync-sheet' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const sheetUrl = String(body.sheetUrl || loadSheetUrl() || '').trim();
+        if (!sheetUrl || !/^https?:\/\//i.test(sheetUrl)) {
+          return send(res, 400, { error: 'Live Google Sheet URL সেট করা নেই — আগে FB Account Creator ট্যাবে URL দিয়ে Save/Sync করুন।' });
+        }
+        saveSheetUrl(sheetUrl);
+        const names = Array.isArray(body.names) ? body.names.map(x => String(x || '').trim()).filter(Boolean) : [];
+        if (names.length) {
+          const rows = buildFolderAccountsRows('', new Set(names));
+          let synced = 0;
+          let failed = 0;
+          let lastError = '';
+          for (const r of rows) {
+            const resSync = await pushToLiveSheet(sheetUrl, r);
+            if (resSync.ok) synced++;
+            else {
+              failed++;
+              lastError = resSync.message || 'Sync error';
+            }
+          }
+          return send(res, 200, { ok: failed === 0, synced, failed, lastError });
+        }
+        const resAll = await syncLocalAccountsToSheet(sheetUrl, { accountsOnly: true });
+        const autoRes = await runPendingAutoSheetSyncOnce();
+        return send(res, 200, {
+          ok: resAll.ok,
+          synced: (resAll.synced || 0) + (autoRes?.synced || 0),
+          skipped: resAll.skipped || 0,
+          failed: resAll.failed || 0,
+          lastError: resAll.lastError || ''
+        });
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
     if (url.pathname === '/api/profiles' && req.method === 'GET') {
       cleanupUncreatedCreatorProfiles();
       ensureProfileNumbers(PROFILES_DIR);
+      const { byProfile, byUid } = readCreatedAccountsFallback();
       const sessions = Object.fromEntries(listSessions().map((s) => [s.name, s]));
       const profiles = listProfiles().map((name) => {
         let p;
         try { p = loadProfile(name); }
         catch { return { name, browserPlatform: 'Unreadable profile', state: 'invalid', running: false }; }
+        const uid = profileUid(p, name);
+        const fallback = byProfile.get(name) || (uid ? byUid.get(String(uid)) : null);
+        let sheetSync = p.sheetSync || null;
+        if (!sheetSync || !sheetSync.status || sheetSync.status === 'none') {
+          if (fallback) {
+            sheetSync = fallback.sheetSynced
+              ? { status: 'synced', tab: fallback.sheetTab || '', error: '', updatedAt: fallback.lastAttemptAt || null }
+              : { status: 'pending', tab: '', error: fallback.lastSheetError || 'Not synced to Google Sheet yet', updatedAt: fallback.lastAttemptAt || null };
+          } else {
+            sheetSync = { status: 'none', tab: '', error: '' };
+          }
+        }
         return {
           name,
           folder: p.folder || 'General',
           serialNumber: p.serialNumber,
           createdAt: p.createdAt,
-          uid: profileUid(p, name),
+          phone: p.phone || fallback?.number || '',
+          has2fa: !!(p.twoFactorSecret || fallback?.twoFactor),
+          createdPageName: p.createdPage?.pageName || '',
+          sheetSync,
+          uid,
           composerLogin: p.composerLogin || null,
           uidCheck: getUidCheck(name, p),
           lastUpload: p.lastUpload || null,
@@ -648,6 +763,16 @@ async function handleApi(req, res, url) {
         const body = await readBody(req);
         const result = await testSheetWebhook(body.sheetUrl || '');
         return send(res, 200, result);
+      } catch (err) {
+        return send(res, 400, { error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/save-sheet-config' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const saved = saveSheetUrl(body.sheetUrl || '');
+        return send(res, 200, { ok: saved });
       } catch (err) {
         return send(res, 400, { error: err.message });
       }
@@ -1205,6 +1330,7 @@ function startServer(port = PORT) {
       server.on('error', (err) => console.warn('[api]', err.message));
       const actualPort = server.address().port;
       console.log(`API server running at http://127.0.0.1:${actualPort}`);
+      startAutoSheetSyncLoop(20000);
       resolve({ server, port: actualPort });
     });
   });

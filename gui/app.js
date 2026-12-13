@@ -273,6 +273,14 @@ function renderBulkBar() {
     $('directory-check').disabled = !n || $('btn-check-all').disabled;
     if ($('directory-check-session')) $('directory-check-session').disabled = !n || state.checkingSessions;
     if ($('directory-move')) $('directory-move').disabled = !n;
+    if ($('btn-profiles-export-selected')) $('btn-profiles-export-selected').disabled = !n;
+    if ($('btn-profiles-copy-selected')) $('btn-profiles-copy-selected').disabled = !n;
+    if ($('btn-profiles-sync-sheet')) {
+      const pendingCount = state.profiles.filter(p => p.sheetSync?.status === 'pending' || p.sheetSync?.status === 'failed').length;
+      $('btn-profiles-sync-sheet').textContent = n > 0
+        ? `🔄 Sync Selected (${n})`
+        : (pendingCount > 0 ? `🔄 Sync Pending (${pendingCount})` : '🔄 Sync Sheet');
+    }
   }
 
 }
@@ -463,6 +471,8 @@ function matchesStatusFilter(profile, statusFilter) {
   if (statusFilter === 'logged_in') return profile.composerLogin?.state === 'logged_in';
   if (statusFilter === 'logged_out') return profile.composerLogin?.state === 'logged_out';
   if (statusFilter === 'checkpoint') return profile.composerLogin?.state === 'checkpoint';
+  if (statusFilter === 'sheet_pending') return profile.sheetSync?.status === 'pending' || profile.sheetSync?.status === 'failed';
+  if (statusFilter === 'sheet_synced') return profile.sheetSync?.status === 'synced';
   return true;
 }
 
@@ -474,7 +484,7 @@ function filteredProfiles(prefix) {
   return state.profiles.filter(p => {
     if (folder && (p.folder || 'General') !== folder) return false;
     if (!matchesStatusFilter(p, statusFilter)) return false;
-    return [p.name, p.uid, 'Profile ' + (p.serialNumber ?? ''), p.browserPlatform, p.folder || 'General'].join(' ').toLowerCase().includes(query);
+    return [p.name, p.uid, p.phone || '', p.createdPageName || '', 'Profile ' + (p.serialNumber ?? ''), p.browserPlatform, p.folder || 'General'].join(' ').toLowerCase().includes(query);
   }).sort((a, b) => {
     if (order === 'uid') {
       if (!!a.uid !== !!b.uid) return a.uid ? -1 : 1;
@@ -580,6 +590,20 @@ function lastUploadCell(p) {
   return `<td><span class="upload-badge upload-badge-other" title="${escapeHtml(tip)}">${escapeHtml(up.state)} · ${escapeHtml(timeStr)}</span></td>`;
 }
 
+function formatProfileDateTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString([], {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
 let directoryMarkup = null;
 function renderDirectory() {
   const profiles = directoryProfiles();
@@ -598,6 +622,19 @@ function renderDirectory() {
     const checkedAt = Number(p.composerLogin?.checkedAt);
     const loginTip = Number.isFinite(checkedAt) ? `Last composer login check: ${new Date(checkedAt).toLocaleString()}` : 'Last composer login check';
     const sessionHint = loginLabel ? `<small class="composer-login ${login === 'logged_in' ? 'valid' : login === 'logged_out' ? 'expired' : 'attention'}" title="${escapeHtml(loginTip)}">${escapeHtml(loginLabel)}</small>` : '';
+    const createdFormatted = formatProfileDateTime(p.createdAt);
+    const createdFullTip = p.createdAt ? new Date(p.createdAt).toLocaleString() : '';
+    const createdHint = createdFormatted ? `<small class="composer-login" style="color:#94a3b8;margin-left:8px;" title="Created: ${escapeHtml(createdFullTip)}">🕒 ${escapeHtml(createdFormatted)}</small>` : '';
+    const ss = p.sheetSync?.status;
+    let sheetHint = '';
+    if (ss === 'synced') {
+      const tabNote = p.sheetSync?.tab ? ` (${p.sheetSync.tab})` : '';
+      sheetHint = `<small class="composer-login valid" style="margin-left:8px;" title="Synced to Live Google Sheet${escapeHtml(tabNote)}">📄 Sheet Synced</small>`;
+    } else if (ss === 'pending') {
+      sheetHint = `<small class="composer-login attention" style="margin-left:8px;" title="${escapeHtml(p.sheetSync?.error || 'Waiting for internet to auto-sync to Google Sheet')}">⏳ Sheet Pending</small>`;
+    } else if (ss === 'failed') {
+      sheetHint = `<small class="composer-login risk" style="margin-left:8px;" title="${escapeHtml(p.sheetSync?.error || 'Google Sheet sync failed — copy or retry manually')}">❌ Sheet Failed</small>`;
+    }
     const acc = p.accountStatus;
     let accHint = '';
     if (acc) {
@@ -615,8 +652,9 @@ function renderDirectory() {
     const busy = state.pending.has(p.name) || ['starting', 'stopping'].includes(p.state);
     const action = p.running ? 'Stop' : 'Start';
     const status = busy ? (p.state === 'stopping' ? 'Stopping…' : 'Starting…') : p.state;
+    const metaRow = (sessionHint || createdHint || sheetHint) ? `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin-top:2px;">${sessionHint}${createdHint}${sheetHint}</div>` : '';
     return `<tr><td><label class="check-control"><input class="modern-check" type="checkbox" data-name="${name}" aria-label="Select ${name}"></label></td>
-      <td><span class="profile-name">${escapeHtml(display.title)}</span><small>${escapeHtml(display.subtitle)} <span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#60a5fa;padding:1px 5px;border-radius:3px;">📁 ${escapeHtml(p.folder || 'General')}</span></small>${sessionHint}${accHint}</td>
+      <td><span class="profile-name">${escapeHtml(display.title)}</span><small>${escapeHtml(display.subtitle)} <span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#60a5fa;padding:1px 5px;border-radius:3px;">📁 ${escapeHtml(p.folder || 'General')}</span></small>${metaRow}${accHint}</td>
       <td><span class="pill ${p.running ? 'running' : ''}">${escapeHtml(status)}</span></td>
       <td><span class="uid-status" data-state="${uidState(p)}" title="${escapeHtml(p.uidCheck?.message || '')}">${escapeHtml(uidLabel(p))}</span></td>
       ${lastUploadCell(p)}
@@ -642,6 +680,7 @@ function renderDirectory() {
   }
   for (const box of $('directory-rows').querySelectorAll('input')) box.checked = state.checked.has(box.dataset.name);
   updateSessionStats();
+  renderBulkBar();
 }
 
 function confirmDialog(title, text, okLabel = 'Delete') {
@@ -1589,6 +1628,94 @@ async function init() {
   };
   if ($('btn-export-folder-excel')) $('btn-export-folder-excel').onclick = () => exportFolderAccounts('excel');
   if ($('btn-export-folder-csv')) $('btn-export-folder-csv').onclick = () => exportFolderAccounts('csv');
+
+  if ($('btn-profiles-export-selected')) {
+    $('btn-profiles-export-selected').onclick = async () => {
+      const names = [...state.checked];
+      if (!names.length) return toast('Please select at least one profile', true);
+      try {
+        const res = await fetch(`${API_BASE}/api/profiles/export-selected`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ names, format: 'excel' })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || 'Selected export failed');
+        }
+        const blob = await res.blob();
+        const disp = res.headers.get('Content-Disposition') || '';
+        const nameMatch = /filename="([^"]+)"/i.exec(disp);
+        const fileName = nameMatch ? nameMatch[1] : `Selected-Accounts-${new Date().toISOString().slice(0, 10)}.xlsx`;
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        toast(`Downloaded Excel for ${names.length} selected account(s)!`);
+      } catch (err) {
+        toast(err.message || 'Export failed', true);
+      }
+    };
+  }
+
+  if ($('btn-profiles-copy-selected')) {
+    $('btn-profiles-copy-selected').onclick = async () => {
+      const names = [...state.checked];
+      if (!names.length) return toast('Please select at least one profile', true);
+      try {
+        const res = await fetch(`${API_BASE}/api/profiles/export-selected`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ names, format: 'json' })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !Array.isArray(data.rows)) throw new Error(data.error || 'Copy failed');
+        const include2fa = data.rows.some(r => r.twoFactor && r.twoFactor.toUpperCase() !== 'N/A');
+        const tsv = data.rows.map(r => (
+          include2fa
+            ? [r.number || '', r.uid || '', r.pass || '', r.twoFactor || '', r.cookies || '']
+            : [r.number || '', r.uid || '', r.pass || '', r.cookies || '']
+        ).join('\t')).join('\n');
+        await navigator.clipboard.writeText(tsv);
+        toast(`Copied ${data.rows.length} selected row(s) (${include2fa ? 'Number | UID | Pass | 2FA | Cookies' : 'Number | UID | Pass | Cookies'})!`);
+      } catch (err) {
+        toast(err.message || 'Copy failed', true);
+      }
+    };
+  }
+
+  if ($('btn-profiles-sync-sheet')) {
+    $('btn-profiles-sync-sheet').onclick = async () => {
+      const btn = $('btn-profiles-sync-sheet');
+      const names = [...state.checked];
+      const sheetUrl = (localStorage.getItem('reels-fc-sheet-url') || '').trim();
+      btn.disabled = true;
+      btn.textContent = '⏳ Syncing...';
+      try {
+        const res = await fetch(`${API_BASE}/api/profiles/sync-sheet`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ names, sheetUrl })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Sync failed');
+        await refreshProfiles();
+        if (data.failed > 0) {
+          toast(`Synced: ${data.synced || 0}, Failed: ${data.failed} (${data.lastError || 'Check connection'})`, true);
+        } else if ((data.synced || 0) === 0) {
+          toast('All pending/selected profiles are already synced to Google Sheet!');
+        } else {
+          toast(`Synced ${data.synced} account(s) to Live Google Sheet!`);
+        }
+      } catch (err) {
+        toast(err.message || 'Sync failed', true);
+      } finally {
+        btn.disabled = false;
+        renderBulkBar();
+      }
+    };
+  }
   if ($('btn-save-folder')) $('btn-save-folder').onclick = saveFolder;
   $('directory-all').onchange = (e) => setChecked(directoryProfiles().map(p => p.name), e.target.checked);
   $('directory-rows').onchange = (e) => setChecked([e.target.dataset.name], e.target.checked);

@@ -45,6 +45,7 @@
   let isInitialized = false;
   let activeJobId = null;
   let isJobPaused = false;
+  let wasAutoPausedToastShown = false;
   let pollTimer = null;
   let clearedLogOffset = 0;
   let lastPolledLogCount = 0;
@@ -556,10 +557,14 @@
       }
 
       const savedSheetUrl = localStorage.getItem(STORAGE_KEYS.sheetUrl);
+      const effectiveSheetUrl = (savedSheetUrl === null || !savedSheetUrl.trim())
+        ? DEFAULT_SHEET_URL
+        : savedSheetUrl;
       if ($('fc-sheet-url')) {
-        $('fc-sheet-url').value = (savedSheetUrl === null || !savedSheetUrl.trim())
-          ? DEFAULT_SHEET_URL
-          : savedSheetUrl;
+        $('fc-sheet-url').value = effectiveSheetUrl;
+      }
+      if (effectiveSheetUrl && /^https?:\/\//i.test(effectiveSheetUrl.trim())) {
+        apiPost('/fb-creator/save-sheet-config', { sheetUrl: effectiveSheetUrl.trim() }).catch(() => {});
       }
 
       const savedAutoPic = localStorage.getItem(STORAGE_KEYS.autoPic);
@@ -892,7 +897,13 @@
           }
         } else if (job.state === 'paused' || job.paused) {
           isJobPaused = true;
-          setStatusBadge('Paused', 'paused');
+          const isAutoIpPaused = !!job.autoPausedReason;
+          setStatusBadge(isAutoIpPaused ? 'Auto-Paused' : 'Paused', 'paused');
+          if (isAutoIpPaused && !wasAutoPausedToastShown) {
+            wasAutoPausedToastShown = true;
+            const shortMsg = String(job.autoPausedReason || '').slice(0, 75);
+            if (window.toast) window.toast(`⏸️ Auto-Paused (${shortMsg}) — ঠিক করে ▶️ Resume চাপুন`, true);
+          }
           const pauseBtn = $('btn-pause-fb-creator');
           if (pauseBtn) {
             pauseBtn.disabled = false;
@@ -902,6 +913,7 @@
           }
         } else if (job.state === 'running') {
           isJobPaused = false;
+          wasAutoPausedToastShown = false;
           setStatusBadge('Running', 'running');
           const pauseBtn = $('btn-pause-fb-creator');
           if (pauseBtn) {
@@ -917,6 +929,7 @@
           pollTimer = null;
           activeJobId = null;
           isJobPaused = false;
+          wasAutoPausedToastShown = false;
 
           const startBtn = $('btn-start-fb-creator');
           const pauseBtn = $('btn-pause-fb-creator');
@@ -1652,8 +1665,16 @@
         updateCreatorModeHint();
       });
 
+      let sheetSaveTimer = null;
       $('fc-sheet-url')?.addEventListener('input', (e) => {
-        try { localStorage.setItem(STORAGE_KEYS.sheetUrl, e.target.value); } catch {}
+        const val = e.target.value;
+        try { localStorage.setItem(STORAGE_KEYS.sheetUrl, val); } catch {}
+        clearTimeout(sheetSaveTimer);
+        sheetSaveTimer = setTimeout(() => {
+          if (val && /^https?:\/\//i.test(val.trim())) {
+            apiPost('/fb-creator/save-sheet-config', { sheetUrl: val.trim() }).catch(() => {});
+          }
+        }, 500);
       });
 
       $('fc-auto-create-page')?.addEventListener('change', (e) => {

@@ -8,7 +8,7 @@ const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow, dismissOnboardingNux } = require('./twofa-setup');
-const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, LOCAL_JSON } = require('./sheet-sync');
+const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, saveSheetUrl, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
@@ -1983,16 +1983,19 @@ async function waitAndFillOtp(page, job, log) {
         continue;
       }
       if (errorPageStreak >= 2) {
-        const verified = await verifyCreatedSessionOnHomepage(page, log);
-        if (verified.status === 'created') {
-          log(`✅ Confirmed: ID WAS created despite /error page (UID: ${verified.uid})! Continuing...`);
-          return true;
-        }
-        if (verified.status === 'checkpoint') {
-          job.failStage = 'Checkpoint';
-          job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
-          job.hitCheckpoint = true;
-          return false;
+        const preCheck = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '' }));
+        if (preCheck.uid || job.otpSubmitted) {
+          const verified = await verifyCreatedSessionOnHomepage(page, log);
+          if (verified.status === 'created') {
+            log(`✅ Confirmed: ID WAS created despite /error page (UID: ${verified.uid})! Continuing...`);
+            return true;
+          }
+          if (verified.status === 'checkpoint') {
+            job.failStage = 'Checkpoint';
+            job.failReason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").';
+            job.hitCheckpoint = true;
+            return false;
+          }
         }
         job.failStage = 'Signup Error';
         job.failReason = 'Facebook returned error page ("Sorry, something went wrong." on /error).';
@@ -2684,9 +2687,8 @@ async function inspectRegPhoneValidation(page) {
   })()`).catch(() => ({ hasInput: false, currentVal: '', hasRedError: false, reason: '', isBusy: false, isRateLimited: false, isBlocked: false }));
 }
 
-async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, nextItemFn }) {
+async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, nextItemFn, requeueItemFn, hasActiveWorkersFn, onItemStartFn, onItemEndFn }) {
   const {
-    proxyString = '',
     screenBounds = null,
     sheetUrl = ''
   } = job.payload || {};
@@ -2736,114 +2738,158 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
   };
 
   const openFreshFilterBrowser = async () => {
-    await cleanupSlotBrowser();
-    await waitIfPaused(job);
-    if (job.stopRequested || job.controller.signal.aborted) return false;
+    try {
+      await cleanupSlotBrowser();
+      await waitIfPaused(job);
+      if (job.stopRequested || job.controller.signal.aborted) {
+        return { ok: false, kind: 'aborted', reason: 'Stopped before browser launch.' };
+      }
 
-    const detected = detectInstalledChromeVersion();
-    const profile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
-    profile.locale = 'en-US';
-    profile.nativeGuestMode = true;
-    profile.useGuestFlag = true;
-    profile.muteAudio = true;
-    profile.skipUserAgentFlag = true;
-    profile.skipCdpUaOverride = true;
-    profile.hardwareAcceleration = 'default';
-    profile.webgpu = 'on';
-    profile.tlsFeaturesDisabled = false;
-    profile.canvas = { mode: 'real' };
-    profile.audioContext = { mode: 'real' };
-    profile.clientRects = { mode: 'real' };
-    profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
+      const detected = detectInstalledChromeVersion();
+      const profile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
+      profile.locale = 'en-US';
+      profile.nativeGuestMode = true;
+      profile.useGuestFlag = false;
+      profile.muteAudio = true;
+      profile.skipUserAgentFlag = true;
+      profile.skipCdpUaOverride = true;
+      profile.hardwareAcceleration = 'default';
+      profile.webgpu = 'on';
+      profile.tlsFeaturesDisabled = false;
+      profile.canvas = { mode: 'real' };
+      profile.audioContext = { mode: 'real' };
+      profile.clientRects = { mode: 'real' };
+      profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
 
-    const slotProxy = (parsedProxy && stickySessionsEnabled)
-      ? applyProxyStickySession(parsedProxy, `flt${slotIndex + 1}x${crypto.randomBytes(3).toString('hex')}`)
-      : parsedProxy;
-    if (slotProxy) {
-      profile.proxy = slotProxy;
-      profile.webrtc = 'proxy-udp';
-    } else {
-      profile.webrtc = 'real';
+      const slotProxy = (parsedProxy && stickySessionsEnabled)
+        ? applyProxyStickySession(parsedProxy, `flt${slotIndex + 1}x${crypto.randomBytes(3).toString('hex')}`)
+        : parsedProxy;
+      if (slotProxy) {
+        profile.proxy = slotProxy;
+        profile.webrtc = 'proxy-udp';
+      } else {
+        profile.webrtc = 'real';
+      }
+
+      const profilesDir = path.join(storageRoot, 'profiles');
+      fs.mkdirSync(profilesDir, { recursive: true });
+      const baseName = `fb-filter-${crypto.randomBytes(3).toString('hex')}`;
+      sessionName = baseName;
+      profile.name = sessionName;
+      profile.folder = 'General';
+      profile.createdAt = new Date().toISOString();
+      activeCreatorProfiles.add(sessionName);
+      fs.writeFileSync(path.join(profilesDir, sessionName + '.json'), JSON.stringify(profile, null, 2));
+
+      const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: false });
+      log(`🌐 Launching Filter Guest Chrome${tileBounds ? ` [${tileBounds.width}x${tileBounds.height}]` : ''} → ${FB_FILTER_REG_URL}`);
+      await startProfile(sessionName, tileBounds
+        ? {
+            startMaximized: false,
+            ephemeralDebugPort: true,
+            windowOverride: { width: tileBounds.width, height: tileBounds.height },
+            windowPosition: { x: tileBounds.x, y: tileBounds.y },
+            openUrl: FB_FILTER_REG_URL
+          }
+        : { startMaximized: true, openUrl: FB_FILTER_REG_URL }
+      );
+
+      const session = getSession(sessionName);
+      if (!session || !session.cdpPort) throw new Error('Filter browser failed to expose CDP port.');
+      connection = await connectOverCDP(session.cdpPort);
+      page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
+      await page.session?.send('Page.enable', {}, 3000).catch(() => {});
+      await page.forceActive().catch(() => {});
+      const curFilterUrl = await page.evaluate(() => location.href, 2000).catch(() => '');
+      if (!curFilterUrl || !curFilterUrl.includes('facebook.com')) {
+        await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      }
+
+      const ready = await waitForFilterPhoneInput(30000);
+      if (!ready || ready.rateLimited) {
+        const isRl = !!ready?.rateLimited;
+        const msg = isRl
+          ? 'Facebook showed rate-limit / security check while loading /reg/.'
+          : 'Timed out waiting for /reg/ phone field.';
+        log(`⚠️ ${msg}`);
+        await cleanupSlotBrowser();
+        return { ok: false, kind: isRl ? 'rate_limit' : 'timeout', reason: msg };
+      }
+      checkedInBrowser = 0;
+      needsPageReload = false;
+      needsBrowserRestart = false;
+      return { ok: true };
+    } catch (err) {
+      const msg = String(err?.message || err || 'Unknown browser launch error');
+      const isAbort = job.stopRequested || job.controller.signal.aborted || /cancel|abort/i.test(msg);
+      if (!isAbort) {
+        log(`⚠️ Filter browser launch failed: ${msg}`);
+      }
+      await cleanupSlotBrowser();
+      return { ok: false, kind: isAbort ? 'aborted' : 'launch_error', reason: msg };
     }
-
-    const profilesDir = path.join(storageRoot, 'profiles');
-    fs.mkdirSync(profilesDir, { recursive: true });
-    const baseName = `fb-filter-${crypto.randomBytes(3).toString('hex')}`;
-    sessionName = baseName;
-    profile.name = sessionName;
-    profile.folder = 'General';
-    profile.createdAt = new Date().toISOString();
-    numberNewProfile(profile, profilesDir);
-    activeCreatorProfiles.add(sessionName);
-    fs.writeFileSync(path.join(profilesDir, sessionName + '.json'), JSON.stringify(profile, null, 2));
-
-    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: false });
-    log(`🌐 Launching Filter Guest Chrome${tileBounds ? ` [${tileBounds.width}x${tileBounds.height}]` : ''} → ${FB_FILTER_REG_URL}`);
-    await startProfile(sessionName, tileBounds
-      ? {
-          startMaximized: false,
-          ephemeralDebugPort: true,
-          windowOverride: { width: tileBounds.width, height: tileBounds.height },
-          windowPosition: { x: tileBounds.x, y: tileBounds.y },
-          openUrl: FB_FILTER_REG_URL
-        }
-      : { startMaximized: true, openUrl: FB_FILTER_REG_URL }
-    );
-
-    const session = getSession(sessionName);
-    if (!session || !session.cdpPort) throw new Error('Filter browser failed to expose CDP port.');
-    connection = await connectOverCDP(session.cdpPort);
-    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
-    await page.session?.send('Page.enable', {}, 3000).catch(() => {});
-    await page.forceActive().catch(() => {});
-
-    const ready = await waitForFilterPhoneInput(30000);
-    if (!ready || ready.rateLimited) {
-      return false;
-    }
-    checkedInBrowser = 0;
-    needsPageReload = false;
-    needsBrowserRestart = false;
-    return true;
   };
 
   try {
     while (!job.stopRequested && !job.controller.signal.aborted) {
-      await waitIfPaused(job);
+      const pausedMs = await waitIfPaused(job);
       if (job.stopRequested || job.controller.signal.aborted) break;
+      if (pausedMs > 0 && slotIndex > 0) {
+        await new Promise(r => setTimeout(r, slotIndex * 600 + Math.floor(Math.random() * 250)));
+        await waitIfPaused(job);
+        if (job.stopRequested || job.controller.signal.aborted) break;
+      }
 
       const item = nextItemFn();
-      if (!item) break;
-
-      item.state = 'running';
-      const cleanPhone = String(item.phone || '').trim();
-      const cleanNum = cleanPhone.replace(/^\+/, '');
-      const pair = item.otp ? `${cleanNum}|${item.otp}` : cleanNum;
-      item.femaleName = 'Filter Check';
-      item.profileName = sessionName || '';
-
-      let resolvedOutcome = false;
-      for (let attempt = 0; attempt < 2 && !resolvedOutcome; attempt++) {
-        if (job.stopRequested || job.controller.signal.aborted) break;
-
-        if (!page || !page.isOpen() || needsBrowserRestart) {
-          const opened = await openFreshFilterBrowser().catch(() => false);
-          if (!opened) {
-            needsBrowserRestart = true;
-            continue;
-          }
-          item.profileName = sessionName || '';
-        } else if (needsPageReload || checkedInBrowser >= 10) {
-          await page.evaluate('try { window.onbeforeunload = null; } catch {}').catch(() => {});
-          await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-          const ready = await waitForFilterPhoneInput(18000);
-          if (!ready || ready.rateLimited) {
-            needsBrowserRestart = true;
-            continue;
-          }
-          checkedInBrowser = 0;
-          needsPageReload = false;
+      if (!item) {
+        if (hasActiveWorkersFn && hasActiveWorkersFn()) {
+          await new Promise(r => setTimeout(r, 500));
+          continue;
         }
+        break;
+      }
+
+      if (onItemStartFn) onItemStartFn();
+      try {
+        item.state = 'running';
+        const cleanPhone = String(item.phone || '').trim();
+        const cleanNum = cleanPhone.replace(/^\+/, '');
+        const pair = item.otp ? `${cleanNum}|${item.otp}` : cleanNum;
+        item.femaleName = 'Filter Check';
+        item.profileName = sessionName || '';
+
+        let resolvedOutcome = false;
+        let lastFailureKind = '';
+        let lastFailureReason = '';
+        for (let attempt = 0; attempt < 2 && !resolvedOutcome; attempt++) {
+          if (job.stopRequested || job.controller.signal.aborted) break;
+
+          if (!page || !page.isOpen() || needsBrowserRestart) {
+            const opened = await openFreshFilterBrowser();
+            if (!opened.ok) {
+              lastFailureKind = opened.kind || 'launch_error';
+              lastFailureReason = opened.reason || 'Filter browser failed to open.';
+              if (opened.kind === 'aborted') break;
+              needsBrowserRestart = true;
+              await new Promise(r => setTimeout(r, 900));
+              continue;
+            }
+            item.profileName = sessionName || '';
+          } else if (needsPageReload || checkedInBrowser >= 10) {
+            await page.evaluate('try { window.onbeforeunload = null; } catch {}').catch(() => {});
+            await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+            const ready = await waitForFilterPhoneInput(18000);
+            if (!ready || ready.rateLimited) {
+              lastFailureKind = ready?.rateLimited ? 'rate_limit' : 'timeout';
+              lastFailureReason = ready?.rateLimited
+                ? 'Facebook showed rate-limit / security check on reload.'
+                : 'Timed out waiting for /reg/ phone field after reload.';
+              needsBrowserRestart = true;
+              continue;
+            }
+            checkedInBrowser = 0;
+            needsPageReload = false;
+          }
 
         const phoneLoc = await locateInputByMeta(page, {
           tag: 'filter-phone',
@@ -2947,12 +2993,15 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
         }
 
         if (finalCheckState && (finalCheckState.isRateLimited || finalCheckState.isBlocked)) {
+          lastFailureKind = 'rate_limit';
+          lastFailureReason = 'Facebook rate-limit / security check triggered during phone check.';
           log(`⚠️ Rate-limit/block while checking ${pair} — rotating fresh Guest browser...`);
           needsBrowserRestart = true;
           continue;
         }
 
         checkedInBrowser++;
+        job._filterFailureStreak = 0;
         if (finalCheckState && finalCheckState.hasRedError) {
           const reason = finalCheckState.reason || 'Phone number rejected / highlighted red on facebook.com/reg/.';
           item.state = 'failed';
@@ -3008,30 +3057,27 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
           log(`✅ [Valid Number] ${pair}${sheetNote}`);
           resolvedOutcome = true;
         }
-      }
-
-      if (!resolvedOutcome && item.state === 'running') {
-        const reason = 'Filter browser hit rate-limit/network block twice.';
-        item.state = 'failed';
-        item.failStage = 'Failed Number';
-        item.failReason = reason;
-        item.error = reason;
-        job.failed++;
-        const savedRep = saveCreatorReportEntry({
-          number: cleanNum,
-          otp: item.otp,
-          femaleName: 'Filter Check',
-          profileName: sessionName || '',
-          uid: '',
-          status: 'failed',
-          category: 'number_problem',
-          stage: 'Failed Number',
-          reason
-        });
-        if (sheetUrl && sheetUrl.trim()) {
-          await pushReportToLiveSheet(sheetUrl, savedRep).catch(() => {});
         }
-        log(`❌ [Failed Number] ${pair} — ${reason}`);
+
+        if (!resolvedOutcome && item.state === 'running') {
+          if (requeueItemFn) {
+            requeueItemFn(item);
+          } else {
+            item.state = 'queued';
+          }
+          await cleanupSlotBrowser();
+          job._filterFailureStreak = (job._filterFailureStreak || 0) + 1;
+          const threshold = lastFailureKind === 'launch_error' ? 2 : 3;
+          const reasonText = lastFailureReason || 'Filter browser hit rate-limit/network block twice.';
+          if (!job.stopRequested && !job.controller.signal.aborted && job._filterFailureStreak >= threshold) {
+            log(`⏸️ [Auto-Pause] ${reasonText} — returning unchecked "${pair}" to queue!`);
+            pauseFbCreatorJob(job.id, { autoReason: reasonText, phone: pair });
+          } else {
+            log(`🔄 [Unchecked] ${pair} returned to queue (${reasonText})`);
+          }
+        }
+      } finally {
+        if (onItemEndFn) onItemEndFn();
       }
     }
   } finally {
@@ -3129,7 +3175,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
     profile.locale = matchedLocale;
     profile.nativeGuestMode = true;
-    profile.useGuestFlag = true;
+    profile.useGuestFlag = false;
     profile.hardwareAcceleration = 'default';
     profile.webgpu = 'on';
     profile.tlsFeaturesDisabled = false;
@@ -3388,7 +3434,19 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     let otpFinished = false;
     let featureLimitRetryUsed = false;
 
-    const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false } = {}) => {
+    const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false, countDirectThrottle = true } = {}) => {
+      if (!parsedProxy && allowRetryRateLimit && countDirectThrottle && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
+        job._directIpThrottleStreak = (job._directIpThrottleStreak || 0) + 1;
+        if (job._directIpThrottleStreak >= 2) {
+          log(`⏸️ [Auto-Pause] Direct IP throttled (${reason}) — keeping unused number "${cleanPhone}" in queue & closing browser "${finalName}" until IP changed!`);
+          await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          pauseFbCreatorJob(job.id, { autoReason: reason, phone: cleanPhone });
+          return 'auto_pause_requeue';
+        }
+      }
       if (allowRetryRateLimit && allowFreshBrowserRetry && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
         log(`🔄 [${stage}] Rate-limit / pre-OTP notice ("${reason}") — OTP unused! Closing browser "${finalName}" and retrying SAME number with NEW browser, NEW name & NEW DOB (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
         await closeCreatorBrowser(page, connection, finalName).catch(() => {});
@@ -3440,7 +3498,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           'Facebook rate limit ("We limit how often you can post, comment or do other things...") persisted after clicking OK.',
           { allowRetryRateLimit: true }
         );
-        return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+        return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
       }
       if (!located || !located.found) {
         if (featureLimitRetryUsed || (allowFreshBrowserRetry && parsedProxy)) {
@@ -3449,7 +3507,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             'Signup form fields did not load cleanly on this IP.',
             { allowRetryRateLimit: true }
           );
-          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
         }
         throw new Error('Could not find First name / Last name fields on signup page.');
       }
@@ -3474,7 +3532,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       passOk = false;
       let retryAfterFeatureLimit = false;
 
-      for (let wizardStep = 0; wizardStep < 8; wizardStep++) {
+      for (let wizardStep = 0; wizardStep < 10; wizardStep++) {
         const flPre = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry });
         if (flPre === 'dismissed' && !featureLimitRetryUsed && !parsedProxy && !allowFreshBrowserRetry) {
           featureLimitRetryUsed = true;
@@ -3487,7 +3545,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
             { allowRetryRateLimit: true }
           );
-          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
         }
 
         let ctrl = await detectSignupControls(page);
@@ -3617,7 +3675,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
             { allowRetryRateLimit: true }
           );
-          return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+          return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
         }
 
         const mobileErr = await page.evaluate(`(() => {
@@ -3627,13 +3685,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         })()`).catch(() => '');
         if (mobileErr) {
           const isTransientPreOtpErr = /something went wrong|an error occurred|too many attempts|please try again|unable to create|can't create/i.test(mobileErr);
-          if (isTransientPreOtpErr && allowFreshBrowserRetry) {
+          if (isTransientPreOtpErr && (allowFreshBrowserRetry || !parsedProxy)) {
             const resOutcome = await triggerFatalOrFreshRetry(
               'Signup Form',
               `Mobile signup notice ("${mobileErr}") before OTP.`,
               { allowRetryRateLimit: true }
             );
-            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
           await handleFatalFailureAndClose({
             item,
@@ -3660,8 +3718,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
         if (!nextBtn) break;
         log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-        await page.waitForTimeout(1150);
+        await page.waitForTimeout(1400);
         await dismissCookieBanner(page);
+        if (limitedMode && (!birthdayDone || !phoneDone || !passDone)) {
+          const nextCtrl = await detectSignupControls(page).catch(() => ({}));
+          if (!nextCtrl.hasBirthday && !nextCtrl.hasGender && !nextCtrl.hasPhone && !nextCtrl.hasPassword) {
+            await page.waitForTimeout(850);
+          }
+        }
       }
 
       if (retryAfterFeatureLimit) {
@@ -3697,7 +3761,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
             get otpSubmitted() { return otpSubmitted; },
-            set otpSubmitted(v) { otpSubmitted = !!v; },
+            set otpSubmitted(v) {
+              otpSubmitted = !!v;
+              if (otpSubmitted) {
+                job._directIpThrottleStreak = 0;
+  job._filterFailureStreak = 0;
+                job.autoPausedReason = '';
+              }
+            },
             set failStage(v) { item.failStage = v; },
             get failStage() { return item.failStage; },
             set failReason(v) { item.failReason = v; },
@@ -3725,15 +3796,15 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
                 : 'Number rejected by Facebook signup form.'),
               { allowRetryRateLimit: !isHardReject && (hitRateLimitDuringSignup || featureLimitRetryUsed) }
             );
-            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
         } else {
           item.failStage = 'Signup Form';
           item.failReason = 'Could not find Submit / Sign Up button on signup page.';
           log('⚠️ Could not find Submit button automatically.');
           if ((featureLimitRetryUsed || allowFreshBrowserRetry) && cleanPhone) {
-            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
-            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true, countDirectThrottle: false });
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
         }
       } else {
@@ -3743,8 +3814,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             ? 'Phone number input field was not found on signup form.'
             : 'Signup wizard stalled before password step (e.g. stuck on Phone / Gender step).';
           if (featureLimitRetryUsed || allowFreshBrowserRetry) {
-            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true });
-            return resOutcome === 'fresh_retry_rate_limit' ? resOutcome : undefined;
+            const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true, countDirectThrottle: false });
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
           await handleFatalFailureAndClose({
             item,
@@ -3932,6 +4003,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           delete savedProfile.useGuestFlag;
           delete savedProfile.muteAudio;
           savedProfile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: 'Created via FB Creator' };
+          savedProfile.sheetSync = (sheetUrl && sheetUrl.trim())
+            ? { status: 'pending', tab: '', error: 'Waiting for Google Sheet sync...', updatedAt: Date.now() }
+            : { status: 'none', tab: '', error: '', updatedAt: Date.now() };
           fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
         } catch {}
 
@@ -4161,6 +4235,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
     item.state = 'completed';
     job.completed++;
+    job._directIpThrottleStreak = 0;
+  job._filterFailureStreak = 0;
+    job.autoPausedReason = '';
   } catch (err) {
     const isCancel = job.controller.signal.aborted || /cancelled/i.test(err.message);
     if (!isCancel && !otpSubmitted && !item.uid && allowFreshBrowserRetry && /proxy|tunnel|ERR_|timed out|First name|Last name|signup|CDP/i.test(String(err?.message || ''))) {
@@ -4232,9 +4309,20 @@ async function executeFbCreatorJob(job) {
 
     if (job.payload?.filterOnlyMode === true) {
       logJob(job, `🔍 Filter Mode Active: Checking ${items.length} number(s) across ${limit} parallel browser(s) on ${FB_FILTER_REG_URL}...`);
+      const pendingFilterItems = [...items];
+      let activeFilterWorkers = 0;
       const nextFilterItem = () => {
-        if (job.stopRequested || job.controller.signal.aborted || cursor >= items.length) return null;
-        return items[cursor++] || null;
+        if (job.stopRequested || job.controller.signal.aborted) return null;
+        return pendingFilterItems.shift() || null;
+      };
+      const requeueFilterItem = (it) => {
+        if (!it || job.stopRequested || job.controller.signal.aborted) return;
+        it.state = 'queued';
+        it.profileName = null;
+        it.failStage = null;
+        it.failReason = null;
+        it.error = null;
+        pendingFilterItems.unshift(it);
       };
       await Promise.all(
         Array.from({ length: limit }, async (_, slotIdx) => {
@@ -4245,12 +4333,19 @@ async function executeFbCreatorJob(job) {
             slotIndex: slotIdx,
             parallelSlots: limit,
             stickySessionsEnabled,
-            nextItemFn: nextFilterItem
+            nextItemFn: nextFilterItem,
+            requeueItemFn: requeueFilterItem,
+            hasActiveWorkersFn: () => activeFilterWorkers > 0,
+            onItemStartFn: () => { activeFilterWorkers++; },
+            onItemEndFn: () => { activeFilterWorkers = Math.max(0, activeFilterWorkers - 1); }
           });
         })
       );
     } else {
       logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
+
+      const pendingItems = [...items];
+      let activeWorkers = 0;
 
       const worker = async (slotIndex) => {
         // Stagger parallel startups slightly so multiple browsers don't stampede /reg/ at the exact same ms
@@ -4258,41 +4353,72 @@ async function executeFbCreatorJob(job) {
           const staggerMs = slotIndex * 1600 + Math.floor(Math.random() * 500);
           await new Promise(r => setTimeout(r, staggerMs));
         }
-        while (!job.stopRequested && !job.controller.signal.aborted && cursor < items.length) {
-          await waitIfPaused(job);
+        while (!job.stopRequested && !job.controller.signal.aborted) {
+          const pausedMs = await waitIfPaused(job);
           if (job.stopRequested || job.controller.signal.aborted) break;
-          const current = items[cursor++];
-          if (!current) break;
-          const maxPreOtpRetries = 1;
-          for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+          if (pausedMs > 0 && slotIndex > 0) {
+            await new Promise(r => setTimeout(r, slotIndex * 600 + Math.floor(Math.random() * 250)));
             await waitIfPaused(job);
-            if (job.stopRequested || job.controller.signal.aborted) {
-              if (ipAttempt > 0) {
-                current.state = 'cancelled';
-                current.error = 'Cancelled before fresh-browser retry.';
+            if (job.stopRequested || job.controller.signal.aborted) break;
+          }
+          const current = pendingItems.shift();
+          if (!current) {
+            if (activeWorkers > 0) {
+              await new Promise(r => setTimeout(r, 600));
+              continue;
+            }
+            break;
+          }
+          activeWorkers++;
+          try {
+            const maxPreOtpRetries = 1;
+            for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+              const stepPausedMs = await waitIfPaused(job);
+              if (job.stopRequested || job.controller.signal.aborted) {
+                if (ipAttempt > 0) {
+                  current.state = 'cancelled';
+                  current.error = 'Cancelled before fresh-browser retry.';
+                }
+                break;
               }
-              break;
+              if (stepPausedMs > 0 && slotIndex > 0) {
+                await new Promise(r => setTimeout(r, slotIndex * 600));
+                await waitIfPaused(job);
+                if (job.stopRequested || job.controller.signal.aborted) break;
+              }
+              if (ipAttempt > 0) {
+                current.state = 'queued';
+                current.profileName = null;
+                current.uid = null;
+                current.failStage = null;
+                current.failReason = null;
+                current.error = null;
+                await new Promise(r => setTimeout(r, 900));
+              }
+              const outcome = await runSingleAccountItem(job, current, parsedProxy, {
+                slotIndex,
+                parallelSlots: limit,
+                stickySessionsEnabled,
+                allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
+                preOtpRetryCount: ipAttempt,
+                maxPreOtpRetries
+              });
+              if (outcome === 'auto_pause_requeue') {
+                current.state = 'queued';
+                current.profileName = null;
+                current.uid = null;
+                current.failStage = null;
+                current.failReason = null;
+                current.error = null;
+                pendingItems.unshift(current);
+                break;
+              }
+              if (outcome !== 'fresh_retry_rate_limit') {
+                break;
+              }
             }
-            if (ipAttempt > 0) {
-              current.state = 'queued';
-              current.profileName = null;
-              current.uid = null;
-              current.failStage = null;
-              current.failReason = null;
-              current.error = null;
-              await new Promise(r => setTimeout(r, 900));
-            }
-            const outcome = await runSingleAccountItem(job, current, parsedProxy, {
-              slotIndex,
-              parallelSlots: limit,
-              stickySessionsEnabled,
-              allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
-              preOtpRetryCount: ipAttempt,
-              maxPreOtpRetries
-            });
-            if (outcome !== 'fresh_retry_rate_limit') {
-              break;
-            }
+          } finally {
+            activeWorkers--;
           }
         }
       };
@@ -4324,6 +4450,9 @@ async function executeFbCreatorJob(job) {
 }
 
 function startFbCreatorJob(payload) {
+  if (payload?.sheetUrl && payload.sheetUrl.trim()) {
+    saveSheetUrl(payload.sheetUrl);
+  }
   if (payload?.proxyString && payload.proxyString.trim()) {
     parseProxyInput(payload.proxyString, payload.proxyScheme || 'http');
   }
@@ -4380,6 +4509,9 @@ function startFbCreatorJob(payload) {
     startedAt: Date.now(),
     completedAt: null,
     paused: false,
+    autoPausedReason: '',
+    _directIpThrottleStreak: 0,
+    _filterFailureStreak: 0,
     _pauseWaiters: new Set(),
     stopRequested: false,
     controller: new AbortController()
@@ -4402,13 +4534,21 @@ function getFbCreatorJob(jobId) {
   return safe;
 }
 
-function pauseFbCreatorJob(jobId) {
+function pauseFbCreatorJob(jobId, { autoReason = '', phone = '' } = {}) {
   const job = fbCreatorJobs.get(jobId);
   if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
+  if (autoReason && !job.autoPausedReason) {
+    job.autoPausedReason = autoReason;
+  }
   if (job.paused) return true;
   job.paused = true;
   job.state = 'paused';
-  logJob(job, '⏸️ Paused by user — active browser(s) & queue frozen until Resume...');
+  if (autoReason) {
+    const label = job.payload?.filterOnlyMode ? 'Filter Paused' : 'Direct IP Throttled';
+    logJob(job, `⏸️ [Auto-Paused — ${label}] ${phone ? `Unused number "${phone}" kept in queue. ` : ''}Reason: ${autoReason} — Change IP / fix issue then click ▶️ Resume!`);
+  } else {
+    logJob(job, '⏸️ Paused by user — active browser(s) & queue frozen until Resume...');
+  }
   return true;
 }
 
@@ -4416,6 +4556,9 @@ function resumeFbCreatorJob(jobId) {
   const job = fbCreatorJobs.get(jobId);
   if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
   job.paused = false;
+  job.autoPausedReason = '';
+  job._directIpThrottleStreak = 0;
+  job._filterFailureStreak = 0;
   job.state = 'running';
   if (job._pauseWaiters && job._pauseWaiters.size) {
     for (const waiter of job._pauseWaiters) {
@@ -4605,6 +4748,9 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
     if (twofaRes.twoFactorSecret) profile.twoFactorSecret = twofaRes.twoFactorSecret;
     profile.importCookie = finalCookies;
     profile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: '2FA enabled via Accounts Center' };
+    profile.sheetSync = (sheetUrl && sheetUrl.trim())
+      ? { status: 'pending', tab: '', error: 'Waiting for Google Sheet sync...', updatedAt: Date.now() }
+      : { status: 'none', tab: '', error: '', updatedAt: Date.now() };
     fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2));
 
     const record = {

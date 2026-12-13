@@ -507,32 +507,38 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     writePreferences(userDataDir, m, profile.userAgent, !!profile.isMobile && !isNativeGuest);
   }
 
-  const staticPath = path.join(userDataDir, md5(fbccId + '_static'));
-  fs.writeFileSync(staticPath, sunEncode(JSON.stringify(staticConfig)));
-
+  let staticPath = null;
   let webglPath = null;
-  if (profile.webgl) {
-    const gl = resolveWebgl(profile.webgl, profile.browserPlatform || (profile.isMobile ? 'Android' : 'Windows'), fbccId);
-    webglPath = path.join(userDataDir, md5(fbccId + '_webgl') + '_' + (profile.browserPlatform || 'Android'));
-    const webglConfig = {
-      UNMASKED_VENDOR_WEBGL: gl.vendor,
-      UNMASKED_RENDERER_WEBGL: gl.renderer,
-      GPUAdapterInfo: {
-        vendor: String(gl.vendor).toLowerCase(),
-        architecture: gl.architecture || ''
-      },
-      SUPPORTED_EXTENSIONS: []
-    };
-    fs.writeFileSync(webglPath, JSON.stringify(webglConfig));
-  }
+  let dynamicPath = null;
+  let dynamicConfig = {};
 
-  const dynamicPath = path.join(userDataDir, md5(fbccId + '_webrtc'));
-  const dynamicConfig = { StrongBlockList: { Version: '3', Domains: [] }, BlockList: { Version: '1', Domains: [] } };
-  if (profile.timezone) dynamicConfig.TimeZone = profile.timezone;
-  if (profile.geolocation && profile.geolocation.latitude !== undefined) {
-    dynamicConfig.Geoposition = `${profile.geolocation.latitude},${profile.geolocation.longitude},${profile.geolocation.accuracy || 1000}`;
+  if (isSunBrowser) {
+    staticPath = path.join(userDataDir, md5(fbccId + '_static'));
+    fs.writeFileSync(staticPath, sunEncode(JSON.stringify(staticConfig)));
+
+    if (profile.webgl) {
+      const gl = resolveWebgl(profile.webgl, profile.browserPlatform || (profile.isMobile ? 'Android' : 'Windows'), fbccId);
+      webglPath = path.join(userDataDir, md5(fbccId + '_webgl') + '_' + (profile.browserPlatform || 'Android'));
+      const webglConfig = {
+        UNMASKED_VENDOR_WEBGL: gl.vendor,
+        UNMASKED_RENDERER_WEBGL: gl.renderer,
+        GPUAdapterInfo: {
+          vendor: String(gl.vendor).toLowerCase(),
+          architecture: gl.architecture || ''
+        },
+        SUPPORTED_EXTENSIONS: []
+      };
+      fs.writeFileSync(webglPath, JSON.stringify(webglConfig));
+    }
+
+    dynamicPath = path.join(userDataDir, md5(fbccId + '_webrtc'));
+    dynamicConfig = { StrongBlockList: { Version: '3', Domains: [] }, BlockList: { Version: '1', Domains: [] } };
+    if (profile.timezone) dynamicConfig.TimeZone = profile.timezone;
+    if (profile.geolocation && profile.geolocation.latitude !== undefined) {
+      dynamicConfig.Geoposition = `${profile.geolocation.latitude},${profile.geolocation.longitude},${profile.geolocation.accuracy || 1000}`;
+    }
+    fs.writeFileSync(dynamicPath, JSON.stringify(dynamicConfig));
   }
-  fs.writeFileSync(dynamicPath, JSON.stringify(dynamicConfig));
 
   const sunBrowserParams = {
     UserId: String(profile.userId || '1'),
@@ -567,20 +573,22 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   if (staticConfig.WebGLMark) sunBrowserParams.WebGLMark = staticConfig.WebGLMark;
   if (staticConfig.AudioFp !== undefined) sunBrowserParams.AudioFp = staticConfig.AudioFp;
 
-  const featureSupportPath = path.join(userDataDir, md5(fbccId + '_feature_support'));
-  fs.writeFileSync(featureSupportPath, JSON.stringify(['CanvasMarkEx', 'WebGLMarkEx']));
+  if (isSunBrowser) {
+    const featureSupportPath = path.join(userDataDir, md5(fbccId + '_feature_support'));
+    fs.writeFileSync(featureSupportPath, JSON.stringify(['CanvasMarkEx', 'WebGLMarkEx']));
 
-  if (profile.importCookie) {
-    const { cookiesFromLine, cookiesFilePath } = require('./cookies');
-    const lines = Array.isArray(profile.importCookie) ? profile.importCookie : [profile.importCookie];
-    const all = [];
-    for (const line of lines) {
-      if (typeof line === 'string') all.push(...cookiesFromLine(line));
-    }
-    if (all.length) {
-      const file = cookiesFilePath(userDataDir, fbccId);
-      fs.writeFileSync(file, JSON.stringify(all));
-      sunBrowserParams.CookiesFile = file;
+    if (profile.importCookie) {
+      const { cookiesFromLine, cookiesFilePath } = require('./cookies');
+      const lines = Array.isArray(profile.importCookie) ? profile.importCookie : [profile.importCookie];
+      const all = [];
+      for (const line of lines) {
+        if (typeof line === 'string') all.push(...cookiesFromLine(line));
+      }
+      if (all.length) {
+        const file = cookiesFilePath(userDataDir, fbccId);
+        fs.writeFileSync(file, JSON.stringify(all));
+        sunBrowserParams.CookiesFile = file;
+      }
     }
   }
 
@@ -615,6 +623,8 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
     ...(profile.muteAudio ? ['--mute-audio'] : []),
     '--no-first-run',
     '--no-default-browser-check',
+    '--disable-component-update',
+    '--disable-features=OptimizationHints,OptimizationGuideModelDownloading,OptimizationHintsFetching,OptimizationTargetPrediction',
     '--disable-notifications',
     '--disable-save-password-bubble',
     '--disable-background-mode',

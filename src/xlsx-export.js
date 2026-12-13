@@ -288,21 +288,44 @@ ${sheetTags}
 }
 
 /**
- * Generates a native styled .xlsx Excel workbook buffer with columns:
- * UID | Pass | 2FA | Cookies
+ * Generates a native styled .xlsx Excel workbook buffer matching Creator / Google Sheet format:
+ * Number | UID | Pass | (2FA if present) | Cookies | Page | Profile | Created At
  */
 function buildAccountsXlsxBuffer(rows = [], sheetLabel = 'Accounts') {
+  const list = Array.isArray(rows) ? rows : [];
+  const include2fa = list.some(r => {
+    const val = String(r?.twoFactor || '').trim();
+    return val && val.toUpperCase() !== 'N/A';
+  });
+  const columns = include2fa
+    ? [
+        { header: 'Number', width: 18, style: 2 },
+        { header: 'UID', width: 22, style: 2 },
+        { header: 'Pass', width: 18, style: 3 },
+        { header: '2FA', width: 26, style: 4 },
+        { header: 'Cookies', width: 64, style: 5 },
+        { header: 'Page', width: 22, style: 3 },
+        { header: 'Profile', width: 20, style: 3 },
+        { header: 'Created At', width: 22, style: 3 }
+      ]
+    : [
+        { header: 'Number', width: 18, style: 2 },
+        { header: 'UID', width: 22, style: 2 },
+        { header: 'Pass', width: 18, style: 3 },
+        { header: 'Cookies', width: 64, style: 5 },
+        { header: 'Page', width: 22, style: 3 },
+        { header: 'Profile', width: 20, style: 3 },
+        { header: 'Created At', width: 22, style: 3 }
+      ];
   return buildMultiSheetXlsxBuffer([
     {
       name: sheetLabel || 'Accounts',
       headerStyle: 1,
-      columns: [
-        { header: 'UID', width: 22, style: 2 },
-        { header: 'Pass', width: 20, style: 3 },
-        { header: '2FA', width: 26, style: 4 },
-        { header: 'Cookies', width: 68, style: 5 }
-      ],
-      rows: (rows || []).map(r => [r.uid || '', r.pass || '', r.twoFactor || '', r.cookies || ''])
+      columns,
+      rows: list.map(r => include2fa
+        ? [r.number || '', r.uid || '', r.pass || '', r.twoFactor || '', r.cookies || '', r.page || 'No Create', r.profileName || '', r.createdAt || '']
+        : [r.number || '', r.uid || '', r.pass || '', r.cookies || '', r.page || 'No Create', r.profileName || '', r.createdAt || '']
+      )
     }
   ]);
 }
