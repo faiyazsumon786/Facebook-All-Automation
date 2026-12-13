@@ -78,6 +78,8 @@ app.on('web-contents-created', (_event, contents) => {
 });
 
 let mainWindow = null;
+let floatingWindow = null;
+let floatingBoundsPos = null;
 let serverHandle = null;
 let licenseVerified = false;
 let lastLicenseError = '';
@@ -156,7 +158,65 @@ function createWindow() {
   for (const event of ['maximize', 'unmaximize']) mainWindow.on(event, () => {
     mainWindow.webContents.send('window-state', { maximized: mainWindow.isMaximized() });
   });
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => {
+    mainWindow = null;
+    if (floatingWindow && !floatingWindow.isDestroyed()) {
+      try { floatingWindow.close(); } catch {}
+    }
+    floatingWindow = null;
+  });
+}
+
+function createOrShowFloatingWindow() {
+  if (!licenseVerified || !serverHandle) return false;
+  if (floatingWindow && !floatingWindow.isDestroyed()) {
+    floatingWindow.setAlwaysOnTop(true, 'floating');
+    floatingWindow.showInactive();
+    return true;
+  }
+  const winW = 344;
+  const winH = 82;
+  let x = floatingBoundsPos?.x;
+  let y = floatingBoundsPos?.y;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    try {
+      const wa = screen.getPrimaryDisplay().workArea;
+      x = wa.x + Math.round((wa.width - winW) / 2);
+      y = wa.y + wa.height - winH - 18;
+    } catch {
+      x = 500;
+      y = 650;
+    }
+  }
+  floatingWindow = new BrowserWindow({
+    width: winW,
+    height: winH,
+    x,
+    y,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    hasShadow: false,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+  floatingWindow.setAlwaysOnTop(true, 'floating');
+  floatingWindow.loadURL(`http://127.0.0.1:${serverHandle.port}/floating-pause.html`);
+  floatingWindow.on('moved', () => {
+    if (!floatingWindow || floatingWindow.isDestroyed()) return;
+    const [fx, fy] = floatingWindow.getPosition();
+    floatingBoundsPos = { x: fx, y: fy };
+  });
+  floatingWindow.on('closed', () => { floatingWindow = null; });
+  return true;
 }
 
 function loadLicenseScreen() {
@@ -228,6 +288,64 @@ ipcMain.handle('window-control', (event, action) => {
     else mainWindow.maximize();
   } else if (action === 'close') { mainWindow.close(); return; }
   return { maximized: mainWindow.isMaximized() };
+});
+
+ipcMain.handle('floating-control', (event, action) => {
+  const fromMain = event.sender === mainWindow?.webContents && event.senderFrame === mainWindow.webContents.mainFrame;
+  const fromFloating = event.sender === floatingWindow?.webContents && event.senderFrame === floatingWindow.webContents.mainFrame;
+  if (!fromMain && !fromFloating) return { ok: false };
+
+  if (action === 'show') {
+    return { ok: createOrShowFloatingWindow(), visible: true };
+  }
+  if (action === 'hide') {
+    if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.hide();
+    return { ok: true, visible: false };
+  }
+  if (action === 'toggle') {
+    if (floatingWindow && !floatingWindow.isDestroyed() && floatingWindow.isVisible()) {
+      floatingWindow.hide();
+      return { ok: true, visible: false };
+    }
+    return { ok: createOrShowFloatingWindow(), visible: true };
+  }
+  if (action === 'ip-alert') {
+    createOrShowFloatingWindow();
+    if (floatingWindow && !floatingWindow.isDestroyed()) {
+      floatingWindow.setAlwaysOnTop(true, 'screen-saver');
+      floatingWindow.showInactive();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.flashFrame(true); } catch {}
+    }
+    try {
+      if (electron.Notification && electron.Notification.isSupported()) {
+        const n = new electron.Notification({
+          title: '⚠️ IP Blocked — Auto-Paused!',
+          body: 'Facebook IP ব্লক ধরা পড়েছে। নতুন IP/নেটওয়ার্ক কানেক্ট করে ▶️ Resume চাপুন — সব আনইউজড নাম্বার নিরাপদ আছে।'
+        });
+        n.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        n.show();
+      }
+    } catch {}
+    return { ok: true, visible: true };
+  }
+  if (action === 'focus-main') {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try { mainWindow.flashFrame(false); } catch {}
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+    return { ok: true };
+  }
+  return { ok: false };
 });
 
 ipcMain.handle('pick-video', async () => {
@@ -389,6 +507,7 @@ app.on('before-quit', async (event) => {
   quitting = true;
   stopHeartbeat();
   try {
+    if (floatingWindow && !floatingWindow.isDestroyed()) floatingWindow.close();
     await downloads?.close();
     await stopAll();
   } catch (e) {}

@@ -251,7 +251,13 @@ if (window.fsApp?.integratedTitleBar) {
             <span style="display:inline-flex;align-items:center;gap:5px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#fbbf24;"></span> Checkpoint: <strong id="stat-checkpoint" style="color:#fbbf24;">0</strong></span>
             <span style="display:inline-flex;align-items:center;gap:5px;"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:#94a3b8;"></span> Unverified: <strong id="stat-unverified" style="color:#94a3b8;">0</strong></span>
           </div>
-          <button type="button" id="btn-quick-check-sessions" class="btn-secondary" style="border-color:rgba(16,185,129,0.4);color:#34d399;font-size:12px;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;" title="Check Facebook cookie login session in background without opening browsers">⚡ Check All Sessions</button>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;color:#cbd5e1;background:rgba(30,41,59,0.8);border:1px solid var(--line);border-radius:var(--radius);padding:4px 9px;cursor:pointer;" title="Automatically deletes fb-create-* profiles & their heavy browser data folders 24 hours after creation (keeps CSV & Google Sheet data safe)">
+              <input type="checkbox" id="chk-auto-delete-24h" checked style="accent-color:#38bdf8;cursor:pointer;">
+              <span>🧹 Auto-Delete &gt;24h</span>
+            </label>
+            <button type="button" id="btn-quick-check-sessions" class="btn-secondary" style="border-color:rgba(16,185,129,0.4);color:#34d399;font-size:12px;padding:4px 10px;display:inline-flex;align-items:center;gap:5px;" title="Check Facebook cookie login session in background without opening browsers">⚡ Check All Sessions</button>
+          </div>
         </div>
         <div class="profile-filters">
           <input id="directory-search" aria-label="Search profiles" type="search" placeholder="Search UID, number or name">
@@ -1908,6 +1914,7 @@ if (window.fsApp?.integratedTitleBar) {
           <button type="button" id="btn-start-fb-creator" class="btn-primary" style="flex:1;padding:12px;font-size:14px;font-weight:600;">🚀 Launch Chrome &amp; Create FB Account</button>
           <button type="button" id="btn-pause-fb-creator" class="btn-secondary hidden" style="padding:12px 16px;font-size:13px;font-weight:600;border:1px solid rgba(251,191,36,0.45);color:#fbbf24;">⏸️ Pause</button>
           <button type="button" id="btn-cancel-fb-creator" class="btn-danger hidden" style="padding:12px 16px;font-size:13px;font-weight:600;">Cancel</button>
+          <button type="button" id="btn-floating-pause-bar" class="btn-secondary" style="padding:12px 13px;font-size:12px;font-weight:600;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;" title="Show/Hide Always-on-Top Sticky Pause/Resume widget over Chrome browsers">📌 Sticky Bar</button>
         </div>
       </div>
     </div>

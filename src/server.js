@@ -41,6 +41,7 @@ const {
 const {
   startFbCreatorJob,
   getFbCreatorJob,
+  getActiveFbCreatorJobSummary,
   pauseFbCreatorJob,
   resumeFbCreatorJob,
   cancelFbCreatorJob,
@@ -48,7 +49,9 @@ const {
   setFbCreatorOtp,
   run2faAndExportForProfile,
   parseProxyInput,
-  cleanupUncreatedCreatorProfiles
+  cleanupUncreatedCreatorProfiles,
+  cleanupExpiredCreatorProfiles,
+  startAutoDelete24hLoop
 } = require('./fb-creator');
 const {
   GOOGLE_APPS_SCRIPT_CODE,
@@ -58,6 +61,8 @@ const {
   formatLocalDateTime,
   loadSheetUrl,
   saveSheetUrl,
+  loadAutoDelete24h,
+  saveAutoDelete24h,
   testSheetWebhook,
   pushToLiveSheet,
   syncLocalAccountsToSheet,
@@ -364,8 +369,29 @@ async function handleApi(req, res, url) {
       }
     }
 
+    if (url.pathname === '/api/profiles/auto-delete-config' && req.method === 'GET') {
+      return send(res, 200, { ok: true, enabled: loadAutoDelete24h() });
+    }
+
+    if (url.pathname === '/api/profiles/auto-delete-config' && req.method === 'POST') {
+      const body = await readBody(req);
+      const enabled = body.enabled !== false;
+      saveAutoDelete24h(enabled);
+      let cleanupRes = { deleted: [], orphansRemoved: 0 };
+      if (enabled && body.runNow) {
+        cleanupRes = cleanupExpiredCreatorProfiles({ force: true });
+      }
+      return send(res, 200, {
+        ok: true,
+        enabled,
+        deletedCount: cleanupRes.deleted?.length || 0,
+        orphansRemoved: cleanupRes.orphansRemoved || 0
+      });
+    }
+
     if (url.pathname === '/api/profiles' && req.method === 'GET') {
       cleanupUncreatedCreatorProfiles();
+      cleanupExpiredCreatorProfiles();
       ensureProfileNumbers(PROFILES_DIR);
       const { byProfile, byUid } = readCreatedAccountsFallback();
       const sessions = Object.fromEntries(listSessions().map((s) => [s.name, s]));
@@ -419,7 +445,7 @@ async function handleApi(req, res, url) {
           webgl: p.webgl
         };
       });
-      return send(res, 200, { list: profiles });
+      return send(res, 200, { list: profiles, autoDelete24h: loadAutoDelete24h() });
     }
 
     if (url.pathname === '/api/upload/start' && req.method === 'POST') {
@@ -881,6 +907,10 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok });
     }
 
+    if (url.pathname === '/api/fb-creator/active' && req.method === 'GET') {
+      return send(res, 200, { ok: true, job: getActiveFbCreatorJobSummary() });
+    }
+
     if (url.pathname === '/api/fb-creator/status' && req.method === 'GET') {
       const jobId = url.searchParams.get('id');
       if (!jobId) return send(res, 400, { error: 'job id is required' });
@@ -1331,6 +1361,7 @@ function startServer(port = PORT) {
       const actualPort = server.address().port;
       console.log(`API server running at http://127.0.0.1:${actualPort}`);
       startAutoSheetSyncLoop(20000);
+      startAutoDelete24hLoop(10 * 60 * 1000);
       resolve({ server, port: actualPort });
     });
   });

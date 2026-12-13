@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('fsApp', {
   integratedTitleBar: process.platform === 'win32',
   restartApp: () => ipcRenderer.invoke('app-restart'),
   windowControl: action => ipcRenderer.invoke('window-control', action),
+  floatingControl: action => ipcRenderer.invoke('floating-control', action),
   onWindowState: callback => {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('window-state', listener);

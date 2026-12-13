@@ -503,7 +503,7 @@ function launchKernel(profile, userDataDir, { ephemeralDebugPort = false } = {})
   const { staticConfig, metrics: m, fbccId } = buildKernelConfig(profile, userDataDir);
   const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
 
-  if (profile.writePrefs !== false) {
+  if (profile.writePrefs !== false && !(isNativeGuest && profile.useGuestFlag)) {
     writePreferences(userDataDir, m, profile.userAgent, !!profile.isMobile && !isNativeGuest);
   }
 

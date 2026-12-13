@@ -868,6 +868,9 @@ async function refreshProfiles() {
   const data = await api.get('/profiles');
   if (version !== refreshVersion) return;
   state.profiles = data.list;
+  if ($('chk-auto-delete-24h') && typeof data.autoDelete24h === 'boolean') {
+    $('chk-auto-delete-24h').checked = data.autoDelete24h;
+  }
   $('connection-status').textContent = 'Connected';
   $('connection-status').classList.remove('offline');
   for (const selection of [state.checked, state.uploadChecked]) {
@@ -1628,6 +1631,26 @@ async function init() {
   };
   if ($('btn-export-folder-excel')) $('btn-export-folder-excel').onclick = () => exportFolderAccounts('excel');
   if ($('btn-export-folder-csv')) $('btn-export-folder-csv').onclick = () => exportFolderAccounts('csv');
+
+  if ($('chk-auto-delete-24h')) {
+    $('chk-auto-delete-24h').onchange = async (e) => {
+      const enabled = !!e.target.checked;
+      try {
+        const res = await api.post('/profiles/auto-delete-config', { enabled, runNow: enabled });
+        if (enabled) {
+          const msg = res.deletedCount > 0 || res.orphansRemoved > 0
+            ? `🧹 Auto-Delete (>24h) ON — cleaned ${res.deletedCount} expired profile(s) & ${res.orphansRemoved} orphan folder(s)!`
+            : '🧹 Auto-Delete (>24h) enabled! Any fb-create profile older than 24h will be removed automatically.';
+          toast(msg);
+          if (res.deletedCount > 0) await refreshProfiles();
+        } else {
+          toast('Auto-Delete (>24h) paused.');
+        }
+      } catch (err) {
+        toast('Failed to update Auto-Delete setting: ' + err.message, true);
+      }
+    };
+  }
 
   if ($('btn-profiles-export-selected')) {
     $('btn-profiles-export-selected').onclick = async () => {

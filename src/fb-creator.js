@@ -8,7 +8,7 @@ const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow, dismissOnboardingNux } = require('./twofa-setup');
-const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, saveSheetUrl, LOCAL_JSON } = require('./sheet-sync');
+const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, loadCreatorReports, saveSheetUrl, loadSheetUrl, loadAutoDelete24h, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
@@ -729,9 +729,19 @@ async function locateNameInputs(page) {
   })()`, 3500).catch(() => ({ found: false, fn: null, ln: null }));
 }
 
+function isTemporaryIpBlockText(lower = '') {
+  const t = String(lower || '').toLowerCase();
+  return (
+    t.includes('temporarily blocked') ||
+    t.includes('misusing this feature') ||
+    t.includes('going too fast')
+  );
+}
+
 function isFeatureLimitText(lower = '') {
   const t = String(lower || '').toLowerCase();
   return (
+    isTemporaryIpBlockText(t) ||
     t.includes('we limit how often you can') ||
     t.includes("you can't use this feature") ||
     t.includes('protect the community from spam')
@@ -744,6 +754,13 @@ async function handleFeatureLimitScreen(page, log, { instantExit = false } = {})
     lower: (document.body?.innerText || '').toLowerCase()
   }), 3500).catch(() => ({ url: '', lower: '' }));
   if (!isFeatureLimitText(state.lower)) return 'none';
+
+  if (isTemporaryIpBlockText(state.lower)) {
+    if (typeof log === 'function') {
+      log('🚨 Facebook IP Block detected ("You\'re Temporarily Blocked — misusing this feature by going too fast")!');
+    }
+    return 'ip_blocked';
+  }
 
   if (instantExit) {
     if (typeof log === 'function') {
@@ -826,14 +843,16 @@ async function handleFeatureLimitScreen(page, log, { instantExit = false } = {})
 }
 
 async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeoutMs = 45000, instantRateLimitExit = false, job = null } = {}) {
-  let deadline = Date.now() + timeoutMs;
+  const formScanStartedAt = Date.now();
+  let deadline = formScanStartedAt + timeoutMs;
   let lastClickAt = 0;
   let netRetries = 0;
   let diagLogged = false;
 
   while (Date.now() < deadline) {
-    deadline += await waitIfPaused(job);
+    deadline += await waitIfPaused(job, job?.preOtpSignal);
     if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
+    if (job?.preOtpSignal?.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
     // Detect browser / proxy connection error pages and retry rotating proxy up to 3 times
     const errCode = await page.evaluate(`(() => {
       if (location.href.startsWith('chrome-error://')) {
@@ -858,8 +877,8 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
     await dismissCookieBanner(page);
 
     const flState = await handleFeatureLimitScreen(page, log, { instantExit: instantRateLimitExit });
-    if (flState === 'still_limited') {
-      return { found: false, rateLimited: true };
+    if (flState === 'ip_blocked' || flState === 'still_limited') {
+      return { found: false, rateLimited: true, isIpBlocked: flState === 'ip_blocked' };
     }
     if (flState === 'dismissed') {
       await page.waitForTimeout(700);
@@ -868,13 +887,26 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
         await page.evaluate('window.onbeforeunload = null; window.addEventListener("beforeunload", function(e){ e.stopImmediatePropagation(); }, true);', 1500).catch(() => {});
         await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 1500).catch(() => {});
         await page.goto(signupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(800);
+        await page.waitForTimeout(350);
       }
     }
 
     const located = await locateNameInputs(page);
     if (located && located.found) {
-      return located;
+      // Settle 2-3s from signup page open before typing Name so page scripts finish without slow full-load blocking
+      const targetSettleMs = 2200 + Math.floor(Math.random() * 1000);
+      const elapsedMs = Date.now() - formScanStartedAt;
+      const waitMoreMs = elapsedMs < targetSettleMs ? (targetSettleMs - elapsedMs) : 250;
+      if (waitMoreMs > 0) await page.waitForTimeout(waitMoreMs);
+      const flAfterWait = await handleFeatureLimitScreen(page, log, { instantExit: instantRateLimitExit });
+      if (flAfterWait === 'ip_blocked' || flAfterWait === 'still_limited') {
+        return { found: false, rateLimited: true, isIpBlocked: flAfterWait === 'ip_blocked' };
+      }
+      const reLocated = await locateNameInputs(page);
+      if (reLocated && reLocated.found) {
+        return reLocated;
+      }
+      continue;
     }
 
     // Handle desktop landing ("Create new account") AND mobile Meta splash ("Get started")
@@ -931,7 +963,7 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
       }
     }
 
-    await page.waitForTimeout(800);
+    await page.waitForTimeout(350);
     if (!diagLogged && Date.now() > deadline - 37000) {
       diagLogged = true;
       const diag = await page.evaluate(() => ({
@@ -1454,16 +1486,16 @@ async function locateInputByMeta(page, { tag, preferredSelectors = [], metaKeywo
 
 async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
   const rect = await page.evaluate(`((exactList, partialList) => {
-    const els = Array.from(document.querySelectorAll('a[data-testid="open-registration-form-button"], a[href*="/r.php"], a[href*="/reg"], button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"]'));
+    const els = Array.from(document.querySelectorAll('a[data-testid="open-registration-form-button"], a[href*="/r.php"], a[href*="/reg"], button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"], input[type="button"], a[role="button"]'));
     const matches = [];
     for (const el of els) {
       if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
       if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 45 || r.height < 22 || r.right <= 0 || r.left >= window.innerWidth) continue;
+      if (r.width < 30 || r.height < 18) continue;
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
-      const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const txt = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       if (!txt) continue;
       const isExact = exactList.includes(txt);
       const isPartial = !isExact && partialList.some(p => txt.includes(p));
@@ -1474,17 +1506,22 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
     if (!matches.length) return null;
     matches.sort((a, b) => (a.isExact === b.isExact ? a.area - b.area : (a.isExact ? -1 : 1)));
     const target = matches[0].el;
-    target.scrollIntoView({ block: 'center' });
+    target.setAttribute('data-fc-btn-target', '1');
+    target.scrollIntoView({ block: 'center', inline: 'center' });
     const r = target.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (target.innerText || target.value || '').trim() };
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (target.innerText || target.textContent || target.value || '').trim() };
   })(${JSON.stringify(exactTexts)}, ${JSON.stringify(partialTexts)})`).catch(() => null);
 
   if (!rect || rect.x <= 0) return null;
   if (typeof page.mouseMove === 'function') {
     await page.mouseMove(rect.x, rect.y);
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(100);
   }
   await page.mouseClick(rect.x, rect.y);
+  await page.evaluate(`(() => {
+    const el = document.querySelector('[data-fc-btn-target="1"]');
+    if (el) el.removeAttribute('data-fc-btn-target');
+  })()`).catch(() => {});
   return rect.text || 'Button';
 }
 
@@ -1567,6 +1604,8 @@ async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsAp
     'send code via whatsapp',
     'resend code to whatsapp',
     'resend code via whatsapp',
+    'send code to whatsapp',
+    'resend via whatsapp',
     'send code by whatsapp',
     'send by whatsapp',
     'send via whatsapp',
@@ -1585,12 +1624,12 @@ async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsAp
     'send new code',
     'request another code'
   ];
-  const clickMatch = async (targets, insideDialogOnly = false, skipWhatsapp = false) => {
-    const rect = await page.evaluate(`((targetList, dialogOnly, skipWa) => {
+  const clickMatch = async (targets, insideDialogOnly = false, skipWhatsapp = false, includeRadios = false) => {
+    const rect = await page.evaluate(`((targetList, dialogOnly, skipWa, withRadios) => {
       const dlg = document.querySelector('[role="dialog"]');
       if (dialogOnly && !dlg) return null;
       const root = dialogOnly ? dlg : document;
-      const sel = dialogOnly
+      const sel = (dialogOnly || withRadios)
         ? 'button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"], [role="radio"], label'
         : 'button, [role="button"], a, input[type="submit"], input[type="button"], span[role="link"]';
       const els = Array.from(root.querySelectorAll(sel));
@@ -1624,8 +1663,8 @@ async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsAp
       const chosen = matches[0].el;
       chosen.scrollIntoView({ block: 'center' });
       const r = chosen.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (chosen.innerText || chosen.value || '').trim(), isRadio: matches[0].isRadio };
-    })(${JSON.stringify(targets)}, ${Boolean(insideDialogOnly)}, ${Boolean(skipWhatsapp)})`).catch(() => null);
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (chosen.innerText || chosen.value || '').trim(), isRadio: matches[0].isRadio, inDialog: !!dlg };
+    })(${JSON.stringify(targets)}, ${Boolean(insideDialogOnly)}, ${Boolean(skipWhatsapp)}, ${Boolean(includeRadios)})`).catch(() => null);
     if (!rect || rect.x <= 0) return null;
     if (typeof page.mouseMove === 'function') {
       await page.mouseMove(rect.x, rect.y);
@@ -1645,14 +1684,16 @@ async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsAp
       let confirmModalObj = null;
       for (let waitTry = 0; waitTry < 4 && !confirmModalObj; waitTry++) {
         await page.waitForTimeout(450);
-        confirmModalObj = await clickMatch(primaryTexts, false, skipWa)
-          || await clickMatch([...primaryTexts, 'send', 'ok', 'yes'], true, skipWa);
+        confirmModalObj = await clickMatch(primaryTexts, true, skipWa, true)
+          || await clickMatch(primaryTexts, false, skipWa, true)
+          || await clickMatch([...primaryTexts, 'send', 'ok', 'yes'], true, skipWa, true);
       }
       if (confirmModalObj) {
         clicked = `${clicked} → ${confirmModalObj.text || 'Resend'}`;
         if (confirmModalObj.isRadio) {
           await page.waitForTimeout(300);
-          const dlgSubmit = await clickMatch(['continue', 'send', 'resend', 'ok', 'next'], true, false);
+          const dlgSubmit = await clickMatch(['continue', 'send', 'resend', 'ok', 'next'], !!confirmModalObj.inDialog, false, false)
+            || await clickMatch(['continue', 'send', 'resend', 'ok', 'next'], false, false, false);
           if (dlgSubmit) clicked = `${clicked} → ${dlgSubmit.text || 'Continue'}`;
         }
       }
@@ -1685,9 +1726,12 @@ async function waitAndFillOtp(page, job, log) {
   let limitedResendReloadDone = false;
 
   while (Date.now() < deadline) {
-    deadline += await waitIfPaused(job);
+    deadline += await waitIfPaused(job, job?.preOtpSignal);
     if (job.controller.signal.aborted) {
       throw new Error('Cancelled by user');
+    }
+    if (job.preOtpSignal?.aborted) {
+      throw new Error('AUTO_PAUSE_IP_CLOSE');
     }
 
     const dismissedCookie = await dismissCookieBanner(page, log);
@@ -1731,7 +1775,13 @@ async function waitAndFillOtp(page, job, log) {
         lower.includes("help us confirm it's you") ||
         (/\\/checkpoint(\\/|\\?|$)/i.test(pathOnly) && !hasOtpField && !hasOtpWords);
 
+      const isIpBlockNotice = !isCaptcha && (
+        lower.includes('temporarily blocked') ||
+        lower.includes('misusing this feature') ||
+        lower.includes('going too fast')
+      );
       const isFeatureLimit = !isCaptcha && (
+        isIpBlockNotice ||
         lower.includes('we limit how often you can') ||
         lower.includes("you can't use this feature") ||
         lower.includes('protect the community from spam')
@@ -1912,10 +1962,11 @@ async function waitAndFillOtp(page, job, log) {
         bodyLowerAll.includes('terms and privacy policy')
       );
 
-      return { url, lower: lower.slice(0, 4000), bodyLen: bodyText.length, isHomeFeed, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice, isFeatureLimit, isNuxSkip };
-    })()`).catch(() => ({ url: '', lower: '', bodyLen: 0, isHomeFeed: false, isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false, isFeatureLimit: false, isNuxSkip: false }));
+      return { url, lower: lower.slice(0, 4000), bodyLen: bodyText.length, isHomeFeed, isConfirmScreen, isCaptcha, formError, isOnRegForm, hasVisibleBusy, submitBtnIdle, hasMobileConsentPrompt, isWhatsAppDeliveryPrompt, isErrorPage, isSaveDevice, isFeatureLimit, isIpBlockNotice, isNuxSkip };
+    })()`).catch(() => ({ url: '', lower: '', bodyLen: 0, isHomeFeed: false, isConfirmScreen: false, isCaptcha: false, formError: '', isOnRegForm: false, hasVisibleBusy: false, submitBtnIdle: false, hasMobileConsentPrompt: false, isWhatsAppDeliveryPrompt: false, isErrorPage: false, isSaveDevice: false, isFeatureLimit: false, isIpBlockNotice: false, isNuxSkip: false }));
 
     if (screenState.isSaveDevice) {
+      job.markPostSignup?.();
       loggedInBypassStreak = 0;
       await dismissSaveDeviceWithNotNow(page, log);
       stuckOnRegStreak = 0;
@@ -1924,6 +1975,7 @@ async function waitAndFillOtp(page, job, log) {
     }
 
     if (screenState.isNuxSkip) {
+      job.markPostSignup?.();
       loggedInBypassStreak = 0;
       await dismissOnboardingNux(page, log);
       await page.waitForTimeout(900);
@@ -1944,7 +1996,15 @@ async function waitAndFillOtp(page, job, log) {
     }
 
     if (screenState.isFeatureLimit) {
-      if (job.allowFreshBrowserRetry) {
+      if (screenState.isIpBlockNotice) {
+        job.failStage = 'Signup Form';
+        job.failReason = 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").';
+        job.hitFormError = true;
+        job.hitRateLimit = true;
+        log(`🚨 [IP Block] ${job.failReason}`);
+        return false;
+      }
+      if (job.allowFreshBrowserRetry || job.autoPauseDirectNet) {
         job.failStage = 'Signup Form';
         job.failReason = 'Rate limited ("We limit how often you can post, comment or do other things...").';
         job.hitFormError = true;
@@ -2010,6 +2070,7 @@ async function waitAndFillOtp(page, job, log) {
     errorPageStreak = 0;
 
     if (screenState.isWhatsAppDeliveryPrompt && Date.now() - lastWhatsappClickAt > 2500) {
+      job.markPostSignup?.();
       const waTarget = await page.evaluate(`(() => {
         const isVis = (el) => {
           if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
@@ -2165,6 +2226,7 @@ async function waitAndFillOtp(page, job, log) {
     captchaStreak = 0;
 
     if (screenState.isConfirmScreen) {
+      job.markPostSignup?.();
       const foundOtp = await locateOtpInput(page);
 
       if (foundOtp) {
@@ -2178,15 +2240,11 @@ async function waitAndFillOtp(page, job, log) {
           if (!limitedResendReloadDone) {
             limitedResendReloadDone = true;
             const resendOpts = { preferWhatsApp: !job.isLimitedMode };
-            log(`⏳ Confirmation screen loaded — waiting 3s before 1st resend code${resendOpts.preferWhatsApp ? ' (WhatsApp priority)' : ''}...`);
+            log(`⏳ Confirmation screen loaded — waiting 3s before resend code${resendOpts.preferWhatsApp ? ' (WhatsApp priority)' : ' (SMS priority)'}...`);
             await page.waitForTimeout(3000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
-            await clickResendCodeOnce(page, log, '1/2', resendOpts);
-            await page.waitForTimeout(2000);
-            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
-
-            await clickResendCodeOnce(page, log, '2/2', resendOpts);
+            await clickResendCodeOnce(page, log, '1/1', resendOpts);
             await page.waitForTimeout(2000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
@@ -2482,6 +2540,102 @@ function cleanupUncreatedCreatorProfiles() {
   return removed;
 }
 
+let _lastExpiredCleanupAt = 0;
+let _autoDelete24hTimer = null;
+
+function cleanupExpiredCreatorProfiles({ force = false, maxAgeMs = 24 * 60 * 60 * 1000 } = {}) {
+  const enabled = loadAutoDelete24h();
+  if (!force && !enabled) return { ok: true, skipped: true, enabled, deleted: [], orphansRemoved: 0 };
+
+  const now = Date.now();
+  if (!force && now - _lastExpiredCleanupAt < 5 * 60 * 1000) {
+    return { ok: true, skipped: true, enabled, deleted: [], orphansRemoved: 0 };
+  }
+  _lastExpiredCleanupAt = now;
+
+  const profilesDir = path.join(storageRoot, 'profiles');
+  const dataRootDir = path.join(storageRoot, 'data');
+  const runningSet = new Set(
+    listSessions()
+      .filter(s => s && ['running', 'starting', 'stopping'].includes(s.state))
+      .map(s => s.name)
+  );
+  const hasSheetUrl = !!loadSheetUrl();
+  const deleted = [];
+
+  if (fs.existsSync(profilesDir)) {
+    let files = [];
+    try { files = fs.readdirSync(profilesDir).filter(f => (f.startsWith('fb-create-') || f.startsWith('fb-filter-')) && f.endsWith('.json')); } catch {}
+    for (const file of files) {
+      const name = file.slice(0, -5);
+      if (activeCreatorProfiles.has(name) || runningSet.has(name)) continue;
+      const fullPath = path.join(profilesDir, file);
+      try {
+        const st = fs.statSync(fullPath);
+        const p = JSON.parse(fs.readFileSync(fullPath, 'utf8'));
+        const parsedCreated = Date.parse(p.createdAt);
+        const createdMs = Number.isFinite(parsedCreated) ? parsedCreated : (st.birthtimeMs || st.mtimeMs || 0);
+        if (!createdMs || (now - createdMs) < maxAgeMs) continue;
+
+        // Protect pending Sheet sync under 48h when a Live Sheet URL is configured so credentials finish syncing first
+        if (hasSheetUrl && p.sheetSync?.status === 'pending' && (now - createdMs) < 48 * 60 * 60 * 1000) {
+          continue;
+        }
+
+        fs.unlinkSync(fullPath);
+        try { forgetUidCheck(name); } catch {}
+        const dataDir = path.join(dataRootDir, name);
+        if (fs.existsSync(dataDir)) {
+          try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
+        }
+        deleted.push(name);
+      } catch {}
+    }
+  }
+
+  let orphansRemoved = 0;
+  if (fs.existsSync(dataRootDir)) {
+    try {
+      const existingProfs = new Set(
+        fs.existsSync(profilesDir) ? fs.readdirSync(profilesDir).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : []
+      );
+      for (const entry of fs.readdirSync(dataRootDir)) {
+        if (!entry.startsWith('fb-create-') && !entry.startsWith('fb-filter-')) continue;
+        if (existingProfs.has(entry) || activeCreatorProfiles.has(entry) || runningSet.has(entry)) continue;
+        const fullData = path.join(dataRootDir, entry);
+        try {
+          const st = fs.statSync(fullData);
+          if (!st.isDirectory()) continue;
+          // Clean orphan data dirs older than 10 minutes
+          if ((now - (st.mtimeMs || st.birthtimeMs || 0)) >= 10 * 60 * 1000) {
+            fs.rmSync(fullData, { recursive: true, force: true });
+            orphansRemoved++;
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
+  if (deleted.length || orphansRemoved) {
+    console.log(`[AutoDelete24h] Cleaned ${deleted.length} expired (>24h) profile(s) & ${orphansRemoved} orphan data folder(s).`);
+  }
+  return { ok: true, enabled, deleted, orphansRemoved };
+}
+
+function startAutoDelete24hLoop(intervalMs = 10 * 60 * 1000) {
+  if (_autoDelete24hTimer) return _autoDelete24hTimer;
+  _autoDelete24hTimer = setInterval(() => {
+    try { cleanupExpiredCreatorProfiles(); } catch {}
+  }, intervalMs);
+  if (typeof _autoDelete24hTimer.unref === 'function') {
+    _autoDelete24hTimer.unref();
+  }
+  setTimeout(() => {
+    try { cleanupExpiredCreatorProfiles(); } catch {}
+  }, 6000).unref?.();
+  return _autoDelete24hTimer;
+}
+
 async function saveAndSyncCreatorReport(sheetUrl, entry, log = () => {}) {
   const saved = saveCreatorReportEntry(entry);
   if (
@@ -2592,6 +2746,9 @@ async function inspectRegPhoneValidation(page) {
       bodyLower.includes('we limit how often you can') ||
       bodyLower.includes("you can't use this feature") ||
       bodyLower.includes('protect the community from spam') ||
+      bodyLower.includes('misusing this feature') ||
+      bodyLower.includes('going too fast') ||
+      bodyLower.includes('temporarily blocked') ||
       url.includes('/error');
     const isBlocked =
       bodyLower.includes("confirm you're human") ||
@@ -2749,7 +2906,7 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
       const profile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
       profile.locale = 'en-US';
       profile.nativeGuestMode = true;
-      profile.useGuestFlag = false;
+      profile.useGuestFlag = true;
       profile.muteAudio = true;
       profile.skipUserAgentFlag = true;
       profile.skipCdpUaOverride = true;
@@ -3085,27 +3242,28 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
   }
 }
 
-async function waitIfPaused(job) {
+async function waitIfPaused(job, extraSignal = null) {
   if (!job || !job.paused) return 0;
-  if (job.stopRequested || job.controller?.signal?.aborted) return 0;
+  if (job.stopRequested || job.controller?.signal?.aborted || extraSignal?.aborted) return 0;
   const pausedAt = Date.now();
   await new Promise((resolve) => {
     if (!job._pauseWaiters) job._pauseWaiters = new Set();
     const entry = { resolve };
     job._pauseWaiters.add(entry);
     const sig = job.controller?.signal;
-    if (sig) {
-      const onAbort = () => {
-        job._pauseWaiters?.delete(entry);
-        resolve();
-      };
-      sig.addEventListener('abort', onAbort, { once: true });
-    }
+    const onAbort = () => {
+      job._pauseWaiters?.delete(entry);
+      sig?.removeEventListener('abort', onAbort);
+      extraSignal?.removeEventListener('abort', onAbort);
+      resolve();
+    };
+    if (sig) sig.addEventListener('abort', onAbort, { once: true });
+    if (extraSignal) extraSignal.addEventListener('abort', onAbort, { once: true });
   });
   return Math.max(0, Date.now() - pausedAt);
 }
 
-function attachPauseGateToPage(page, job) {
+function attachPauseGateToPage(page, job, extraSignal = null) {
   if (!page || !job || page._pauseGateAttached) return page;
   page._pauseGateAttached = true;
   const methods = ['waitForTimeout', 'evaluate', 'mouseClick', 'mouseMove', 'touchTap', 'humanType', 'keyboardType', 'keyboardPress', 'goto', 'reload'];
@@ -3113,11 +3271,27 @@ function attachPauseGateToPage(page, job) {
     if (typeof page[m] !== 'function') continue;
     const orig = page[m].bind(page);
     page[m] = async (...args) => {
-      await waitIfPaused(job);
+      if (extraSignal?.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+      await waitIfPaused(job, extraSignal);
       if (job.controller?.signal?.aborted) throw new Error('Cancelled by user');
-      const res = await orig(...args);
-      await waitIfPaused(job);
+      if (extraSignal?.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+      let res;
+      if (m === 'waitForTimeout' && extraSignal) {
+        res = await new Promise((resolve, reject) => {
+          const onExtraAbort = () => reject(new Error('AUTO_PAUSE_IP_CLOSE'));
+          extraSignal.addEventListener('abort', onExtraAbort, { once: true });
+          orig(...args).then(
+            (v) => { extraSignal.removeEventListener('abort', onExtraAbort); resolve(v); },
+            (e) => { extraSignal.removeEventListener('abort', onExtraAbort); reject(e); }
+          );
+        });
+      } else {
+        res = await orig(...args);
+      }
+      if (extraSignal?.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+      await waitIfPaused(job, extraSignal);
       if (job.controller?.signal?.aborted) throw new Error('Cancelled by user');
+      if (extraSignal?.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
       return res;
     };
   }
@@ -3149,13 +3323,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   const prefix = job.total > 1 ? `[#${item.index}] ` : '';
   const log = (msg) => logJob(job, `${prefix}${msg}`);
 
+  const cleanPhone = String(item.phone || '').trim();
   let connection = null;
   let page = null;
   let finalName = '';
   let keepProfile = false;
   let otpSubmitted = false;
+  let reportEntrySaved = false;
   let activeItemProxy = null;
   let resolvedProxyIp = '';
+  const preOtpAbortCtrl = new AbortController();
+  if (!job._preOtpControllers) job._preOtpControllers = new Set();
+  job._preOtpControllers.add(preOtpAbortCtrl);
 
   try {
     item.state = 'running';
@@ -3175,7 +3354,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
     profile.locale = matchedLocale;
     profile.nativeGuestMode = true;
-    profile.useGuestFlag = false;
+    profile.useGuestFlag = true;
     profile.hardwareAcceleration = 'default';
     profile.webgpu = 'on';
     profile.tlsFeaturesDisabled = false;
@@ -3323,6 +3502,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     if (job.controller.signal.aborted) {
       throw new Error('Cancelled by user');
     }
+    if (preOtpAbortCtrl.signal.aborted) {
+      throw new Error('AUTO_PAUSE_IP_CLOSE');
+    }
 
     const session = getSession(finalName);
     if (!session || !session.cdpPort) {
@@ -3333,7 +3515,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     connection = await connectOverCDP(session.cdpPort);
-    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
+    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job, preOtpAbortCtrl.signal);
 
     if (page?.session) {
       await page.session.send('Page.enable', {}, 3000).catch(() => {});
@@ -3426,26 +3608,29 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     // 5-11. Signup Form, Wizard & OTP Submission (auto-rotates IP in fresh browser on any pre-OTP block/rate-limit)
-    const cleanPhone = String(item.phone || '').trim();
     const cleanPassword = String(password || '');
     let phoneOk = false;
     let passOk = false;
-    let reportEntrySaved = false;
     let otpFinished = false;
     let featureLimitRetryUsed = false;
 
-    const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false, countDirectThrottle = true } = {}) => {
-      if (!parsedProxy && allowRetryRateLimit && countDirectThrottle && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
-        job._directIpThrottleStreak = (job._directIpThrottleStreak || 0) + 1;
-        if (job._directIpThrottleStreak >= 2) {
-          log(`⏸️ [Auto-Pause] Direct IP throttled (${reason}) — keeping unused number "${cleanPhone}" in queue & closing browser "${finalName}" until IP changed!`);
-          await closeCreatorBrowser(page, connection, finalName).catch(() => {});
-          page = null;
-          connection = null;
-          reportEntrySaved = true;
-          pauseFbCreatorJob(job.id, { autoReason: reason, phone: cleanPhone });
-          return 'auto_pause_requeue';
+    const triggerFatalOrFreshRetry = async (stage, reason, { allowRetryRateLimit = false, countDirectThrottle = true, isIpBlock = false } = {}) => {
+      const explicitScreenshotIpBlock = isIpBlock || /temporarily blocked|misusing this feature|going too fast/i.test(String(reason || ''));
+      if (!parsedProxy && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested && explicitScreenshotIpBlock) {
+        log(`🚨 [Auto-Pause — IP Blocked] "${reason}" — pausing ALL slots, closing active pre-OTP browsers & keeping unused numbers in queue!`);
+        pauseFbCreatorJob(job.id, { autoReason: reason, phone: cleanPhone });
+        if (job._preOtpControllers) {
+          for (const ctrl of job._preOtpControllers) {
+            if (ctrl !== preOtpAbortCtrl && !ctrl.signal.aborted) {
+              try { ctrl.abort(new Error('AUTO_PAUSE_IP_CLOSE')); } catch {}
+            }
+          }
         }
+        await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return 'auto_pause_requeue';
       }
       if (allowRetryRateLimit && allowFreshBrowserRetry && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
         log(`🔄 [${stage}] Rate-limit / pre-OTP notice ("${reason}") — OTP unused! Closing browser "${finalName}" and retrying SAME number with NEW browser, NEW name & NEW DOB (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
@@ -3482,21 +3667,24 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           await page.evaluate('window.onbeforeunload = null; window.addEventListener("beforeunload", function(e){ e.stopImmediatePropagation(); }, true);', 1500).catch(() => {});
           await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 1500).catch(() => {});
           await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-          await page.waitForTimeout(800);
+          await page.waitForTimeout(350);
         }
       }
 
       log('Waiting for Facebook signup form (First name & Last name fields)...');
       const located = await waitForSignupForm(page, log, targetSignupUrl, {
         timeoutMs: signupAttempt > 0 ? 18000 : 45000,
-        instantRateLimitExit: allowFreshBrowserRetry,
-        job
+        instantRateLimitExit: allowFreshBrowserRetry || !parsedProxy,
+        job: { ...job, preOtpSignal: preOtpAbortCtrl.signal }
       });
       if (located && located.rateLimited) {
+        const isIpHit = !!located.isIpBlocked;
         const resOutcome = await triggerFatalOrFreshRetry(
           'Signup Form',
-          'Facebook rate limit ("We limit how often you can post, comment or do other things...") persisted after clicking OK.',
-          { allowRetryRateLimit: true }
+          isIpHit
+            ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+            : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") persisted after clicking OK.',
+          { allowRetryRateLimit: true, isIpBlock: isIpHit }
         );
         return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
       }
@@ -3512,11 +3700,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         throw new Error('Could not find First name / Last name fields on signup page.');
       }
 
-      // 6. Human-like Typing of Random Name
+      // 6. Human-like Typing of Random Name (starts cleanly once fields appear, matching original Guest flow)
       log(`Human-typing ${targetGender} name: "${firstName} ${lastName}"...`);
-      await page.waitForTimeout(450 + Math.floor(Math.random() * 300));
+      await page.waitForTimeout(350 + Math.floor(Math.random() * 250));
       const fnOk = await fillNameFieldHuman(page, 'first', firstName);
-      await page.waitForTimeout(350 + Math.floor(Math.random() * 300));
+      await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
       const lnOk = await fillNameFieldHuman(page, 'last', lastName);
       if (!fnOk || !lnOk) {
         throw new Error('Signup form opened, but could not fill name fields cleanly.');
@@ -3533,17 +3721,20 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let retryAfterFeatureLimit = false;
 
       for (let wizardStep = 0; wizardStep < 10; wizardStep++) {
-        const flPre = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry });
+        const flPre = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
         if (flPre === 'dismissed' && !featureLimitRetryUsed && !parsedProxy && !allowFreshBrowserRetry) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
         }
         if (flPre !== 'none') {
+          const isIpHit = flPre === 'ip_blocked';
           const resOutcome = await triggerFatalOrFreshRetry(
             'Signup Form',
-            'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
-            { allowRetryRateLimit: true }
+            isIpHit
+              ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+              : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
+            { allowRetryRateLimit: true, isIpBlock: isIpHit }
           );
           return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
         }
@@ -3588,9 +3779,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           genderDone = true;
         }
 
+        let phoneTypedThisStep = false;
         if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
           await page.waitForTimeout(550 + Math.floor(Math.random() * 450));
-          const switchToMobileFirst = await clickButtonByTexts(page, ['sign up with mobile number', 'use mobile number', 'sign up with phone', 'use your mobile number'], ['sign up with mobile number', 'use mobile number']);
+          const switchToMobileFirst = await clickButtonByTexts(page, [
+            'sign up with mobile number', 'use mobile number', 'sign up with phone', 'sign up with phone number',
+            'use your mobile number', 'use phone number', 'use mobile', 'use phone', 'mobile number instead'
+          ], ['sign up with mobile', 'sign up with phone', 'use mobile number', 'use phone number']);
           if (switchToMobileFirst) {
             log(`Clicked "${switchToMobileFirst}" to switch from email to mobile number...`);
             await page.waitForTimeout(1400);
@@ -3638,7 +3833,10 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             log(`Human-typing phone: "${cleanPhone}"...`);
             phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
             log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
-            if (phoneOk) phoneDone = true;
+            if (phoneOk) {
+              phoneDone = true;
+              phoneTypedThisStep = true;
+            }
           }
         }
 
@@ -3663,67 +3861,121 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           break;
         }
 
-        const flMid = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry });
+        const flMid = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
         if (flMid === 'dismissed' && !featureLimitRetryUsed && !parsedProxy && !allowFreshBrowserRetry) {
           featureLimitRetryUsed = true;
           retryAfterFeatureLimit = true;
           break;
         }
         if (flMid !== 'none') {
+          const isIpHit = flMid === 'ip_blocked';
           const resOutcome = await triggerFatalOrFreshRetry(
             'Signup Form',
-            'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
-            { allowRetryRateLimit: true }
+            isIpHit
+              ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+              : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
+            { allowRetryRateLimit: true, isIpBlock: isIpHit }
           );
           return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
         }
 
         const mobileErr = await page.evaluate(`(() => {
           const lower = (document.body?.innerText || '').toLowerCase();
-          const m = lower.match(/(recently used|already in use|already registered|already an account|valid mobile|valid phone|invalid mobile|invalid phone|please enter a valid|not a valid|cannot create|can't create an account|unable to create|try a different number|an error occurred|something went wrong|too many attempts|please try again later)/i);
-          return m ? m[0] : '';
+          const m = lower.match(/(recently used[^.\\n]{0,45}|already in use[^.\\n]{0,45}|already registered[^.\\n]{0,45}|already an account[^.\\n]{0,45}|valid mobile[^.\\n]{0,45}|valid phone[^.\\n]{0,45}|invalid mobile[^.\\n]{0,45}|invalid phone[^.\\n]{0,45}|please enter a valid[^.\\n]{0,55}|not a valid[^.\\n]{0,45}|cannot create[^.\\n]{0,45}|can't create an account[^.\\n]{0,45}|unable to create[^.\\n]{0,45}|try a different number[^.\\n]{0,45}|an error occurred[^.\\n]{0,45}|something went wrong[^.\\n]{0,45}|too many attempts[^.\\n]{0,45}|please try again later[^.\\n]{0,45})/i);
+          return m ? m[0].trim() : '';
         })()`).catch(() => '');
         if (mobileErr) {
-          const isTransientPreOtpErr = /something went wrong|an error occurred|too many attempts|please try again|unable to create|can't create/i.test(mobileErr);
-          if (isTransientPreOtpErr && (allowFreshBrowserRetry || !parsedProxy)) {
-            const resOutcome = await triggerFatalOrFreshRetry(
-              'Signup Form',
-              `Mobile signup notice ("${mobileErr}") before OTP.`,
-              { allowRetryRateLimit: true }
-            );
-            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+          if (/email/i.test(mobileErr)) {
+            const switchedFromEmail = await clickButtonByTexts(page, [
+              'sign up with mobile number', 'use mobile number', 'sign up with phone', 'sign up with phone number',
+              'use your mobile number', 'use phone number', 'use mobile', 'use phone', 'mobile number instead'
+            ], ['mobile number', 'phone number', 'use mobile', 'use phone']);
+            if (switchedFromEmail) {
+              log(`🔄 Screen asked for email ("${mobileErr}") — clicked "${switchedFromEmail}" to switch to Mobile & re-enter phone...`);
+              phoneDone = false;
+              phoneOk = false;
+              await page.waitForTimeout(1400);
+              continue;
+            }
           }
-          await handleFatalFailureAndClose({
-            item,
-            job,
-            cleanPhone,
-            finalName,
-            uid: '',
-            stage: isTransientPreOtpErr ? 'Signup Form' : 'Number Rejected',
-            reason: `Mobile signup notice ("${mobileErr}") before password step.`,
-            page,
-            connection,
-            log
-          });
-          page = null;
-          connection = null;
-          reportEntrySaved = true;
-          return;
+          const isTransientPreOtpErr = /something went wrong|an error occurred|too many attempts|please try again|unable to create|can't create/i.test(mobileErr);
+          // Do NOT reject a phone number BEFORE clicking "Next" right after typing it on this step!
+          const skipPreNextValidation = phoneTypedThisStep && !isTransientPreOtpErr;
+          if (!skipPreNextValidation) {
+            if (isTransientPreOtpErr && (allowFreshBrowserRetry || !parsedProxy)) {
+              const resOutcome = await triggerFatalOrFreshRetry(
+                'Signup Form',
+                `Mobile signup notice ("${mobileErr}") before OTP.`,
+                { allowRetryRateLimit: true }
+              );
+              return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+            }
+            await handleFatalFailureAndClose({
+              item,
+              job,
+              cleanPhone,
+              finalName,
+              uid: '',
+              stage: isTransientPreOtpErr ? 'Signup Form' : 'Number Rejected',
+              reason: `Mobile signup notice ("${mobileErr}") before password step.`,
+              page,
+              connection,
+              log
+            });
+            page = null;
+            connection = null;
+            reportEntrySaved = true;
+            return;
+          }
         }
 
         let nextBtn = null;
-        for (let t = 0; t < 5 && !nextBtn; t++) {
+        const maxNextTries = wizardStep === 0 ? 25 : 7;
+        for (let t = 0; t < maxNextTries && !nextBtn; t++) {
+          if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
+          if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
           nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
-          if (!nextBtn) await page.waitForTimeout(500);
+          if (!nextBtn) {
+            if (wizardStep === 0 && t > 0 && t % 4 === 0) {
+              const flWait = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
+              if (flWait !== 'none') {
+                const isIpHit = flWait === 'ip_blocked';
+                const resOutcome = await triggerFatalOrFreshRetry(
+                  'Signup Form',
+                  isIpHit
+                    ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+                    : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared waiting for Next.',
+                  { allowRetryRateLimit: true, isIpBlock: isIpHit }
+                );
+                return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+              }
+            }
+            await page.waitForTimeout(450);
+          }
         }
-        if (!nextBtn) break;
+        if (!nextBtn && wizardStep === 0) {
+          const stillOnName = await locateNameInputs(page);
+          if (stillOnName && stillOnName.found && typeof page.keyboardPress === 'function') {
+            await page.keyboardPress('Enter').catch(() => {});
+            nextBtn = 'Enter';
+          }
+        }
+        if (!nextBtn) {
+          const diag = await page.evaluate(`(() => {
+            const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')).slice(0, 6)
+              .map(b => (b.innerText || b.textContent || b.value || '').trim()).filter(Boolean);
+            return { url: location.href, btns };
+          })()`).catch(() => ({}));
+          log(`⚠️ Wizard Next button not found on step ${wizardStep + 1} (url=${diag.url || ''}, btns=${JSON.stringify(diag.btns || [])})`);
+          break;
+        }
         log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-        await page.waitForTimeout(1400);
+        await page.waitForTimeout(1150);
         await dismissCookieBanner(page);
         if (limitedMode && (!birthdayDone || !phoneDone || !passDone)) {
           const nextCtrl = await detectSignupControls(page).catch(() => ({}));
           if (!nextCtrl.hasBirthday && !nextCtrl.hasGender && !nextCtrl.hasPhone && !nextCtrl.hasPassword) {
-            await page.waitForTimeout(850);
+            await page.waitForTimeout(800);
           }
         }
       }
@@ -3755,7 +4007,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           await page.waitForTimeout(2500);
           const otpProxyJob = {
             controller: job.controller,
+            preOtpSignal: preOtpAbortCtrl.signal,
+            get paused() { return !!job.paused; },
+            get stopRequested() { return !!job.stopRequested; },
+            get _pauseWaiters() { return job._pauseWaiters; },
+            autoPauseDirectNet: !parsedProxy,
             isLimitedMode: !!limitedMode,
+            markPostSignup() {
+              job._preOtpControllers?.delete(preOtpAbortCtrl);
+              job._directIpThrottleStreak = 0;
+              job._filterFailureStreak = 0;
+              job.autoPausedReason = '';
+            },
             allowFreshBrowserRetry: !!allowFreshBrowserRetry,
             canRetryFeatureLimit: !allowFreshBrowserRetry && !featureLimitRetryUsed && !parsedProxy,
             get otp() { return item.otp; },
@@ -3764,8 +4027,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             set otpSubmitted(v) {
               otpSubmitted = !!v;
               if (otpSubmitted) {
+                job._preOtpControllers?.delete(preOtpAbortCtrl);
                 job._directIpThrottleStreak = 0;
-  job._filterFailureStreak = 0;
+                job._filterFailureStreak = 0;
                 job.autoPausedReason = '';
               }
             },
@@ -4239,7 +4503,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   job._filterFailureStreak = 0;
     job.autoPausedReason = '';
   } catch (err) {
-    const isCancel = job.controller.signal.aborted || /cancelled/i.test(err.message);
+    if ((err.message === 'AUTO_PAUSE_IP_CLOSE' || preOtpAbortCtrl.signal.aborted) && !otpSubmitted && !item.uid && !job.controller.signal.aborted && !job.stopRequested) {
+      log(`⏸️ [Auto-Pause Close] Closing browser "${finalName}" & returning unused number "${cleanPhone}" to queue...`);
+      await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+      page = null;
+      connection = null;
+      reportEntrySaved = true;
+      return 'auto_pause_requeue';
+    }
+    const isAutoPauseClose = err.message === 'AUTO_PAUSE_IP_CLOSE' || preOtpAbortCtrl.signal.aborted;
+    const isCancel = job.controller.signal.aborted || job.stopRequested || /cancelled/i.test(err.message) || isAutoPauseClose;
     if (!isCancel && !otpSubmitted && !item.uid && allowFreshBrowserRetry && /proxy|tunnel|ERR_|timed out|First name|Last name|signup|CDP/i.test(String(err?.message || ''))) {
       log(`🔄 Pre-OTP error (${err.message}) — OTP unused! Closing browser "${finalName}" and retrying with NEW IP + NEW name (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
       await closeCreatorBrowser(page, connection, finalName).catch(() => {});
@@ -4247,23 +4520,30 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       connection = null;
       return 'fresh_retry_rate_limit';
     }
-    log(`❌ Error: ${err.message}`);
-    item.state = isCancel ? 'cancelled' : 'failed';
-    item.error = err.message;
-    if (!isCancel) job.failed++;
+    if (isAutoPauseClose) {
+      log(`⏹️ [Auto-Pause → Cancelled] Closed browser "${finalName}" cleanly (${cleanPhone} unused).`);
+      item.state = 'cancelled';
+      item.error = 'Cancelled during Auto-Pause IP cooldown (number unused).';
+    } else {
+      log(`❌ Error: ${err.message}`);
+      item.state = isCancel ? 'cancelled' : 'failed';
+      item.error = err.message;
+      if (!isCancel) job.failed++;
 
-    await saveAndSyncCreatorReport(job?.payload?.sheetUrl, {
-      number: String(item.phone || '').replace(/^\+/, ''),
-      otp: item.otp,
-      femaleName: item.femaleName,
-      profileName: item.profileName || '',
-      uid: item.uid || '',
-      twoFactor: item.twoFactorSecret || '',
-      status: isCancel ? 'cancelled' : 'failed',
-      stage: item.failStage || (/proxy|tunnel/i.test(err.message) ? 'Proxy / Network' : (/signup|first name|last name/i.test(err.message) ? 'Signup Form' : 'Execution')),
-      reason: item.failReason || err.message
-    }, log);
+      await saveAndSyncCreatorReport(job?.payload?.sheetUrl, {
+        number: String(item.phone || '').replace(/^\+/, ''),
+        otp: item.otp,
+        femaleName: item.femaleName,
+        profileName: item.profileName || '',
+        uid: item.uid || '',
+        twoFactor: item.twoFactorSecret || '',
+        status: isCancel ? 'cancelled' : 'failed',
+        stage: item.failStage || (/proxy|tunnel/i.test(err.message) ? 'Proxy / Network' : (/signup|first name|last name/i.test(err.message) ? 'Signup Form' : 'Execution')),
+        reason: item.failReason || err.message
+      }, log);
+    }
   } finally {
+    job._preOtpControllers?.delete(preOtpAbortCtrl);
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
     if (finalName) {
@@ -4530,8 +4810,97 @@ function startFbCreatorJob(payload) {
 function getFbCreatorJob(jobId) {
   const job = fbCreatorJobs.get(jobId);
   if (!job) return null;
-  const { controller, _recentUas, _pauseWaiters, ...safe } = job;
+  const { controller, _recentUas, _pauseWaiters, _preOtpControllers, ...safe } = job;
   return safe;
+}
+
+function summarizeJobFailBuckets(job) {
+  let checkpointCount = 0;
+  let otherFailCount = 0;
+  for (const it of (job?.items || [])) {
+    if (it.state !== 'failed') continue;
+    const text = `${it.failStage || ''} ${it.failReason || ''} ${it.error || ''}`.toLowerCase();
+    if (/checkpoint|confirm you're human|captcha|suspended|locked/.test(text)) {
+      checkpointCount++;
+    } else {
+      otherFailCount++;
+    }
+  }
+  return { checkpointCount, otherFailCount };
+}
+
+function getActiveFbCreatorJobSummary() {
+  const list = Array.from(fbCreatorJobs.values()).reverse();
+  const active = list.find(j => j && !['completed', 'failed', 'cancelled'].includes(j.state));
+  if (active) {
+    const { checkpointCount, otherFailCount } = summarizeJobFailBuckets(active);
+    return {
+      active: true,
+      id: active.id,
+      state: active.state,
+      paused: !!active.paused,
+      stopRequested: !!active.stopRequested,
+      autoPausedReason: active.autoPausedReason || '',
+      completed: Number(active.completed || 0),
+      failed: Number(active.failed || 0),
+      checkpointCount,
+      otherFailCount,
+      total: Number(active.total || 0),
+      filterOnlyMode: !!active.payload?.filterOnlyMode
+    };
+  }
+
+  let reports = [];
+  try { reports = loadCreatorReports(); } catch {}
+  if (reports.length === 0) {
+    return { active: false, total: 0, completed: 0, failed: 0, checkpointCount: 0, otherFailCount: 0 };
+  }
+
+  const latest = list[0];
+  if (latest) {
+    const { checkpointCount, otherFailCount } = summarizeJobFailBuckets(latest);
+    return {
+      active: false,
+      id: latest.id,
+      state: latest.state || 'completed',
+      paused: false,
+      stopRequested: false,
+      autoPausedReason: '',
+      completed: Number(latest.completed || 0),
+      failed: Number(latest.failed || 0),
+      checkpointCount,
+      otherFailCount,
+      total: Number(latest.total || 0),
+      filterOnlyMode: !!latest.payload?.filterOnlyMode
+    };
+  }
+
+  let completed = 0;
+  let checkpointCount = 0;
+  let otherFailCount = 0;
+  for (const r of reports) {
+    if (r.status === 'success') {
+      completed++;
+      continue;
+    }
+    const text = `${r.stage || ''} ${r.reason || ''}`.toLowerCase();
+    if (text.includes('filter check') || text.includes('valid number')) continue;
+    if (/checkpoint|confirm you're human|captcha|suspended|locked/.test(text)) {
+      checkpointCount++;
+    } else if (r.status === 'failed' || r.status === 'cancelled' || r.status === 'partial') {
+      otherFailCount++;
+    }
+  }
+  return {
+    active: false,
+    state: 'idle',
+    completed,
+    failed: checkpointCount + otherFailCount,
+    checkpointCount,
+    otherFailCount,
+    total: reports.length,
+    filterOnlyMode: false
+  };
 }
 
 function pauseFbCreatorJob(jobId, { autoReason = '', phone = '' } = {}) {
@@ -4790,6 +5159,7 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
       logs
     };
   } finally {
+    job._preOtpControllers?.delete(preOtpAbortCtrl);
     try { page?.session?.close?.(); } catch {}
     try { connection?.browser?.session?.close?.(); } catch {}
   }
@@ -4800,11 +5170,14 @@ module.exports = {
   supportsStickySessionTag,
   applyProxyStickySession,
   cleanupUncreatedCreatorProfiles,
+  cleanupExpiredCreatorProfiles,
+  startAutoDelete24hLoop,
   generateRandomFemaleName,
   generateRandomMaleName,
   generateRandomBirthday,
   startFbCreatorJob,
   getFbCreatorJob,
+  getActiveFbCreatorJobSummary,
   pauseFbCreatorJob,
   resumeFbCreatorJob,
   cancelFbCreatorJob,

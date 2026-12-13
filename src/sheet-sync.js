@@ -16,24 +16,46 @@ function writeJsonAtomic(filePath, value) {
   fs.renameSync(tmpPath, filePath);
 }
 
-function loadSheetUrl() {
+function loadSheetConfig() {
   try {
-    if (!fs.existsSync(SHEET_CONFIG_JSON)) return '';
+    if (!fs.existsSync(SHEET_CONFIG_JSON)) return { sheetUrl: '', autoDelete24h: true };
     const parsed = JSON.parse(fs.readFileSync(SHEET_CONFIG_JSON, 'utf8'));
-    const url = String(parsed?.sheetUrl || '').trim();
-    return /^https?:\/\//i.test(url) ? url : '';
+    return {
+      sheetUrl: String(parsed?.sheetUrl || '').trim(),
+      autoDelete24h: parsed?.autoDelete24h !== false,
+      updatedAt: parsed?.updatedAt || null
+    };
   } catch {
-    return '';
+    return { sheetUrl: '', autoDelete24h: true };
   }
+}
+
+function loadSheetUrl() {
+  const url = loadSheetConfig().sheetUrl;
+  return /^https?:\/\//i.test(url) ? url : '';
 }
 
 function saveSheetUrl(sheetUrl) {
   const url = String(sheetUrl || '').trim();
   if (!url || !/^https?:\/\//i.test(url)) return false;
   try {
-    const existing = loadSheetUrl();
-    if (existing === url) return true;
-    writeJsonAtomic(SHEET_CONFIG_JSON, { sheetUrl: url, updatedAt: Date.now() });
+    const cfg = loadSheetConfig();
+    if (cfg.sheetUrl === url) return true;
+    writeJsonAtomic(SHEET_CONFIG_JSON, { ...cfg, sheetUrl: url, updatedAt: Date.now() });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadAutoDelete24h() {
+  return loadSheetConfig().autoDelete24h !== false;
+}
+
+function saveAutoDelete24h(enabled) {
+  try {
+    const cfg = loadSheetConfig();
+    writeJsonAtomic(SHEET_CONFIG_JSON, { ...cfg, autoDelete24h: !!enabled, updatedAt: Date.now() });
     return true;
   } catch {
     return false;
@@ -1072,6 +1094,8 @@ module.exports = {
   classifyCreatorReport,
   loadSheetUrl,
   saveSheetUrl,
+  loadAutoDelete24h,
+  saveAutoDelete24h,
   updateProfileSheetStatus,
   loadLocalAccounts,
   saveAccountLocally,

@@ -643,6 +643,64 @@
     info.innerHTML = header + `<div style="max-height:130px;overflow-y:auto;">${rows}</div>`;
   }
 
+  function hideIpAutoPauseBanner() {
+    const existing = document.getElementById('fc-ip-autopause-banner');
+    if (existing) existing.remove();
+  }
+
+  function showIpAutoPauseBanner(reason, jobId) {
+    let banner = document.getElementById('fc-ip-autopause-banner');
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'fc-ip-autopause-banner';
+      banner.style.cssText = [
+        'position:fixed', 'top:48px', 'left:50%', 'transform:translateX(-50%)',
+        'z-index:99999', 'width:min(540px, 92vw)',
+        'background:linear-gradient(135deg, rgba(69,10,10,0.97), rgba(127,29,29,0.97))',
+        'border:2px solid #f87171', 'border-radius:14px', 'padding:14px 18px',
+        'box-shadow:0 16px 42px rgba(239,68,68,0.48)', 'color:#fef2f2',
+        'display:flex', 'flex-direction:column', 'gap:8px'
+      ].join(';');
+      document.body.appendChild(banner);
+    }
+    const cleanReason = escapeHtml(String(reason || 'Direct IP blocked / rate limited by Facebook.'));
+    banner.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="font-size:15px;font-weight:800;color:#fecaca;">🚨 IP BLOCKED — Auto-Paused!</div>
+        <button type="button" id="fc-ip-banner-dismiss" style="background:rgba(255,255,255,0.12);border:none;color:#fecaca;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:12px;">✕</button>
+      </div>
+      <div style="font-size:12.5px;color:#fde68a;line-height:1.45;">
+        কারণ: <b>${cleanReason}</b><br/>
+        সব প্রি-OTP ব্রাউজার বন্ধ করে আনইউজড নাম্বারগুলো কিউতে সেভ রাখা হয়েছে। এখন নতুন IP / নেটওয়ার্ক কানেক্ট করে <b>Resume</b> চাপুন।
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:2px;">
+        <button type="button" id="fc-ip-banner-resume" style="background:#22c55e;color:#052e16;border:none;border-radius:8px;padding:8px 16px;font-weight:800;font-size:13px;cursor:pointer;">▶️ IP চেঞ্জ করেছি — Resume করুন</button>
+        <span style="font-size:11.5px;color:#fca5a5;">(Sticky Bar দিয়েও সরাসরি Resume করতে পারবেন)</span>
+      </div>
+    `;
+    const dismissBtn = document.getElementById('fc-ip-banner-dismiss');
+    if (dismissBtn) dismissBtn.onclick = hideIpAutoPauseBanner;
+    const resumeBtn = document.getElementById('fc-ip-banner-resume');
+    if (resumeBtn) {
+      resumeBtn.onclick = async () => {
+        if (!jobId) return;
+        resumeBtn.disabled = true;
+        resumeBtn.textContent = '⏳ Resuming...';
+        try {
+          await fetch(`${API_BASE}/fb-creator/resume`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: jobId })
+          });
+          hideIpAutoPauseBanner();
+        } catch {
+          resumeBtn.disabled = false;
+          resumeBtn.textContent = '▶️ IP চেঞ্জ করেছি — Resume করুন';
+        }
+      };
+    }
+  }
+
   function setStatusBadge(text, type = 'ready') {
     const badge = $('fc-status-badge');
     if (!badge) return;
@@ -781,6 +839,7 @@
       }
 
       activeJobId = res.jobId;
+      window.fsApp?.floatingControl?.('show').catch?.(() => {});
       startPolling(activeJobId);
     } catch (err) {
       if (startBtn) {
@@ -887,6 +946,7 @@
         }
 
         if (job.state === 'stopping' || job.stopRequested) {
+          hideIpAutoPauseBanner();
           setStatusBadge('Stopping...', 'running');
           const pauseBtn = $('btn-pause-fb-creator');
           const cancelBtn = $('btn-cancel-fb-creator');
@@ -901,8 +961,10 @@
           setStatusBadge(isAutoIpPaused ? 'Auto-Paused' : 'Paused', 'paused');
           if (isAutoIpPaused && !wasAutoPausedToastShown) {
             wasAutoPausedToastShown = true;
-            const shortMsg = String(job.autoPausedReason || '').slice(0, 75);
-            if (window.toast) window.toast(`⏸️ Auto-Paused (${shortMsg}) — ঠিক করে ▶️ Resume চাপুন`, true);
+            const shortMsg = String(job.autoPausedReason || '').slice(0, 95);
+            if (window.toast) window.toast(`🚨 IP Blocked — Auto-Paused! (${shortMsg})`, true);
+            showIpAutoPauseBanner(job.autoPausedReason, activeJobId);
+            window.fsApp?.floatingControl?.('ip-alert')?.catch?.(() => {});
           }
           const pauseBtn = $('btn-pause-fb-creator');
           if (pauseBtn) {
@@ -914,6 +976,7 @@
         } else if (job.state === 'running') {
           isJobPaused = false;
           wasAutoPausedToastShown = false;
+          hideIpAutoPauseBanner();
           setStatusBadge('Running', 'running');
           const pauseBtn = $('btn-pause-fb-creator');
           if (pauseBtn) {
@@ -925,6 +988,7 @@
         }
 
         if (['completed', 'failed', 'cancelled'].includes(job.state)) {
+          hideIpAutoPauseBanner();
           clearInterval(pollTimer);
           pollTimer = null;
           activeJobId = null;
@@ -964,6 +1028,7 @@
 
           loadFcReports().catch(() => {});
           if (window.refreshProfiles) window.refreshProfiles().catch(() => {});
+          setTimeout(() => { window.fsApp?.floatingControl?.('hide').catch?.(() => {}); }, 2500);
         }
       } catch {}
     }, 1000);
@@ -1767,6 +1832,13 @@
       $('btn-start-fb-creator')?.addEventListener('click', startFbCreator);
       $('btn-pause-fb-creator')?.addEventListener('click', togglePauseFbCreator);
       $('btn-cancel-fb-creator')?.addEventListener('click', cancelFbCreator);
+      $('btn-floating-pause-bar')?.addEventListener('click', () => {
+        if (!window.fsApp?.floatingControl) {
+          if (window.toast) window.toast('Sticky Bar works inside the Desktop App (npm run gui / .exe).', true);
+          return;
+        }
+        window.fsApp.floatingControl('toggle').catch(() => {});
+      });
     } else {
       loadFcFolders();
       loadFcReports();
