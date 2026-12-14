@@ -530,10 +530,14 @@ function saveAccountLocally(record) {
     }
   } catch {}
 
-  const existingIdx = list.findIndex(item =>
-    (rowObj.uid && String(item?.uid || '').trim() === rowObj.uid) ||
-    (!rowObj.uid && rowObj.profileName && String(item?.profileName || '').trim() === rowObj.profileName)
-  );
+  const normUid = (rowObj.uid && rowObj.uid.toUpperCase() !== 'N/A') ? rowObj.uid : '';
+  const existingIdx = list.findIndex(item => {
+    const itemUid = String(item?.uid || '').trim();
+    const validItemUid = (itemUid && itemUid.toUpperCase() !== 'N/A') ? itemUid : '';
+    if (normUid && validItemUid === normUid) return true;
+    if (!normUid && rowObj.profileName && String(item?.profileName || '').trim() === rowObj.profileName) return true;
+    return false;
+  });
   if (existingIdx !== -1) {
     const prev = list[existingIdx];
     const unchanged =

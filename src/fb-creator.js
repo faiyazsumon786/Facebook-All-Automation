@@ -13,6 +13,7 @@ const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
 const { storageRoot } = require('./storage');
+const { listMuMuDevices, arrangeMuMuWindows, runSingleMuMuAccount } = require('./mumu-creator');
 
 const FEMALE_FIRST_NAMES = [
   'Abigail', 'Ada', 'Adelaide', 'Adeline', 'Adriana', 'Adrienne', 'Agnes', 'Aileen',
@@ -1743,7 +1744,7 @@ async function waitAndFillOtp(page, job, log) {
   let errorPageRetries = 0;
   let errorPageStreak = 0;
   let loggedInBypassStreak = 0;
-  let limitedResendReloadDone = false;
+  let limitedResendReloadDone = !(job?.enableResendCode === true);
 
   while (Date.now() < deadline) {
     deadline += await waitIfPaused(job, job?.preOtpSignal);
@@ -2146,9 +2147,8 @@ async function waitAndFillOtp(page, job, log) {
       }
     }
 
-    if (screenState.hasMobileConsentPrompt && Date.now() - lastMobileConsentAt > 2500) {
-      mobileConsentClicks++;
-      if (mobileConsentClicks > 2) {
+    if (screenState.hasMobileConsentPrompt && !screenState.hasVisibleBusy && Date.now() - lastMobileConsentAt > 5000) {
+      if (mobileConsentClicks >= 3) {
         job.failStage = 'Signup Form';
         job.failReason = 'Stuck on "Agree to Facebook\'s terms" after clicking "I agree" repeatedly.';
         job.hitFormError = true;
@@ -2158,9 +2158,10 @@ async function waitAndFillOtp(page, job, log) {
       }
       const consentBtn = await clickButtonByTexts(page, ['i agree', 'agree', 'sign up', 'not now'], ['i agree']);
       if (consentBtn) {
+        mobileConsentClicks++;
         lastMobileConsentAt = Date.now();
-        log(`Mobile consent step: clicked "${consentBtn}" (${mobileConsentClicks}/2)...`);
-        await page.waitForTimeout(2200);
+        log(`Mobile consent step: clicked "${consentBtn}" (${mobileConsentClicks}/3)...`);
+        await page.waitForTimeout(3500);
         continue;
       }
     }
@@ -3351,6 +3352,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
   const {
     platform = 'Windows',
     limitedMode = false,
+    limitedResendOtp = false,
     alwaysRandomUa = true,
     customUserAgent = '',
     folder = 'General',
@@ -4086,6 +4088,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             },
             allowFreshBrowserRetry: !!allowFreshBrowserRetry,
             canRetryFeatureLimit: !allowFreshBrowserRetry && !featureLimitRetryUsed && !parsedProxy,
+            enableResendCode: !!limitedResendOtp,
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
             get otpSubmitted() { return otpSubmitted; },
@@ -4686,6 +4689,50 @@ async function executeFbCreatorJob(job) {
           });
         })
       );
+    } else if (job.payload?.mumuMode === true) {
+      const mumuInfo = await listMuMuDevices();
+      if (!mumuInfo.ok || !mumuInfo.devices.length) {
+        throw new Error(mumuInfo.error || 'কোনো চালু MuMu Player / ADB ডিভাইস পাওয়া যায়নি।');
+      }
+      await arrangeMuMuWindows(job.payload?.screenBounds).catch(() => {});
+      const devices = mumuInfo.devices;
+      const requestedMumuCount = Math.max(1, Number(job.payload?.mumuDeviceCount) || limit || devices.length);
+      const mumuLimit = Math.min(requestedMumuCount, devices.length, items.length);
+      logJob(job, `📱 MuMu Player ID Create Mode Active: ${devices.length} device(s) connected [${devices.map(d => `${d.name}:${d.serial}`).join(', ')}] — using ${mumuLimit} device(s)...`);
+
+      const pendingItems = [...items];
+      const worker = async (slotIndex) => {
+        const dev = devices[slotIndex];
+        while (!job.stopRequested && !job.controller.signal.aborted) {
+          await waitIfPaused(job);
+          if (job.stopRequested || job.controller.signal.aborted) break;
+          const current = pendingItems.shift();
+          if (!current) break;
+          const outcome = await runSingleMuMuAccount(job, current, dev, {
+            adbPath: mumuInfo.adbPath,
+            managerPath: mumuInfo.managerPath,
+            slotIndex,
+            generateRandomPersonName,
+            generateRandomBirthday,
+            waitIfPaused,
+            pauseFbCreatorJob,
+            saveAndSyncCreatorReport,
+            isTemporaryIpBlockText,
+            isFeatureLimitText,
+            logJob
+          });
+          if (outcome === 'auto_pause_requeue' && !job.stopRequested && !job.controller.signal.aborted) {
+            current.state = 'queued';
+            current.profileName = null;
+            current.failStage = null;
+            current.failReason = null;
+            current.error = null;
+            pendingItems.unshift(current);
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: mumuLimit }, (_, slotIdx) => worker(slotIdx)));
     } else {
       logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
 

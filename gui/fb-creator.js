@@ -7,6 +7,9 @@
     stickySession: 'reels-fc-sticky-session',
     platform: 'reels-fc-platform',
     limitedMode: 'reels-fc-limited-mode',
+    limitedResendOtp: 'reels-fc-limited-resend-otp',
+    mumuMode: 'reels-fc-mumu-mode',
+    mumuDeviceCount: 'reels-fc-mumu-count',
     folder: 'reels-fc-folder',
     alwaysRandomUa: 'reels-fc-always-random-ua',
     autoFill: 'reels-fc-auto-fill',
@@ -485,6 +488,20 @@
         $('fc-limited-mode').checked = savedLimited === 'true';
       }
 
+      const savedLimitedResend = localStorage.getItem(STORAGE_KEYS.limitedResendOtp);
+      if ($('fc-limited-resend-otp')) {
+        $('fc-limited-resend-otp').checked = savedLimitedResend === 'true';
+      }
+
+      const savedMumu = localStorage.getItem(STORAGE_KEYS.mumuMode);
+      if ($('fc-mumu-mode') && savedMumu !== null) {
+        $('fc-mumu-mode').checked = savedMumu === 'true';
+      }
+      const savedMumuCount = Number(localStorage.getItem(STORAGE_KEYS.mumuDeviceCount));
+      if ($('fc-mumu-count') && Number.isFinite(savedMumuCount) && savedMumuCount >= 1) {
+        $('fc-mumu-count').value = String(Math.round(savedMumuCount));
+      }
+
       const savedFolder = localStorage.getItem(STORAGE_KEYS.folder);
       if ($('fc-folder') && savedFolder) {
         const sel = $('fc-folder');
@@ -728,6 +745,9 @@
     const proxyScheme = $('fc-proxy-scheme')?.value || 'http';
     const platform = $('fc-platform')?.value || 'Windows';
     const limitedMode = $('fc-limited-mode')?.checked === true;
+    const limitedResendOtp = $('fc-limited-resend-otp')?.checked === true;
+    const mumuMode = $('fc-mumu-mode')?.checked === true;
+    const mumuDeviceCount = Math.max(1, Math.round(Number($('fc-mumu-count')?.value) || 5));
     const folder = $('fc-folder')?.value.trim() || 'General';
     const alwaysRandomUa = $('fc-always-random-ua')?.checked !== false;
     const autoFill = $('fc-auto-fill')?.checked !== false;
@@ -776,7 +796,9 @@
       startBtn.disabled = true;
       startBtn.textContent = filterOnlyMode
         ? `Filtering (${accounts.length} number${accounts.length > 1 ? 's' : ''})...`
-        : `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`;
+        : (mumuMode
+            ? `Running MuMu Player (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`
+            : `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`);
     }
     if (pauseBtn) {
       isJobPaused = false;
@@ -797,7 +819,9 @@
     setStatusBadge('Running', 'running');
     appendLog(filterOnlyMode
       ? `[System] Starting Live Number Filter Mode for ${accounts.length} number(s) [Parallel: ${parallel}] → facebook.com/reg/?entry_point=login...`
-      : `[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile' : platform} | Parallel: ${parallel}]...`);
+      : (mumuMode
+          ? `[System] Starting MuMu Player ID Create Mode for ${accounts.length || 1} account(s) [Devices: ${mumuDeviceCount}]...`
+          : `[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile' : platform} | Parallel: ${parallel}]...`));
 
     try {
       const payload = {
@@ -806,6 +830,9 @@
         autoStickySession: $('fc-sticky-session')?.checked !== false,
         platform,
         limitedMode,
+        limitedResendOtp,
+        mumuMode,
+        mumuDeviceCount,
         filterOnlyMode,
         alwaysRandomUa,
         customUserAgent: $('fc-ua-preview')?.value || '',
@@ -1002,7 +1029,9 @@
             startBtn.disabled = false;
             startBtn.textContent = $('fc-filter-only-mode')?.checked === true
               ? '🔍 Launch Live Number Filter'
-              : '🚀 Launch Chrome & Create FB Account';
+              : ($('fc-mumu-mode')?.checked === true
+                  ? '📱 Launch MuMu Player & Create FB Account'
+                  : '🚀 Launch Chrome & Create FB Account');
           }
           if (pauseBtn) {
             pauseBtn.disabled = false;
@@ -1640,10 +1669,122 @@
         if (startBtn && !activeJobId) {
           startBtn.textContent = $('fc-filter-only-mode')?.checked === true
             ? '🔍 Launch Live Number Filter'
-            : '🚀 Launch Chrome & Create FB Account';
+            : ($('fc-mumu-mode')?.checked === true
+                ? '📱 Launch MuMu Player & Create FB Account'
+                : '🚀 Launch Chrome & Create FB Account');
         }
         updateCredPreview();
       };
+      let detectedMuMuMax = 20;
+      let lastMuMuStatus = null;
+      function renderMuMuStatus(st, quiet = false) {
+        const el = $('fc-mumu-status');
+        if (!el || !st) return;
+        if (st.ok && Array.isArray(st.devices) && st.devices.length) {
+          const targetCount = Math.min(st.devices.length, Math.max(1, Number($('fc-mumu-count')?.value) || st.devices.length));
+          const listStr = st.devices.map(d => `${d.name} (${d.serial})`).join(', ');
+          el.style.color = '#4ade80';
+          el.innerHTML = `🟢 Connected (${st.devices.length}/${st.totalInstances || st.devices.length} · Will run: <b>${targetCount}</b>): <b>${escapeHtml(listStr)}</b> — Ready!`;
+        } else if (!quiet) {
+          el.style.color = '#fbbf24';
+          el.textContent = `⚠️ ${st.error || 'No running MuMu Player detected.'}`;
+        }
+      }
+      function updateMuMuCount(val, { save = true } = {}) {
+        const input = $('fc-mumu-count');
+        const maxVal = Math.max(1, detectedMuMuMax || 20);
+        const clamped = Math.min(maxVal, Math.max(1, Math.round(Number(val) || 1)));
+        if (input) {
+          input.max = String(maxVal);
+          input.value = String(clamped);
+        }
+        const launchBtn = $('btn-launch-mumu');
+        if (launchBtn) {
+          launchBtn.textContent = (maxVal > 1 && clamped >= maxVal)
+            ? `🚀 Open All (${clamped})`
+            : `🚀 Open ${clamped} MuMu`;
+        }
+        if (save) {
+          try { localStorage.setItem(STORAGE_KEYS.mumuDeviceCount, String(clamped)); } catch {}
+        }
+        if (lastMuMuStatus) renderMuMuStatus(lastMuMuStatus, true);
+        return clamped;
+      }
+      updateMuMuCount($('fc-mumu-count')?.value || 5, { save: false });
+      $('fc-mumu-count-less')?.addEventListener('click', () => updateMuMuCount((Number($('fc-mumu-count')?.value) || 1) - 1));
+      $('fc-mumu-count-more')?.addEventListener('click', () => updateMuMuCount((Number($('fc-mumu-count')?.value) || 1) + 1));
+      $('fc-mumu-count')?.addEventListener('change', (e) => updateMuMuCount(e.target.value));
+
+      async function refreshMuMuStatus(quiet = false) {
+        const el = $('fc-mumu-status');
+        if (!el) return;
+        try {
+          const st = await apiGet('/fb-creator/mumu-status');
+          lastMuMuStatus = st || null;
+          if (st && Number(st.totalInstances) > 0) {
+            detectedMuMuMax = Number(st.totalInstances);
+            const hasSaved = !!localStorage.getItem(STORAGE_KEYS.mumuDeviceCount);
+            const currentVal = hasSaved
+              ? Number($('fc-mumu-count')?.value || detectedMuMuMax)
+              : (Number(st.runningCount) > 0 ? Number(st.runningCount) : detectedMuMuMax);
+            updateMuMuCount(currentVal, { save: false });
+          }
+          renderMuMuStatus(st, false);
+        } catch (err) {
+          if (!quiet) {
+            el.style.color = '#f87171';
+            el.textContent = `❌ Detect error: ${err.message}`;
+          }
+        }
+      }
+      $('fc-mumu-mode')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.mumuMode, e.target.checked); } catch {}
+        syncFilterOnlyBtnLabel();
+        if (e.target.checked) refreshMuMuStatus(false);
+      });
+      $('btn-detect-mumu')?.addEventListener('click', () => refreshMuMuStatus(false));
+      $('btn-launch-mumu')?.addEventListener('click', async () => {
+        const el = $('fc-mumu-status');
+        const count = updateMuMuCount($('fc-mumu-count')?.value || 1);
+        if (el) {
+          el.style.color = '#93c5fd';
+          el.textContent = `🚀 Launching ${count} MuMu Player device(s)...`;
+        }
+        try {
+          await apiPost('/fb-creator/mumu-launch', {
+            count,
+            screenBounds: {
+              x: Math.round(window.screen?.availLeft || 0),
+              y: Math.round(window.screen?.availTop || 0),
+              width: Math.round(window.screen?.availWidth || window.screen?.width || 1536),
+              height: Math.round(window.screen?.availHeight || window.screen?.height || 816)
+            }
+          });
+          setTimeout(() => refreshMuMuStatus(false), 3500);
+        } catch (err) {
+          if (el) {
+            el.style.color = '#f87171';
+            el.textContent = `❌ Launch failed: ${err.message}`;
+          }
+        }
+      });
+      $('btn-stop-mumu')?.addEventListener('click', async () => {
+        const el = $('fc-mumu-status');
+        if (el) {
+          el.style.color = '#fca5a5';
+          el.textContent = '⏹️ Closing all MuMu Player devices...';
+        }
+        try {
+          await apiPost('/fb-creator/mumu-shutdown', { index: 'all' });
+          setTimeout(() => refreshMuMuStatus(false), 2500);
+        } catch (err) {
+          if (el) {
+            el.style.color = '#f87171';
+            el.textContent = `❌ Stop failed: ${err.message}`;
+          }
+        }
+      });
+      if ($('fc-mumu-mode')?.checked) refreshMuMuStatus(true);
       $('fc-filter-only-mode')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.filterOnlyMode, e.target.checked); } catch {}
         syncFilterOnlyBtnLabel();
@@ -1662,6 +1803,9 @@
       $('fc-limited-mode')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.limitedMode, e.target.checked); } catch {}
         refreshRandomUa();
+      });
+      $('fc-limited-resend-otp')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.limitedResendOtp, e.target.checked); } catch {}
       });
 
       $('fc-folder')?.addEventListener('change', (e) => {

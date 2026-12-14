@@ -77,6 +77,7 @@ const { buildAccountsXlsxBuffer, buildCreatorReportsXlsxBuffer } = require('./xl
 const { inspectProxyLocation } = require('./geo');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
+const { listMuMuDevices, launchMuMuInstances, shutdownMuMuInstances } = require('./mumu-creator');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
 const { storageRoot } = require('./storage');
 const PROFILES_DIR = path.join(storageRoot, 'profiles');
@@ -864,6 +865,35 @@ async function handleApi(req, res, url) {
       }
     }
 
+    if (url.pathname === '/api/fb-creator/mumu-status' && req.method === 'GET') {
+      try {
+        const status = await listMuMuDevices();
+        return send(res, 200, status);
+      } catch (err) {
+        return send(res, 200, { ok: false, managerFound: false, adbFound: false, devices: [], instances: [], error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/mumu-launch' && req.method === 'POST') {
+      try {
+        const body = await readBody(req).catch(() => ({}));
+        const resLaunch = await launchMuMuInstances(body?.index || 'all', body?.screenBounds || null, body?.count || 0);
+        return send(res, 200, resLaunch);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
+    if (url.pathname === '/api/fb-creator/mumu-shutdown' && req.method === 'POST') {
+      try {
+        const body = await readBody(req).catch(() => ({}));
+        const resStop = await shutdownMuMuInstances(body?.index || 'all');
+        return send(res, 200, resStop);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
     if (url.pathname === '/api/fb-creator/start' && req.method === 'POST') {
       try {
         const body = await readBody(req);
@@ -873,6 +903,9 @@ async function handleApi(req, res, url) {
           autoStickySession: body.autoStickySession !== false,
           platform: body.platform || 'Windows',
           limitedMode: body.limitedMode === true,
+          limitedResendOtp: body.limitedResendOtp === true,
+          mumuMode: body.mumuMode === true,
+          mumuDeviceCount: Number(body.mumuDeviceCount) || 0,
           filterOnlyMode: body.filterOnlyMode === true,
           alwaysRandomUa: body.alwaysRandomUa !== false,
           customUserAgent: body.customUserAgent || '',
