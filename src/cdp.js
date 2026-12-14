@@ -121,6 +121,7 @@ class Page {
   constructor(wsUrl) {
     this.wsUrl = wsUrl;
     this.session = null;
+    this._lastMouse = { x: 220, y: 240 };
   }
 
   async init() {
@@ -333,6 +334,7 @@ class Page {
         text: char,
         unmodifiedText: char
       }).catch(() => {});
+      await new Promise(r => setTimeout(r, 18 + Math.floor(Math.random() * 24)));
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'keyUp'
       }).catch(() => {});
@@ -348,16 +350,20 @@ class Page {
         text: char,
         unmodifiedText: char
       }).catch(() => {});
+      const holdMs = 30 + Math.floor(Math.random() * 46);
+      await new Promise(r => setTimeout(r, holdMs));
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'keyUp',
         key: char
       }).catch(() => {});
-      const wait = minDelayMs + Math.floor(Math.random() * Math.max(1, maxDelayMs - minDelayMs));
-      await new Promise(r => setTimeout(r, wait));
+      const totalGap = minDelayMs + Math.floor(Math.random() * Math.max(1, maxDelayMs - minDelayMs));
+      const restMs = Math.max(20, totalGap - Math.round(holdMs * 0.5));
+      await new Promise(r => setTimeout(r, restMs));
     }
   }
 
   async keyboardPress(key) {
+    const holdMs = 28 + Math.floor(Math.random() * 35);
     if (key === 'Enter') {
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'rawKeyDown',
@@ -375,6 +381,7 @@ class Page {
         key: 'Enter',
         code: 'Enter'
       }).catch(() => {});
+      await new Promise(r => setTimeout(r, holdMs));
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'keyUp',
         windowsVirtualKeyCode: 13,
@@ -388,6 +395,7 @@ class Page {
         key: 'ArrowDown',
         code: 'ArrowDown'
       }).catch(() => {});
+      await new Promise(r => setTimeout(r, holdMs));
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'keyUp',
         windowsVirtualKeyCode: 40,
@@ -401,6 +409,7 @@ class Page {
         key: 'Backspace',
         code: 'Backspace'
       }).catch(() => {});
+      await new Promise(r => setTimeout(r, holdMs));
       await this.session.send('Input.dispatchKeyEvent', {
         type: 'keyUp',
         windowsVirtualKeyCode: 8,
@@ -411,25 +420,41 @@ class Page {
   }
 
   async mouseMove(x, y) {
-    await this.session.send('Input.dispatchMouseEvent', {
-      type: 'mouseMoved',
-      x: Math.round(x),
-      y: Math.round(y)
-    }).catch(() => {});
+    const tx = Math.round(x);
+    const ty = Math.round(y);
+    const from = this._lastMouse || { x: tx, y: ty };
+    const steps = 3 + Math.floor(Math.random() * 3);
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const jitter = s < steps ? (Math.random() * 4 - 2) : 0;
+      const mx = Math.round(from.x + (tx - from.x) * t + jitter);
+      const my = Math.round(from.y + (ty - from.y) * t + jitter);
+      await this.session.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: mx,
+        y: my
+      }).catch(() => {});
+      if (s < steps) await new Promise(r => setTimeout(r, 12 + Math.floor(Math.random() * 14)));
+    }
+    this._lastMouse = { x: tx, y: ty };
   }
 
   async mouseClick(x, y) {
+    const px = Math.round(x);
+    const py = Math.round(y);
+    this._lastMouse = { x: px, y: py };
     await this.session.send('Input.dispatchMouseEvent', {
       type: 'mousePressed',
-      x: Math.round(x),
-      y: Math.round(y),
+      x: px,
+      y: py,
       button: 'left',
       clickCount: 1
     }).catch(() => {});
+    await new Promise(r => setTimeout(r, 38 + Math.floor(Math.random() * 48)));
     await this.session.send('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
-      x: Math.round(x),
-      y: Math.round(y),
+      x: px,
+      y: py,
       button: 'left',
       clickCount: 1
     }).catch(() => {});
@@ -438,11 +463,13 @@ class Page {
   async touchTap(x, y) {
     const px = Math.round(x);
     const py = Math.round(y);
+    const radius = 10 + Math.floor(Math.random() * 6);
+    const force = Number((0.55 + Math.random() * 0.35).toFixed(2));
     await this.session.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
-      touchPoints: [{ x: px, y: py, id: 0 }]
+      touchPoints: [{ x: px, y: py, id: 0, radiusX: radius, radiusY: radius, force }]
     }).catch(() => {});
-    await new Promise((r) => setTimeout(r, 70));
+    await new Promise((r) => setTimeout(r, 48 + Math.floor(Math.random() * 48)));
     await this.session.send('Input.dispatchTouchEvent', {
       type: 'touchEnd',
       touchPoints: []

@@ -186,20 +186,33 @@ async function clickOverlayActionTarget(page, { exactTexts = ['not now'], partia
 }
 
 async function dismissSaveDeviceWithNotNow(page, log) {
-  if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "Not Now" first...');
+  if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "OK"...');
   let dismissed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    const targetInfo = await clickOverlayActionTarget(page, {
-      exactTexts: ['not now'],
-      partialTexts: ['not now'],
-      hrefToken: 'save-device/cancel',
+    let usedLabel = 'OK';
+    let targetInfo = await clickOverlayActionTarget(page, {
+      exactTexts: ['ok', 'save', 'save info', 'yes'],
+      partialTexts: ['save info'],
+      hrefToken: 'save-device/save',
       minWidth: 30,
       maxTextLen: 20,
       submitForm: attempt >= 1,
-      attrName: 'data-fc-notnow'
+      attrName: 'data-fc-saveok'
     });
+    if (!targetInfo) {
+      usedLabel = 'Not Now';
+      targetInfo = await clickOverlayActionTarget(page, {
+        exactTexts: ['not now'],
+        partialTexts: ['not now'],
+        hrefToken: 'save-device/cancel',
+        minWidth: 30,
+        maxTextLen: 20,
+        submitForm: attempt >= 1,
+        attrName: 'data-fc-notnow'
+      });
+    }
     if (attempt === 0 && targetInfo && typeof log === 'function') {
-      log(`👆 Tapping "Not Now" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
+      log(`👆 Tapping "${usedLabel}" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
     }
 
     await page.waitForTimeout(1100);
@@ -208,12 +221,12 @@ async function dismissSaveDeviceWithNotNow(page, log) {
       lower: (document.body?.innerText || '').toLowerCase()
     }), 3000).catch(() => ({ url: '', lower: '' }));
     if (!isSaveDevicePromptState(curSaveCheck.url, curSaveCheck.lower)) {
-      if (typeof log === 'function') log('✅ Clicked "Not Now" & moved past save-device prompt — continuing...');
+      if (typeof log === 'function') log(`✅ Clicked "${usedLabel}" & moved past save-device prompt — continuing...`);
       dismissed = true;
       break;
     }
     if (attempt === 5 && typeof log === 'function') {
-      log(`⚠️ Still on "${curSaveCheck.url}" after 6 Not Now click attempts (target=${targetInfo ? `${targetInfo.tag}:${Math.round(targetInfo.x)},${Math.round(targetInfo.y)}` : 'not found'}).`);
+      log(`⚠️ Still on "${curSaveCheck.url}" after 6 ${usedLabel} click attempts (target=${targetInfo ? `${targetInfo.tag}:${Math.round(targetInfo.x)},${Math.round(targetInfo.y)}` : 'not found'}).`);
     }
   }
   return dismissed;

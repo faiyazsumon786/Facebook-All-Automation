@@ -1486,25 +1486,45 @@ async function locateInputByMeta(page, { tag, preferredSelectors = [], metaKeywo
 
 async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
   const rect = await page.evaluate(`((exactList, partialList) => {
+    const onRegPath = /\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(location.pathname || '');
     const els = Array.from(document.querySelectorAll('a[data-testid="open-registration-form-button"], a[href*="/r.php"], a[href*="/reg"], button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"], input[type="button"], a[role="button"]'));
     const matches = [];
     for (const el of els) {
       if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
       if (el.matches(':disabled') || el.closest('[aria-disabled="true"]')) continue;
+      // Never click footer <a href="/reg/">Sign up</a> self-links when already on the /reg/ signup page
+      if (onRegPath && el.tagName === 'A' && !el.matches('[role="button"], [data-testid="open-registration-form-button"]')) {
+        const href = (el.getAttribute('href') || '').toLowerCase();
+        if (/\\/reg(\\/|\\?|$)|\\/r\\.php/.test(href)) continue;
+      }
       const r = el.getBoundingClientRect();
       if (r.width < 30 || r.height < 18) continue;
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
       const txt = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       if (!txt) continue;
-      const isExact = exactList.includes(txt);
-      const isPartial = !isExact && partialList.some(p => txt.includes(p));
+      const exactIdx = exactList.indexOf(txt);
+      const isExact = exactIdx !== -1;
+      const partialIdx = isExact ? -1 : partialList.findIndex(p => txt.includes(p));
+      const isPartial = partialIdx !== -1;
       if (isExact || isPartial) {
-        matches.push({ el, isExact, area: r.width * r.height });
+        const isActionBtn = el.matches('button, input[type="submit"], input[type="button"], [role="button"], a[data-testid="open-registration-form-button"]') ? 0 : 1;
+        matches.push({
+          el,
+          isExact,
+          rankIdx: isExact ? exactIdx : partialIdx,
+          isActionBtn,
+          area: r.width * r.height
+        });
       }
     }
     if (!matches.length) return null;
-    matches.sort((a, b) => (a.isExact === b.isExact ? a.area - b.area : (a.isExact ? -1 : 1)));
+    matches.sort((a, b) =>
+      (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : 0) ||
+      (a.isActionBtn - b.isActionBtn) ||
+      (a.rankIdx - b.rankIdx) ||
+      (a.area - b.area)
+    );
     const target = matches[0].el;
     target.setAttribute('data-fc-btn-target', '1');
     target.scrollIntoView({ block: 'center', inline: 'center' });
@@ -1682,7 +1702,7 @@ async function clickResendCodeOnce(page, log, attemptLabel = '', { preferWhatsAp
     if (secObj) {
       clicked = secObj.text || 'Resend';
       let confirmModalObj = null;
-      for (let waitTry = 0; waitTry < 4 && !confirmModalObj; waitTry++) {
+      for (let waitTry = 0; waitTry < 7 && !confirmModalObj; waitTry++) {
         await page.waitForTimeout(450);
         confirmModalObj = await clickMatch(primaryTexts, true, skipWa, true)
           || await clickMatch(primaryTexts, false, skipWa, true)
@@ -2239,13 +2259,12 @@ async function waitAndFillOtp(page, job, log) {
         } else {
           if (!limitedResendReloadDone) {
             limitedResendReloadDone = true;
-            const resendOpts = { preferWhatsApp: !job.isLimitedMode };
-            log(`⏳ Confirmation screen loaded — waiting 3s before resend code${resendOpts.preferWhatsApp ? ' (WhatsApp priority)' : ' (SMS priority)'}...`);
+            log('⏳ Confirmation screen loaded — waiting 3s before 1st resend via WhatsApp...');
             await page.waitForTimeout(3000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
-            await clickResendCodeOnce(page, log, '1/1', resendOpts);
-            await page.waitForTimeout(2000);
+            await clickResendCodeOnce(page, log, '1/2 · WhatsApp', { preferWhatsApp: true });
+            await page.waitForTimeout(1000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
             log('🔄 Reloading OTP confirmation page...');
@@ -2253,7 +2272,15 @@ async function waitAndFillOtp(page, job, log) {
             await page.reload().catch(async () => {
               await page.evaluate('try { window.onbeforeunload = null; location.reload(); } catch {}').catch(() => {});
             });
-            await page.waitForTimeout(2000);
+            await page.waitForTimeout(3000);
+            if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+            if (await dismissCookieBanner(page, log)) {
+              await page.waitForTimeout(500);
+            }
+
+            await clickResendCodeOnce(page, log, '2/2 · SMS', { preferWhatsApp: false });
+            await page.waitForTimeout(3000);
             if (job.controller.signal.aborted) throw new Error('Cancelled by user');
 
             if (await dismissCookieBanner(page, log)) {
@@ -2283,14 +2310,17 @@ async function waitAndFillOtp(page, job, log) {
           const otpOk = await fillNameFieldHuman(page, 'otp', currentOtp);
           if (otpOk) {
             job.otpSubmitted = true;
-            await page.waitForTimeout(450);
-            const clickedBtn = await clickButtonByTexts(page, ['continue', 'confirm', 'submit', 'next'], ['continue', 'confirm', 'submit']);
+            await page.evaluate('try { document.activeElement && document.activeElement.blur && document.activeElement.blur(); } catch {}').catch(() => {});
+            await page.waitForTimeout(2000);
+            const clickedBtn = await clickButtonByTexts(page, ['continue', 'confirm', 'submit', 'next'], ['continue', 'confirm', 'submit', 'next']);
             log(`✅ OTP "${currentOtp}" entered${clickedBtn ? ` & clicked "${clickedBtn}"` : ''}! Waiting for Facebook confirmation to finish...`);
 
             // Wait until Facebook finishes verifying the OTP and redirects off confirmemail/code screen
             let confirmDeadline = Date.now() + 32000;
             let confirmed = false;
+            let confirmWaitTicks = 0;
             while (Date.now() < confirmDeadline && !job.controller.signal.aborted) {
+              confirmWaitTicks++;
               confirmDeadline += await waitIfPaused(job);
               await page.waitForTimeout(1000);
               await dismissCookieBanner(page, log);
@@ -2375,6 +2405,25 @@ async function waitAndFillOtp(page, job, log) {
               if (!postState.stillOnConfirm && !/\/reg\/|\/r\.php/i.test(postState.u)) {
                 confirmed = true;
                 break;
+              }
+
+              if (postState.stillOnConfirm && (confirmWaitTicks === 4 || confirmWaitTicks === 8 || confirmWaitTicks === 12)) {
+                const retryBtn = await clickButtonByTexts(page, ['next', 'continue', 'confirm', 'submit'], ['next', 'continue', 'confirm', 'submit']);
+                if (!retryBtn) {
+                  await page.evaluate(`(() => {
+                    for (const el of document.querySelectorAll('button, [role="button"], input[type="submit"]')) {
+                      if (!el.offsetWidth || !el.offsetHeight) continue;
+                      const txt = (el.innerText || el.textContent || el.value || '').trim().toLowerCase();
+                      if (txt === 'next' || txt === 'continue' || txt === 'confirm') {
+                        el.scrollIntoView({ block: 'center' });
+                        el.click();
+                        return true;
+                      }
+                    }
+                    return false;
+                  })()`).catch(() => {});
+                }
+                log(`🔁 OTP screen still open — re-clicked "${retryBtn || 'Next'}" (${confirmWaitTicks}s)...`);
               }
             }
 
@@ -3481,7 +3530,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
     const warmSites = ['https://en.wikipedia.org/wiki/Main_Page', 'https://www.google.com/', 'https://www.bing.com/'];
     const warmSite = warmSites[Math.floor(Math.random() * warmSites.length)];
-    const initialUrl = warmupFirst !== false ? warmSite : targetSignupUrl;
+    const initialUrl = (limitedMode && autoFill !== false)
+      ? 'https://m.facebook.com/'
+      : (warmupFirst !== false ? warmSite : targetSignupUrl);
     log(tileBounds
       ? `Launching Chrome browser window [Slot ${slotIndex + 1}/${parallelSlots}: ${tileBounds.width}x${tileBounds.height} @ ${tileBounds.x},${tileBounds.y}]...`
       : 'Launching Chrome browser window with proxy & geo-matched fingerprint...');
@@ -3537,7 +3588,25 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       await page.setWindowState('maximized').catch(() => {});
     }
 
-    if (warmupFirst !== false) {
+    if (limitedMode && autoFill !== false) {
+      log('🌐 Visiting m.facebook.com → switching to https://limited.facebook.com/...');
+      await page.waitForTimeout(1000 + Math.floor(Math.random() * 500));
+      await dismissCookieBanner(page);
+      await page.goto('https://limited.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+      await page.waitForTimeout(900);
+      await dismissCookieBanner(page);
+      const createBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'create account'], ['create new account']);
+      if (createBtn) {
+        log(`Clicked "${createBtn}" on limited.facebook.com...`);
+        await page.waitForTimeout(1200);
+      }
+      const alreadyForm = await locateNameInputs(page);
+      if (!alreadyForm || !alreadyForm.found) {
+        log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
+        await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(600);
+      }
+    } else if (warmupFirst !== false) {
       log(`Pre-warming browser cookies & history (${warmSite.replace(/^https?:\/\//, '').split('/')[0]})...`);
       await page.waitForTimeout(900 + Math.floor(Math.random() * 500));
       await page.evaluate(() => { try { window.scrollBy(0, 140); } catch {} }).catch(() => {});
@@ -3545,11 +3614,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         await page.mouseMove(280 + Math.floor(Math.random() * 260), 220 + Math.floor(Math.random() * 180)).catch(() => {});
       }
 
-      if (limitedMode) {
-        log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
-        await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(600);
-      } else {
+      {
         log('Warming up facebook.com homepage (building unique datr cookie & session)...');
         await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
         const warmDeadline = Date.now() + 5500;
