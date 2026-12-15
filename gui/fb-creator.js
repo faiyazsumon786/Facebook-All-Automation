@@ -6,15 +6,19 @@
     proxyScheme: 'reels-fc-proxy-scheme',
     stickySession: 'reels-fc-sticky-session',
     platform: 'reels-fc-platform',
+    browserProfileMode: 'reels-fc-browser-mode',
     limitedMode: 'reels-fc-limited-mode',
     limitedResendOtp: 'reels-fc-limited-resend-otp',
     mumuMode: 'reels-fc-mumu-mode',
+    mumuPauseRound: 'reels-fc-mumu-pause-round',
+    realPhoneMode: 'reels-fc-real-phone-mode',
     mumuDeviceCount: 'reels-fc-mumu-count',
     folder: 'reels-fc-folder',
     alwaysRandomUa: 'reels-fc-always-random-ua',
     autoFill: 'reels-fc-auto-fill',
     warmupFirst: 'reels-fc-warmup-first-v2',
     password: 'reels-fc-password',
+    randomPassword: 'reels-fc-random-password',
     phoneOtpList: 'reels-fc-phone-otp-list',
     autoPlus: 'reels-fc-auto-plus',
     autoFilter: 'reels-fc-auto-filter',
@@ -273,6 +277,7 @@
     const rawList = $('fc-phone-otp-list')?.value || '';
     const autoPlus = $('fc-auto-plus')?.checked !== false;
     const password = $('fc-password')?.value || '';
+    const randomPassword = $('fc-random-password')?.checked === true;
 
     const auto2fa = getSelectedAuto2fa();
     const sheetUrl = $('fc-sheet-url')?.value.trim() || '';
@@ -280,9 +285,11 @@
     const profilePicFolder = $('fc-pic-folder')?.value.trim() || '';
     const aiPicFallback = $('fc-ai-pic-fallback')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
-    const passText = password
-      ? `🔒 Password: <b style="color:#60a5fa;">Saved (${password.length} chars)</b>`
-      : '🔒 Password: <i>Not set</i>';
+    const passText = randomPassword
+      ? '🔒 Password: <b style="color:#60a5fa;">🎲 Auto Random Unique</b>'
+      : (password
+          ? `🔒 Password: <b style="color:#60a5fa;">Saved (${password.length} chars)</b>`
+          : '🔒 Password: <i>Not set</i>');
 
     const usedBadge = sessionUsedCount > 0
       ? ` · ✅ Used: <b style="color:#4ade80;">${sessionUsedCount}</b>`
@@ -483,6 +490,13 @@
       const savedPlatform = localStorage.getItem(STORAGE_KEYS.platform);
       if ($('fc-platform') && savedPlatform) $('fc-platform').value = savedPlatform;
 
+      const savedBrowserMode = localStorage.getItem(STORAGE_KEYS.browserProfileMode);
+      if (savedBrowserMode === 'fresh' && $('fc-browser-mode-fresh')) {
+        $('fc-browser-mode-fresh').checked = true;
+      } else if ($('fc-browser-mode-guest')) {
+        $('fc-browser-mode-guest').checked = true;
+      }
+
       const savedLimited = localStorage.getItem(STORAGE_KEYS.limitedMode);
       if ($('fc-limited-mode') && savedLimited !== null) {
         $('fc-limited-mode').checked = savedLimited === 'true';
@@ -497,9 +511,17 @@
       if ($('fc-mumu-mode') && savedMumu !== null) {
         $('fc-mumu-mode').checked = savedMumu === 'true';
       }
+      const savedRealPhone = localStorage.getItem(STORAGE_KEYS.realPhoneMode);
+      if ($('fc-real-phone-mode') && savedRealPhone !== null) {
+        $('fc-real-phone-mode').checked = savedRealPhone === 'true';
+      }
       const savedMumuCount = Number(localStorage.getItem(STORAGE_KEYS.mumuDeviceCount));
       if ($('fc-mumu-count') && Number.isFinite(savedMumuCount) && savedMumuCount >= 1) {
         $('fc-mumu-count').value = String(Math.round(savedMumuCount));
+      }
+      const savedMumuPauseRound = localStorage.getItem(STORAGE_KEYS.mumuPauseRound);
+      if ($('fc-mumu-pause-round') && savedMumuPauseRound !== null) {
+        $('fc-mumu-pause-round').checked = savedMumuPauseRound === 'true';
       }
 
       const savedFolder = localStorage.getItem(STORAGE_KEYS.folder);
@@ -533,6 +555,21 @@
       if ($('fc-password') && savedPass !== null) {
         $('fc-password').value = savedPass;
       }
+      const savedRandomPass = localStorage.getItem(STORAGE_KEYS.randomPassword);
+      if ($('fc-random-password') && savedRandomPass !== null) {
+        $('fc-random-password').checked = savedRandomPass === 'true';
+      }
+      function syncRandomPassUi() {
+        const passEl = $('fc-password');
+        const isRnd = $('fc-random-password')?.checked === true;
+        if (!passEl) return;
+        passEl.disabled = isRnd;
+        passEl.style.opacity = isRnd ? '0.6' : '1';
+        passEl.placeholder = isRnd
+          ? '🎲 Auto Random Unique Password per ID (uncheck to type fixed)'
+          : 'Enter fixed password to always use...';
+      }
+      syncRandomPassUi();
 
       const savedAutoPlus = localStorage.getItem(STORAGE_KEYS.autoPlus);
       if ($('fc-auto-plus') && savedAutoPlus !== null) {
@@ -660,39 +697,100 @@
     info.innerHTML = header + `<div style="max-height:130px;overflow-y:auto;">${rows}</div>`;
   }
 
+  function buildLiveJobUpdates() {
+    const proxyString = $('fc-proxy-string')?.value.trim() || '';
+    const proxyScheme = $('fc-proxy-scheme')?.value || 'http';
+    const autoStickySession = $('fc-sticky-session')?.checked !== false;
+    const platform = $('fc-platform')?.value || 'Windows';
+    const browserProfileMode = getSelectedBrowserProfileMode();
+    const limitedMode = $('fc-limited-mode')?.checked === true;
+    const limitedResendOtp = $('fc-limited-resend-otp')?.checked === true;
+    const warmupFirst = $('fc-warmup-first')?.checked !== false;
+    const randomPassword = $('fc-random-password')?.checked === true;
+    const password = $('fc-password')?.value || '';
+    const rawList = $('fc-phone-otp-list')?.value || '';
+    const autoPlus = $('fc-auto-plus')?.checked !== false;
+    const accounts = parseBulkAccounts(rawList, autoPlus);
+    return {
+      proxyString,
+      proxyScheme,
+      autoStickySession,
+      platform,
+      browserProfileMode,
+      limitedMode,
+      limitedResendOtp,
+      warmupFirst,
+      randomPassword,
+      password,
+      accounts
+    };
+  }
+
+  let liveSyncTimer = null;
+  function scheduleLivePausedSync() {
+    if (!activeJobId || !isJobPaused) return;
+    if (liveSyncTimer) clearTimeout(liveSyncTimer);
+    liveSyncTimer = setTimeout(async () => {
+      if (!activeJobId || !isJobPaused) return;
+      try {
+        await apiPost('/fb-creator/update-live', {
+          id: activeJobId,
+          ...buildLiveJobUpdates()
+        });
+      } catch {}
+    }, 380);
+  }
+
   function hideIpAutoPauseBanner() {
     const existing = document.getElementById('fc-ip-autopause-banner');
     if (existing) existing.remove();
   }
 
-  function showIpAutoPauseBanner(reason, jobId) {
+  function showIpAutoPauseBanner(reason, jobId, autoPausedType = '') {
+    const isRoundPause = autoPausedType === 'round_complete';
     let banner = document.getElementById('fc-ip-autopause-banner');
     if (!banner) {
       banner = document.createElement('div');
       banner.id = 'fc-ip-autopause-banner';
-      banner.style.cssText = [
-        'position:fixed', 'top:48px', 'left:50%', 'transform:translateX(-50%)',
-        'z-index:99999', 'width:min(540px, 92vw)',
-        'background:linear-gradient(135deg, rgba(69,10,10,0.97), rgba(127,29,29,0.97))',
-        'border:2px solid #f87171', 'border-radius:14px', 'padding:14px 18px',
-        'box-shadow:0 16px 42px rgba(239,68,68,0.48)', 'color:#fef2f2',
-        'display:flex', 'flex-direction:column', 'gap:8px'
-      ].join(';');
       document.body.appendChild(banner);
     }
-    const cleanReason = escapeHtml(String(reason || 'Direct IP blocked / rate limited by Facebook.'));
+    banner.style.cssText = [
+      'position:fixed', 'top:48px', 'left:50%', 'transform:translateX(-50%)',
+      'z-index:99999', 'width:min(540px, 92vw)',
+      isRoundPause
+        ? 'background:linear-gradient(135deg, rgba(15,23,42,0.97), rgba(30,58,138,0.97))'
+        : 'background:linear-gradient(135deg, rgba(69,10,10,0.97), rgba(127,29,29,0.97))',
+      isRoundPause ? 'border:2px solid #60a5fa' : 'border:2px solid #f87171',
+      'border-radius:14px', 'padding:14px 18px',
+      isRoundPause
+        ? 'box-shadow:0 16px 42px rgba(59,130,246,0.42)'
+        : 'box-shadow:0 16px 42px rgba(239,68,68,0.48)',
+      'color:#fef2f2', 'display:flex', 'flex-direction:column', 'gap:8px'
+    ].join(';');
+    const cleanReason = escapeHtml(String(reason || (isRoundPause
+      ? 'রাউন্ড শেষ — Airplane Mode On/Off করে নতুন IP নিন।'
+      : 'Direct IP blocked / rate limited by Facebook.')));
+    const titleText = isRoundPause
+      ? '⏸️ রাউন্ড শেষ — IP চেঞ্জ করে Resume চাপুন!'
+      : '🚨 IP BLOCKED — Auto-Paused!';
+    const titleColor = isRoundPause ? '#93c5fd' : '#fecaca';
+    const bodyNote = isRoundPause
+      ? 'এই রাউন্ডের সব MuMu ডিভাইস শেষ হয়ে Clear Web করা আছে। এখন ফোনে Airplane Mode On/Off করে নতুন Hotspot IP নিন, তারপর <b>Resume</b> চাপুন।'
+      : 'সব প্রি-OTP ব্রাউজার বন্ধ করে আনইউজড নাম্বারগুলো কিউতে সেভ রাখা হয়েছে। এখন নতুন IP / নেটওয়ার্ক কানেক্ট করে <b>Resume</b> চাপুন।';
+    const subNoteColor = isRoundPause ? '#bfdbfe' : '#fca5a5';
+    const resumeLabel = isRoundPause ? '▶️ নতুন IP নিয়েছি — পরের রাউন্ড Resume করুন' : '▶️ IP চেঞ্জ করেছি — Resume করুন';
     banner.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-        <div style="font-size:15px;font-weight:800;color:#fecaca;">🚨 IP BLOCKED — Auto-Paused!</div>
-        <button type="button" id="fc-ip-banner-dismiss" style="background:rgba(255,255,255,0.12);border:none;color:#fecaca;border-radius:6px;padding:2px 8px;cursor:pointer;font-size:12px;">✕</button>
+        <div style="font-size:15px;font-weight:800;color:${titleColor};">${titleText}</div>
+        <button type="button" id="fc-ip-banner-dismiss" style="background:rgba(255,255,255,0.12);border:none;color:${titleColor};border-radius:6px;padding:2px 8px;cursor:pointer;font-size:12px;">✕</button>
       </div>
       <div style="font-size:12.5px;color:#fde68a;line-height:1.45;">
-        কারণ: <b>${cleanReason}</b><br/>
-        সব প্রি-OTP ব্রাউজার বন্ধ করে আনইউজড নাম্বারগুলো কিউতে সেভ রাখা হয়েছে। এখন নতুন IP / নেটওয়ার্ক কানেক্ট করে <b>Resume</b> চাপুন।
+        ${isRoundPause ? 'স্ট্যাটাস' : 'কারণ'}: <b>${cleanReason}</b><br/>
+        ${bodyNote}
       </div>
       <div style="display:flex;align-items:center;gap:10px;margin-top:2px;">
-        <button type="button" id="fc-ip-banner-resume" style="background:#22c55e;color:#052e16;border:none;border-radius:8px;padding:8px 16px;font-weight:800;font-size:13px;cursor:pointer;">▶️ IP চেঞ্জ করেছি — Resume করুন</button>
-        <span style="font-size:11.5px;color:#fca5a5;">(Sticky Bar দিয়েও সরাসরি Resume করতে পারবেন)</span>
+        <button type="button" id="fc-ip-banner-resume" style="background:#22c55e;color:#052e16;border:none;border-radius:8px;padding:8px 16px;font-weight:800;font-size:13px;cursor:pointer;">${resumeLabel}</button>
+        <span style="font-size:11.5px;color:${subNoteColor};">(Sticky Bar দিয়েও সরাসরি Resume করতে পারবেন)</span>
       </div>
     `;
     const dismissBtn = document.getElementById('fc-ip-banner-dismiss');
@@ -707,12 +805,12 @@
           await fetch(`${API_BASE}/fb-creator/resume`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: jobId })
+            body: JSON.stringify({ id: jobId, ...buildLiveJobUpdates() })
           });
           hideIpAutoPauseBanner();
         } catch {
           resumeBtn.disabled = false;
-          resumeBtn.textContent = '▶️ IP চেঞ্জ করেছি — Resume করুন';
+          resumeBtn.textContent = resumeLabel;
         }
       };
     }
@@ -740,13 +838,19 @@
     }
   }
 
+  function getSelectedBrowserProfileMode() {
+    return $('fc-browser-mode-fresh')?.checked ? 'fresh' : 'guest';
+  }
+
   async function startFbCreator() {
     const proxyString = $('fc-proxy-string')?.value.trim() || '';
     const proxyScheme = $('fc-proxy-scheme')?.value || 'http';
     const platform = $('fc-platform')?.value || 'Windows';
+    const browserProfileMode = getSelectedBrowserProfileMode();
     const limitedMode = $('fc-limited-mode')?.checked === true;
     const limitedResendOtp = $('fc-limited-resend-otp')?.checked === true;
     const mumuMode = $('fc-mumu-mode')?.checked === true;
+    const realPhoneMode = $('fc-real-phone-mode')?.checked === true;
     const mumuDeviceCount = Math.max(1, Math.round(Number($('fc-mumu-count')?.value) || 5));
     const folder = $('fc-folder')?.value.trim() || 'General';
     const alwaysRandomUa = $('fc-always-random-ua')?.checked !== false;
@@ -796,9 +900,11 @@
       startBtn.disabled = true;
       startBtn.textContent = filterOnlyMode
         ? `Filtering (${accounts.length} number${accounts.length > 1 ? 's' : ''})...`
-        : (mumuMode
-            ? `Running MuMu Player (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`
-            : `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`);
+        : (realPhoneMode
+            ? `Running Real Phone (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`
+            : (mumuMode
+                ? `Running MuMu Player (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`
+                : `Running (${accounts.length || 1} account${accounts.length > 1 ? 's' : ''})...`));
     }
     if (pauseBtn) {
       isJobPaused = false;
@@ -819,9 +925,11 @@
     setStatusBadge('Running', 'running');
     appendLog(filterOnlyMode
       ? `[System] Starting Live Number Filter Mode for ${accounts.length} number(s) [Parallel: ${parallel}] → facebook.com/reg/?entry_point=login...`
-      : (mumuMode
-          ? `[System] Starting MuMu Player ID Create Mode for ${accounts.length || 1} account(s) [Devices: ${mumuDeviceCount}]...`
-          : `[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile' : platform} | Parallel: ${parallel}]...`));
+      : (realPhoneMode
+          ? `[System] Starting Real Android Phone (ADB) Mode for ${accounts.length || 1} account(s)...`
+          : (mumuMode
+              ? `[System] Starting MuMu Player ID Create Mode for ${accounts.length || 1} account(s) [Devices: ${mumuDeviceCount}]...`
+              : `[System] Starting FB Creator for ${accounts.length || 1} account(s) [${limitedMode ? 'Limited Mobile' : platform} | ${browserProfileMode === 'fresh' ? 'Fresh Mode' : 'Guest Mode'} | Parallel: ${parallel}]...`)));
 
     try {
       const payload = {
@@ -829,9 +937,12 @@
         proxyScheme,
         autoStickySession: $('fc-sticky-session')?.checked !== false,
         platform,
+        browserProfileMode,
         limitedMode,
         limitedResendOtp,
         mumuMode,
+        mumuPauseAfterRound: $('fc-mumu-pause-round')?.checked === true,
+        realPhoneMode,
         mumuDeviceCount,
         filterOnlyMode,
         alwaysRandomUa,
@@ -848,6 +959,7 @@
           height: Math.round(window.screen?.availHeight || window.screen?.height || 728)
         },
         password,
+        randomPassword: $('fc-random-password')?.checked === true,
         auto2fa,
         autoExport: true,
         sheetUrl,
@@ -985,13 +1097,20 @@
         } else if (job.state === 'paused' || job.paused) {
           isJobPaused = true;
           const isAutoIpPaused = !!job.autoPausedReason;
-          setStatusBadge(isAutoIpPaused ? 'Auto-Paused' : 'Paused', 'paused');
+          const autoPausedType = job.autoPausedType || '';
+          const isRoundPause = autoPausedType === 'round_complete';
+          setStatusBadge(isRoundPause ? 'Round Paused' : (isAutoIpPaused ? 'Auto-Paused' : 'Paused'), 'paused');
           if (isAutoIpPaused && !wasAutoPausedToastShown) {
             wasAutoPausedToastShown = true;
             const shortMsg = String(job.autoPausedReason || '').slice(0, 95);
-            if (window.toast) window.toast(`🚨 IP Blocked — Auto-Paused! (${shortMsg})`, true);
-            showIpAutoPauseBanner(job.autoPausedReason, activeJobId);
-            window.fsApp?.floatingControl?.('ip-alert')?.catch?.(() => {});
+            if (isRoundPause) {
+              if (window.toast) window.toast(`⏸️ ${shortMsg}`, false);
+              showIpAutoPauseBanner(job.autoPausedReason, activeJobId, autoPausedType);
+            } else {
+              if (window.toast) window.toast(`🚨 IP Blocked — Auto-Paused! (${shortMsg})`, true);
+              showIpAutoPauseBanner(job.autoPausedReason, activeJobId, autoPausedType);
+              window.fsApp?.floatingControl?.('ip-alert')?.catch?.(() => {});
+            }
           }
           const pauseBtn = $('btn-pause-fb-creator');
           if (pauseBtn) {
@@ -1069,7 +1188,10 @@
     if (pauseBtn) pauseBtn.disabled = true;
     const targetAction = isJobPaused ? 'resume' : 'pause';
     try {
-      const res = await apiPost(`/fb-creator/${targetAction}`, { id: activeJobId });
+      const reqPayload = targetAction === 'resume'
+        ? { id: activeJobId, ...buildLiveJobUpdates() }
+        : { id: activeJobId };
+      const res = await apiPost(`/fb-creator/${targetAction}`, reqPayload);
       if (res?.ok) {
         isJobPaused = targetAction === 'pause';
         if (isJobPaused) {
@@ -1350,16 +1472,26 @@
 
   function isNumberProblemReport(r) {
     if (!r || r.status === 'success' || isValidNumberReport(r)) return false;
-    if (r.category) return r.category === 'number_problem';
     if (isCheckpointReport(r)) return false;
     const stage = String(r.stage || '').toLowerCase();
     const reason = String(r.reason || '').toLowerCase();
     const text = `${stage} ${reason}`;
+    if (r.category === 'number_problem') {
+      // Guard legacy reports where rate-limit / UI timeouts at Signup Form were previously tagged number_problem
+      const isUiOrRateLimit =
+        text.includes('rate limit') ||
+        text.includes('we limit how often') ||
+        text.includes('timed out') ||
+        text.includes('could not find submit') ||
+        text.includes('not found on signup form') ||
+        text.includes('agree to facebook');
+      if (!isUiOrRateLimit) return true;
+    } else if (r.category) {
+      return false;
+    }
     return stage.includes('number rejected') ||
       stage.includes('otp') ||
       stage.includes('account confirmation') ||
-      text.includes('mobile number') ||
-      text.includes('phone') ||
       text.includes('number rejected') ||
       text.includes('recently used') ||
       text.includes('different account') ||
@@ -1372,12 +1504,40 @@
       text.includes('confirmemail') ||
       text.includes('valid mobile') ||
       text.includes('valid phone') ||
-      text.includes('invalid') ||
+      text.includes('invalid mobile') ||
+      text.includes('invalid phone') ||
+      text.includes('invalid number') ||
+      text.includes('invalid code') ||
+      text.includes('invalid confirmation') ||
+      text.includes('incorrect code') ||
+      text.includes('incorrect confirmation') ||
+      text.includes("doesn't match") ||
       text.includes('expired');
+  }
+
+  function isReusableReport(r, settledDigits = null) {
+    if (!r) return false;
+    if (r.status === 'success' || isCheckpointReport(r) || isNumberProblemReport(r)) return false;
+    const d = normalizePhoneDigits(r.number);
+    if (!d || d.length < 8) return false;
+    const bad = settledDigits || getKnownSettledPhoneDigits();
+    if (bad.has(d)) return false;
+    return true;
   }
 
   function getFilteredReports() {
     const filter = $('fc-report-filter')?.value || 'all';
+    if (filter === 'reusable') {
+      const settled = getKnownSettledPhoneDigits();
+      const seen = new Set();
+      return cachedReports.filter((r) => {
+        if (!isReusableReport(r, settled)) return false;
+        const d = normalizePhoneDigits(r.number);
+        if (seen.has(d)) return false;
+        seen.add(d);
+        return true;
+      });
+    }
     if (filter === 'valid_number') {
       return cachedReports.filter(isValidNumberReport);
     }
@@ -1406,6 +1566,17 @@
     const validCount = cachedReports.filter(isValidNumberReport).length;
     const cpCount = cachedReports.filter(isCheckpointReport).length;
     const numProbCount = cachedReports.filter(isNumberProblemReport).length;
+    const settled = getKnownSettledPhoneDigits();
+    const reusableSeen = new Set();
+    let reusableCount = 0;
+    for (const r of cachedReports) {
+      if (!isReusableReport(r, settled)) continue;
+      const d = normalizePhoneDigits(r.number);
+      if (!reusableSeen.has(d)) {
+        reusableSeen.add(d);
+        reusableCount++;
+      }
+    }
     const failCount = cachedReports.filter(r => r.status === 'failed' || r.status === 'cancelled').length;
     const activeFilter = $('fc-report-filter')?.value || 'all';
 
@@ -1418,6 +1589,7 @@
       summaryEl.innerHTML = [
         pill('all', `Total: <b>${total}</b>`, '#e2e8f0'),
         pill('success', `✅ Success: ${okCount}`, '#4ade80'),
+        pill('reusable', `♻️ Reusable: ${reusableCount}`, '#22d3ee'),
         pill('valid_number', `🟢 Valid: ${validCount}`, '#38bdf8'),
         pill('checkpoint', `⛔ Checkpoint: ${cpCount}`, '#fb923c'),
         pill('number_problem', `📵 Number Prob: ${numProbCount}`, '#fbbf24'),
@@ -1490,24 +1662,32 @@
   }
 
   async function copyFcReports() {
+    const filter = $('fc-report-filter')?.value || 'all';
     const visible = getFilteredReports();
     if (!visible.length) {
       if (window.toast) window.toast('No report entries to copy!', true);
       return;
     }
-    const rows = visible
-      .map((r) => {
-        const num = String(r.number || '').trim();
-        const otp = String(r.otp || '').trim();
-        if (!num && !otp) return '';
-        return otp ? `${num}|${otp}` : num;
-      })
-      .filter(Boolean);
+    const seen = new Set();
+    const rows = [];
+    for (const r of visible) {
+      const num = String(r.number || '').trim();
+      const otp = String(r.otp || '').trim();
+      if (!num && !otp) continue;
+      const line = otp ? `${num}|${otp}` : num;
+      const key = normalizePhoneDigits(num) || line;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(line);
+    }
     if (!rows.length) {
       if (window.toast) window.toast('No numbers found in visible report!', true);
       return;
     }
-    await writeClipboardText(rows.join('\n'), `Copied ${rows.length} Number|OTP row(s)!`);
+    const msg = filter === 'reusable'
+      ? `♻️ Copied ${rows.length} reusable Number|OTP row(s) (Checkpoint & Invalid excluded)!`
+      : `Copied ${rows.length} Number|OTP row(s)!`;
+    await writeClipboardText(rows.join('\n'), msg);
   }
 
   async function downloadFcReportsXlsx() {
@@ -1610,12 +1790,19 @@
           $('fc-proxy-string').value = '';
           try { localStorage.setItem(STORAGE_KEYS.proxyString, ''); } catch {}
           updateProxyPreview();
+          scheduleLivePausedSync();
           $('fc-proxy-string').focus();
         }
       });
 
       $('fc-password')?.addEventListener('input', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.password, e.target.value); } catch {}
+        updateCredPreview();
+      });
+
+      $('fc-random-password')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.randomPassword, e.target.checked); } catch {}
+        syncRandomPassUi();
         updateCredPreview();
       });
 
@@ -1669,9 +1856,11 @@
         if (startBtn && !activeJobId) {
           startBtn.textContent = $('fc-filter-only-mode')?.checked === true
             ? '🔍 Launch Live Number Filter'
-            : ($('fc-mumu-mode')?.checked === true
-                ? '📱 Launch MuMu Player & Create FB Account'
-                : '🚀 Launch Chrome & Create FB Account');
+            : ($('fc-real-phone-mode')?.checked === true
+                ? '📲 Launch Real Phone (ADB) & Create FB Account'
+                : ($('fc-mumu-mode')?.checked === true
+                    ? '📱 Launch MuMu Player & Create FB Account'
+                    : '🚀 Launch Chrome & Create FB Account'));
         }
         updateCredPreview();
       };
@@ -1680,14 +1869,32 @@
       function renderMuMuStatus(st, quiet = false) {
         const el = $('fc-mumu-status');
         if (!el || !st) return;
-        if (st.ok && Array.isArray(st.devices) && st.devices.length) {
-          const targetCount = Math.min(st.devices.length, Math.max(1, Number($('fc-mumu-count')?.value) || st.devices.length));
-          const listStr = st.devices.map(d => `${d.name} (${d.serial})`).join(', ');
+        const mumuDevs = Array.isArray(st.mumuDevices)
+          ? st.mumuDevices
+          : (Array.isArray(st.devices) ? st.devices.filter(d => !d.isRealDevice) : []);
+        if (mumuDevs.length) {
+          const targetCount = Math.min(mumuDevs.length, Math.max(1, Number($('fc-mumu-count')?.value) || mumuDevs.length));
+          const listStr = mumuDevs.map(d => `${d.name} (${d.serial})`).join(', ');
           el.style.color = '#4ade80';
-          el.innerHTML = `🟢 Connected (${st.devices.length}/${st.totalInstances || st.devices.length} · Will run: <b>${targetCount}</b>): <b>${escapeHtml(listStr)}</b> — Ready!`;
+          el.innerHTML = `🟢 Connected (${mumuDevs.length}/${st.totalInstances || mumuDevs.length} · Will run: <b>${targetCount}</b>): <b>${escapeHtml(listStr)}</b> — Ready!`;
         } else if (!quiet) {
           el.style.color = '#fbbf24';
           el.textContent = `⚠️ ${st.error || 'No running MuMu Player detected.'}`;
+        }
+      }
+      function renderRealPhoneStatus(st, quiet = false) {
+        const el = $('fc-real-phone-status');
+        if (!el || !st) return;
+        const realDevs = Array.isArray(st.realDevices)
+          ? st.realDevices
+          : (Array.isArray(st.devices) ? st.devices.filter(d => d.isRealDevice) : []);
+        if (realDevs.length) {
+          const listStr = realDevs.map(d => `${d.name} (${d.serial}${d.androidVersion ? ` · Android ${d.androidVersion}` : ''})`).join(', ');
+          el.style.color = '#4ade80';
+          el.innerHTML = `🟢 Connected (${realDevs.length}): <b>${escapeHtml(listStr)}</b> — Ready!`;
+        } else if (!quiet) {
+          el.style.color = '#fbbf24';
+          el.textContent = '⚠️ কোনো Real Android Phone (USB / scrcpy ADB) পাওয়া যায়নি।';
         }
       }
       function updateMuMuCount(val, { save = true } = {}) {
@@ -1715,34 +1922,93 @@
       $('fc-mumu-count-more')?.addEventListener('click', () => updateMuMuCount((Number($('fc-mumu-count')?.value) || 1) + 1));
       $('fc-mumu-count')?.addEventListener('change', (e) => updateMuMuCount(e.target.value));
 
-      async function refreshMuMuStatus(quiet = false) {
-        const el = $('fc-mumu-status');
-        if (!el) return;
+      async function refreshMuMuStatus(quiet = false, { target = 'both' } = {}) {
+        const mumuEl = $('fc-mumu-status');
+        const phoneEl = $('fc-real-phone-status');
         try {
           const st = await apiGet('/fb-creator/mumu-status');
           lastMuMuStatus = st || null;
-          if (st && Number(st.totalInstances) > 0) {
-            detectedMuMuMax = Number(st.totalInstances);
+          const mumuTotal = Number(st?.totalInstances) || 0;
+          if (mumuTotal > 0) {
+            detectedMuMuMax = mumuTotal;
             const hasSaved = !!localStorage.getItem(STORAGE_KEYS.mumuDeviceCount);
             const currentVal = hasSaved
               ? Number($('fc-mumu-count')?.value || detectedMuMuMax)
               : (Number(st.runningCount) > 0 ? Number(st.runningCount) : detectedMuMuMax);
             updateMuMuCount(currentVal, { save: false });
           }
-          renderMuMuStatus(st, false);
+          if (target === 'mumu' || target === 'both') renderMuMuStatus(st, quiet);
+          if (target === 'phone' || (target === 'both' && $('fc-real-phone-mode')?.checked)) renderRealPhoneStatus(st, quiet);
         } catch (err) {
           if (!quiet) {
-            el.style.color = '#f87171';
-            el.textContent = `❌ Detect error: ${err.message}`;
+            if ((target === 'mumu' || target === 'both') && mumuEl) {
+              mumuEl.style.color = '#f87171';
+              mumuEl.textContent = `❌ Detect error: ${err.message}`;
+            }
+            if ((target === 'phone' || target === 'both') && phoneEl) {
+              phoneEl.style.color = '#f87171';
+              phoneEl.textContent = `❌ Detect error: ${err.message}`;
+            }
           }
         }
       }
       $('fc-mumu-mode')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.mumuMode, e.target.checked); } catch {}
+        if (e.target.checked && $('fc-real-phone-mode')?.checked) {
+          $('fc-real-phone-mode').checked = false;
+          try { localStorage.setItem(STORAGE_KEYS.realPhoneMode, 'false'); } catch {}
+        }
         syncFilterOnlyBtnLabel();
-        if (e.target.checked) refreshMuMuStatus(false);
+        if (e.target.checked) refreshMuMuStatus(false, { target: 'mumu' });
       });
-      $('btn-detect-mumu')?.addEventListener('click', () => refreshMuMuStatus(false));
+      $('fc-mumu-pause-round')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.mumuPauseRound, e.target.checked); } catch {}
+      });
+      $('fc-real-phone-mode')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.realPhoneMode, e.target.checked); } catch {}
+        if (e.target.checked && $('fc-mumu-mode')?.checked) {
+          $('fc-mumu-mode').checked = false;
+          try { localStorage.setItem(STORAGE_KEYS.mumuMode, 'false'); } catch {}
+        }
+        syncFilterOnlyBtnLabel();
+        if (e.target.checked) refreshMuMuStatus(false, { target: 'phone' });
+      });
+      $('btn-detect-mumu')?.addEventListener('click', () => refreshMuMuStatus(false, { target: 'mumu' }));
+      $('btn-detect-real-phone')?.addEventListener('click', () => refreshMuMuStatus(false, { target: 'phone' }));
+      $('btn-launch-scrcpy')?.addEventListener('click', async () => {
+        const el = $('fc-real-phone-status');
+        if (el) {
+          el.style.color = '#93c5fd';
+          el.textContent = '📲 Opening scrcpy mobile view on laptop screen...';
+        }
+        try {
+          const r = await apiPost('/fb-creator/scrcpy-launch', {
+            screenBounds: {
+              x: Math.round(window.screen?.availLeft || 0),
+              y: Math.round(window.screen?.availTop || 0),
+              width: Math.round(window.screen?.availWidth || window.screen?.width || 1536),
+              height: Math.round(window.screen?.availHeight || window.screen?.height || 816)
+            }
+          });
+          if (r && r.ok) {
+            if (el) {
+              el.style.color = '#4ade80';
+              el.textContent = r.launchedCount > 0
+                ? `📲 Mobile View (scrcpy) opened for ${r.launchedCount} phone(s)!`
+                : '📲 Mobile View (scrcpy) is already open on your screen!';
+            }
+            setTimeout(() => refreshMuMuStatus(false, { target: 'phone' }), 1500);
+          } else if (el) {
+            el.style.color = '#fbbf24';
+            el.textContent = `⚠️ ${(r && r.error) || 'Could not open scrcpy mobile view.'}`;
+          }
+        } catch (err) {
+          if (el) {
+            el.style.color = '#f87171';
+            el.textContent = `❌ scrcpy error: ${err.message}`;
+          }
+        }
+      });
       $('btn-launch-mumu')?.addEventListener('click', async () => {
         const el = $('fc-mumu-status');
         const count = updateMuMuCount($('fc-mumu-count')?.value || 1);
@@ -1760,7 +2026,7 @@
               height: Math.round(window.screen?.availHeight || window.screen?.height || 816)
             }
           });
-          setTimeout(() => refreshMuMuStatus(false), 3500);
+          setTimeout(() => refreshMuMuStatus(false, { target: 'mumu' }), 3500);
         } catch (err) {
           if (el) {
             el.style.color = '#f87171';
@@ -1776,7 +2042,7 @@
         }
         try {
           await apiPost('/fb-creator/mumu-shutdown', { index: 'all' });
-          setTimeout(() => refreshMuMuStatus(false), 2500);
+          setTimeout(() => refreshMuMuStatus(false, { target: 'mumu' }), 2500);
         } catch (err) {
           if (el) {
             el.style.color = '#f87171';
@@ -1784,7 +2050,7 @@
           }
         }
       });
-      if ($('fc-mumu-mode')?.checked) refreshMuMuStatus(true);
+      if ($('fc-mumu-mode')?.checked || $('fc-real-phone-mode')?.checked) refreshMuMuStatus(true);
       $('fc-filter-only-mode')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.filterOnlyMode, e.target.checked); } catch {}
         syncFilterOnlyBtnLabel();
@@ -1798,6 +2064,12 @@
       $('fc-platform')?.addEventListener('change', (e) => {
         try { localStorage.setItem(STORAGE_KEYS.platform, e.target.value); } catch {}
         refreshRandomUa();
+      });
+
+      document.querySelectorAll('input[name="fc-browser-mode"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          try { localStorage.setItem(STORAGE_KEYS.browserProfileMode, getSelectedBrowserProfileMode()); } catch {}
+        });
       });
 
       $('fc-limited-mode')?.addEventListener('change', (e) => {
@@ -1982,6 +2254,20 @@
           return;
         }
         window.fsApp.floatingControl('toggle').catch(() => {});
+      });
+      [
+        'fc-proxy-string', 'fc-proxy-scheme', 'fc-sticky-session',
+        'fc-platform', 'fc-limited-mode', 'fc-limited-resend-otp',
+        'fc-warmup-first', 'fc-random-password', 'fc-password',
+        'fc-phone-otp-list'
+      ].forEach((elId) => {
+        const el = $(elId);
+        if (!el) return;
+        el.addEventListener('input', scheduleLivePausedSync);
+        el.addEventListener('change', scheduleLivePausedSync);
+      });
+      document.querySelectorAll('input[name="fc-browser-mode"]').forEach((r) => {
+        r.addEventListener('change', scheduleLivePausedSync);
       });
     } else {
       loadFcFolders();

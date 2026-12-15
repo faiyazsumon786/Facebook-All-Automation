@@ -44,6 +44,7 @@ const {
   getActiveFbCreatorJobSummary,
   pauseFbCreatorJob,
   resumeFbCreatorJob,
+  updateLiveFbCreatorJob,
   cancelFbCreatorJob,
   cancelAllFbCreatorJobs,
   setFbCreatorOtp,
@@ -77,7 +78,7 @@ const { buildAccountsXlsxBuffer, buildCreatorReportsXlsxBuffer } = require('./xl
 const { inspectProxyLocation } = require('./geo');
 
 const { ensureProfileNumbers, numberNewProfile } = require('./profile-numbers');
-const { listMuMuDevices, launchMuMuInstances, shutdownMuMuInstances } = require('./mumu-creator');
+const { listMuMuDevices, launchMuMuInstances, shutdownMuMuInstances, launchScrcpyMirrors } = require('./mumu-creator');
 const { checkProfileSession, checkBatchSessions } = require('./session-checker');
 const { storageRoot } = require('./storage');
 const PROFILES_DIR = path.join(storageRoot, 'profiles');
@@ -894,6 +895,16 @@ async function handleApi(req, res, url) {
       }
     }
 
+    if (url.pathname === '/api/fb-creator/scrcpy-launch' && req.method === 'POST') {
+      try {
+        const body = await readBody(req).catch(() => ({}));
+        const resScrcpy = await launchScrcpyMirrors(null, body?.screenBounds || null);
+        return send(res, resScrcpy.ok ? 200 : 400, resScrcpy);
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
     if (url.pathname === '/api/fb-creator/start' && req.method === 'POST') {
       try {
         const body = await readBody(req);
@@ -902,9 +913,12 @@ async function handleApi(req, res, url) {
           proxyScheme: body.proxyScheme || 'http',
           autoStickySession: body.autoStickySession !== false,
           platform: body.platform || 'Windows',
+          browserProfileMode: body.browserProfileMode === 'fresh' ? 'fresh' : 'guest',
           limitedMode: body.limitedMode === true,
           limitedResendOtp: body.limitedResendOtp === true,
           mumuMode: body.mumuMode === true,
+          mumuPauseAfterRound: body.mumuPauseAfterRound === true,
+          realPhoneMode: body.realPhoneMode === true,
           mumuDeviceCount: Number(body.mumuDeviceCount) || 0,
           filterOnlyMode: body.filterOnlyMode === true,
           alwaysRandomUa: body.alwaysRandomUa !== false,
@@ -926,7 +940,8 @@ async function handleApi(req, res, url) {
           accounts: Array.isArray(body.accounts) ? body.accounts : null,
           parallel: Number(body.parallel) || 1,
           screenBounds: body.screenBounds && typeof body.screenBounds === 'object' ? body.screenBounds : null,
-          password: body.password || ''
+          password: body.password || '',
+          randomPassword: body.randomPassword === true
         });
         return send(res, 200, { ok: true, jobId });
       } catch (err) {
@@ -958,10 +973,30 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok });
     }
 
+    const pickLiveCreatorUpdates = (body = {}) => ({
+      proxyString: typeof body.proxyString === 'string' ? body.proxyString : undefined,
+      proxyScheme: body.proxyScheme,
+      autoStickySession: body.autoStickySession,
+      platform: typeof body.platform === 'string' ? body.platform : undefined,
+      browserProfileMode: body.browserProfileMode === 'fresh' || body.browserProfileMode === 'guest' ? body.browserProfileMode : undefined,
+      limitedMode: typeof body.limitedMode === 'boolean' ? body.limitedMode : undefined,
+      limitedResendOtp: typeof body.limitedResendOtp === 'boolean' ? body.limitedResendOtp : undefined,
+      warmupFirst: typeof body.warmupFirst === 'boolean' ? body.warmupFirst : undefined,
+      randomPassword: typeof body.randomPassword === 'boolean' ? body.randomPassword : undefined,
+      password: typeof body.password === 'string' ? body.password : undefined,
+      accounts: Array.isArray(body.accounts) ? body.accounts : undefined
+    });
+
     if (url.pathname === '/api/fb-creator/resume' && req.method === 'POST') {
-      const body = await readBody(req);
-      const ok = resumeFbCreatorJob(body.id);
+      const body = await readBody(req).catch(() => ({}));
+      const ok = resumeFbCreatorJob(body.id, pickLiveCreatorUpdates(body));
       return send(res, 200, { ok });
+    }
+
+    if (url.pathname === '/api/fb-creator/update-live' && req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
+      const result = updateLiveFbCreatorJob(body.id, pickLiveCreatorUpdates(body));
+      return send(res, 200, result);
     }
 
     if (url.pathname === '/api/fb-creator/cancel' && req.method === 'POST') {

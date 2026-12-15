@@ -263,7 +263,11 @@
 
       if (job.paused || job.state === 'paused') {
         pill.classList.add('paused');
-        if (job.autoPausedReason) {
+        if (job.autoPausedReason && job.autoPausedType === 'round_complete') {
+          lastAlertedJobKey = '';
+          statusText.textContent = '⏸️ Round Done · Paused';
+          subText.textContent = `Change IP/Proxy & click ▶️ Resume (${done}/${total})`;
+        } else if (job.autoPausedReason) {
           pill.classList.add('ip-blocked');
           statusText.textContent = '🚨 IP BLOCKED · Paused';
           subText.textContent = `Change IP & click ▶️ Resume (${done}/${total})`;

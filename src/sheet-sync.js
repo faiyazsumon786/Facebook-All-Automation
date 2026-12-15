@@ -709,9 +709,6 @@ function classifyCreatorReport(entry) {
     stage.includes('number rejected') ||
     stage.includes('otp') ||
     stage.includes('account confirmation') ||
-    stage.includes('signup form') ||
-    text.includes('mobile number') ||
-    text.includes('phone') ||
     text.includes('number rejected') ||
     text.includes('recently used') ||
     text.includes('different account') ||
@@ -722,10 +719,16 @@ function classifyCreatorReport(entry) {
     text.includes('silent rejection') ||
     text.includes('no_cookie') ||
     text.includes('confirmemail') ||
-    text.includes('registration') ||
     text.includes('valid mobile') ||
     text.includes('valid phone') ||
-    text.includes('invalid') ||
+    text.includes('invalid mobile') ||
+    text.includes('invalid phone') ||
+    text.includes('invalid number') ||
+    text.includes('invalid code') ||
+    text.includes('invalid confirmation') ||
+    text.includes('incorrect code') ||
+    text.includes('incorrect confirmation') ||
+    text.includes("doesn't match") ||
     text.includes('expired')
   ) {
     return 'number_problem';

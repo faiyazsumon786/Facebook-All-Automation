@@ -1755,7 +1755,13 @@ if (window.fsApp?.integratedTitleBar) {
         </h3>
 
         <div style="margin-bottom:12px;">
-          <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Password (সবসময় এই পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি হবে)</label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+            <label style="font-weight:600;font-size:12.5px;">Password (অ্যাকাউন্টের পাসওয়ার্ড)</label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:600;font-size:12px;color:#93c5fd;">
+              <input type="checkbox" id="fc-random-password" checked>
+              <span>🎲 প্রতি আইডিতে অটো Random Password (Sheet-এ সেভ হবে)</span>
+            </label>
+          </div>
           <div style="display:flex;gap:6px;min-width:0;">
             <input type="password" id="fc-password" placeholder="Enter fixed password to always use..." autocomplete="off" style="flex:1;min-width:0;">
             <button type="button" id="fc-toggle-pass" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Show / Hide password">👁️</button>
@@ -1850,6 +1856,21 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
 
         <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="font-weight:600;font-size:12.5px;margin-bottom:7px;">🧭 Browser Mode (অ্যাকাউন্ট ক্রিয়েট ব্রাউজার ধরন)</div>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:12px;font-weight:600;">
+              <input type="radio" name="fc-browser-mode" id="fc-browser-mode-guest" value="guest" checked>
+              <span>🕶️ Guest Mode (<code>--guest</code>)</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:12px;font-weight:600;">
+              <input type="radio" name="fc-browser-mode" id="fc-browser-mode-fresh" value="fresh">
+              <span>🆕 Fresh Mode (Normal Chrome)</span>
+            </label>
+          </div>
+          <p class="muted" style="margin:5px 0 0 2px;font-size:11px;line-height:1.4;"><b>Guest Mode</b>: অস্থায়ী Chrome Guest উইন্ডো। <b>Fresh Mode</b>: <code>--guest</code> ছাড়া সম্পূর্ণ নতুন Normal Chrome প্রোফাইল (প্রতি আইডিতে আলাদা)।</p>
+        </div>
+
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
               <input type="checkbox" id="fc-always-random-ua" checked>
@@ -1890,7 +1911,25 @@ if (window.fsApp?.integratedTitleBar) {
               <button type="button" id="btn-stop-mumu" class="btn-ghost" style="font-size:11px;padding:3px 8px;border:1px solid rgba(248,113,113,0.4);color:#fca5a5;" title="সব চালু থাকা MuMu Player বন্ধ করুন">⏹️ Off</button>
             </div>
           </div>
-          <div id="fc-mumu-status" style="margin:5px 0 0 24px;font-size:11px;color:#94a3b8;">টিক দিলে পিসির Chrome বদলে <b>MuMu Player</b>-এর সিলেক্ট করা সংখ্যক ডিভাইসে অ্যাকাউন্ট তৈরি করবে।</div>
+          <div id="fc-mumu-status" style="margin:5px 0 0 24px;font-size:11px;color:#94a3b8;">টিক দিলে শুধু <b>MuMu Player</b>-এর সিলেক্ট করা সংখ্যক ইন্সট্যান্সে অ্যাকাউন্ট তৈরি করবে।</div>
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12px;color:#bfdbfe;margin:8px 0 0 24px;" title="প্রতি ১ রাউন্ডে সব চালু MuMu ডিভাইস ১টি করে শেষ হলে অটো Pause হবে — যাতে Airplane Mode On/Off করে নতুন IP নিয়ে Resume চাপতে পারেন। প্রক্সি চালালে চাইলে অফ রাখুন।">
+            <input type="checkbox" id="fc-mumu-pause-round" checked>
+            <span>⏸️ প্রতি রাউন্ড শেষে অটো Pause (Hotspot / Airplane Mode IP চেঞ্জের জন্য)</span>
+          </label>
+        </div>
+
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:rgba(168,85,247,0.09);border:1px solid rgba(168,85,247,0.34);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#d8b4fe;">
+              <input type="checkbox" id="fc-real-phone-mode">
+              <span>📲 Real Android Phone (USB / scrcpy ADB) ID Create</span>
+            </label>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btn-launch-scrcpy" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(110,231,183,0.4);color:#6ee7b7;">📱 Open Phone View</button>
+              <button type="button" id="btn-detect-real-phone" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(216,180,254,0.4);color:#d8b4fe;">🔄 Detect Phone</button>
+            </div>
+          </div>
+          <div id="fc-real-phone-status" style="margin:5px 0 0 24px;font-size:11px;color:#94a3b8;">অফ থাকলে রিয়েল ফোন ব্যবহার হবে না। প্রয়োজনে টিক দিয়ে শুধু USB/scrcpy-তে যুক্ত আসল Android Phone (<code>FBX Create</code>)-এ চালাতে পারবেন।</div>
         </div>
 
         <div style="margin-bottom:10px;">
@@ -1979,10 +2018,11 @@ if (window.fsApp?.integratedTitleBar) {
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
             <select id="fc-report-filter" style="width:auto;padding:4px 8px;font-size:11.5px;">
               <option value="all" selected>All</option>
+              <option value="reusable">♻️ Reusable Only (Retry + Valid)</option>
               <option value="valid_number">🟢 Valid Numbers Only</option>
               <option value="checkpoint">⛔ Checkpoint Only</option>
               <option value="number_problem">📵 Number Problem Only</option>
-              <option value="failed">❌ Failed / Issues Only</option>
+              <option value="failed">❌ All Failed (Incl. CP &amp; Invalid)</option>
               <option value="success">✅ Success Only</option>
             </select>
             <button type="button" id="btn-copy-fc-report" class="btn-secondary" style="font-size:11.5px;padding:4px 9px;" title="Copy filtered Number|OTP lines to clipboard">📋 Copy</button>

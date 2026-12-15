@@ -13,7 +13,7 @@ const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
 const { storageRoot } = require('./storage');
-const { listMuMuDevices, arrangeMuMuWindows, runSingleMuMuAccount } = require('./mumu-creator');
+const { listMuMuDevices, arrangeMuMuWindows, launchScrcpyMirrors, runSingleMuMuAccount } = require('./mumu-creator');
 
 const FEMALE_FIRST_NAMES = [
   'Abigail', 'Ada', 'Adelaide', 'Adeline', 'Adriana', 'Adrienne', 'Agnes', 'Aileen',
@@ -281,6 +281,22 @@ const MALE_FIRST_NAMES = [
   'Theodore', 'Thomas', 'Timothy', 'Todd', 'Tony', 'Travis', 'Trevor', 'Troy', 'Tyler', 'Victor',
   'Vincent', 'Wade', 'Wallace', 'Walter', 'Warren', 'Wayne', 'Wesley', 'William', 'Wyatt', 'Zachary'
 ].map(n => n.charAt(0).toUpperCase() + n.slice(1));
+
+function generateRandomPassword() {
+  const stems = [
+    'Melo', 'Tara', 'Vira', 'Nola', 'Kira', 'Sora', 'Luma', 'Zara', 'Dina', 'Rhea',
+    'Bryn', 'Cora', 'Juno', 'Vera', 'Nora', 'Cleo', 'Maya', 'Faye', 'Rosa', 'Talia',
+    'Alva', 'Elma', 'Orla', 'Sena', 'Kaya', 'Lina', 'Pria', 'Yara', 'Zora', 'Rina'
+  ];
+  const symbols = ['@', '#'];
+  const tail = 'abcdefghjkmnpqrstuvwxyz';
+  const stem = stems[crypto.randomInt(0, stems.length)];
+  const sym = symbols[crypto.randomInt(0, symbols.length)];
+  const num = crypto.randomInt(1000, 9999);
+  const c1 = tail[crypto.randomInt(0, tail.length)];
+  const c2 = tail[crypto.randomInt(0, tail.length)];
+  return `${stem}${sym}${num}${c1}${c2}`;
+}
 
 function generateRandomBirthday(options = {}) {
   const rawMin = Number(options?.minYear);
@@ -2956,7 +2972,7 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
       const profile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
       profile.locale = 'en-US';
       profile.nativeGuestMode = true;
-      profile.useGuestFlag = true;
+      profile.useGuestFlag = job.payload?.browserProfileMode !== 'fresh';
       profile.muteAudio = true;
       profile.skipUserAgentFlag = true;
       profile.skipCdpUaOverride = true;
@@ -3351,6 +3367,7 @@ function attachPauseGateToPage(page, job, extraSignal = null) {
 async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true, preOtpRetryCount = 0, maxPreOtpRetries = 1 } = {}) {
   const {
     platform = 'Windows',
+    browserProfileMode = 'guest',
     limitedMode = false,
     limitedResendOtp = false,
     alwaysRandomUa = true,
@@ -3368,7 +3385,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     customFirstName = '',
     customLastName = '',
     screenBounds = null,
-    password = ''
+    password = '',
+    randomPassword = false
   } = job.payload;
 
   const prefix = job.total > 1 ? `[#${item.index}] ` : '';
@@ -3402,10 +3420,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
       ? inferredProxyGeo.locale
       : 'en-US';
+    const useGuestBrowser = browserProfileMode !== 'fresh';
     const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
     profile.locale = matchedLocale;
     profile.nativeGuestMode = true;
-    profile.useGuestFlag = true;
+    profile.useGuestFlag = useGuestBrowser;
     profile.hardwareAcceleration = 'default';
     profile.webgpu = 'on';
     profile.tlsFeaturesDisabled = false;
@@ -3446,8 +3465,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           : (targetPlatform === 'iPhone'
               ? '📱 Limited Mobile Mode (iPhone DevTools · Native) — '
               : '📱 Limited Mobile Mode (Guest Inspect Mobile · Native Chrome) — '))
-      : '🌐 Native Guest-Style Chrome — ';
-    log(`${modeBanner}UA (${targetPlatform}): ${profile.userAgent} [Direct Native FP]`);
+      : (useGuestBrowser ? '🌐 Native Guest-Style Chrome — ' : '🆕 Fresh Chrome Profile — ');
+    log(`${modeBanner}UA (${targetPlatform}): ${profile.userAgent} [${useGuestBrowser ? 'Direct Native FP' : 'Fresh Normal Profile'}]`);
 
     // 2. Assign Folder, Fresh Unique Sticky Proxy Session & Profile Name
     const cleanFolder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
@@ -3675,7 +3694,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     // 5-11. Signup Form, Wizard & OTP Submission (auto-rotates IP in fresh browser on any pre-OTP block/rate-limit)
-    const cleanPassword = String(password || '');
+    const cleanPassword = randomPassword ? generateRandomPassword() : String(password || '');
+    if (cleanPassword) item.password = cleanPassword;
     let phoneOk = false;
     let passOk = false;
     let otpFinished = false;
@@ -3909,7 +3929,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         if (!passDone && ctrl.hasPassword) {
           await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
-          log('Human-typing configured password...');
+          log(randomPassword ? 'Human-typing unique random password...' : 'Human-typing configured password...');
           const passLoc = await locateInputByMeta(page, {
             tag: 'password',
             preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
@@ -4165,10 +4185,10 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           connection = null;
           reportEntrySaved = true;
           return;
-        } else if (!cleanPhone && !cleanPassword) {
+        } else if (!cleanPhone) {
           keepProfile = true;
         }
-        log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female". Browser left OPEN.`);
+        log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female"${!cleanPhone ? ' (No phone number provided — Browser left OPEN for manual entry)' : '. Browser left OPEN'}.`);
       }
       break;
     }
@@ -4640,6 +4660,9 @@ async function executeFbCreatorJob(job) {
 
     let parsedProxy = null;
     let stickySessionsEnabled = false;
+    job.runtimeProxyString = String(proxyString || '').trim();
+    job.runtimeProxyScheme = proxyScheme || 'http';
+    job.runtimeAutoSticky = autoStickySession !== false;
     if (proxyString && proxyString.trim()) {
       parsedProxy = parseProxyInput(proxyString, proxyScheme);
       logJob(job, `Proxy configured: ${parsedProxy.scheme}://${parsedProxy.host}:${parsedProxy.port}${parsedProxy.username ? ' (authenticated)' : ''}`);
@@ -4650,6 +4673,8 @@ async function executeFbCreatorJob(job) {
     } else {
       logJob(job, 'No proxy specified — launching with direct network.');
     }
+    job.runtimeParsedProxy = parsedProxy;
+    job.runtimeStickyEnabled = stickySessionsEnabled;
 
     const items = job.items;
     const limit = Math.min(job.parallel, items.length);
@@ -4658,6 +4683,7 @@ async function executeFbCreatorJob(job) {
     if (job.payload?.filterOnlyMode === true) {
       logJob(job, `🔍 Filter Mode Active: Checking ${items.length} number(s) across ${limit} parallel browser(s) on ${FB_FILTER_REG_URL}...`);
       const pendingFilterItems = [...items];
+      job._pendingQueue = pendingFilterItems;
       let activeFilterWorkers = 0;
       const nextFilterItem = () => {
         if (job.stopRequested || job.controller.signal.aborted) return null;
@@ -4689,54 +4715,120 @@ async function executeFbCreatorJob(job) {
           });
         })
       );
-    } else if (job.payload?.mumuMode === true) {
+    } else if (job.payload?.mumuMode === true || job.payload?.realPhoneMode === true) {
       const mumuInfo = await listMuMuDevices();
-      if (!mumuInfo.ok || !mumuInfo.devices.length) {
-        throw new Error(mumuInfo.error || 'কোনো চালু MuMu Player / ADB ডিভাইস পাওয়া যায়নি।');
+      const useRealPhone = job.payload?.realPhoneMode === true && job.payload?.mumuMode !== true;
+      const devices = useRealPhone
+        ? (Array.isArray(mumuInfo.realDevices) ? mumuInfo.realDevices : (mumuInfo.devices || []).filter(d => d.isRealDevice))
+        : (Array.isArray(mumuInfo.mumuDevices) ? mumuInfo.mumuDevices : (mumuInfo.devices || []).filter(d => !d.isRealDevice));
+      if (!devices.length) {
+        throw new Error(useRealPhone
+          ? 'কোনো Real Android Phone (USB / scrcpy ADB) কানেক্টেড পাওয়া যায়নি।'
+          : (mumuInfo.error || 'কোনো চালু MuMu Player পাওয়া যায়নি।'));
       }
-      await arrangeMuMuWindows(job.payload?.screenBounds).catch(() => {});
-      const devices = mumuInfo.devices;
-      const requestedMumuCount = Math.max(1, Number(job.payload?.mumuDeviceCount) || limit || devices.length);
+      const requestedMumuCount = useRealPhone
+        ? devices.length
+        : Math.max(1, Number(job.payload?.mumuDeviceCount) || limit || devices.length);
       const mumuLimit = Math.min(requestedMumuCount, devices.length, items.length);
-      logJob(job, `📱 MuMu Player ID Create Mode Active: ${devices.length} device(s) connected [${devices.map(d => `${d.name}:${d.serial}`).join(', ')}] — using ${mumuLimit} device(s)...`);
+      if (useRealPhone) {
+        const scRes = await launchScrcpyMirrors(devices.slice(0, mumuLimit), job.payload?.screenBounds).catch(() => null);
+        if (scRes?.launchedCount > 0) {
+          logJob(job, `📲 Opened Mobile View (scrcpy) on laptop screen for ${scRes.launchedCount} phone(s)...`);
+        }
+      } else {
+        await arrangeMuMuWindows(job.payload?.screenBounds).catch(() => {});
+      }
+      logJob(job, `${useRealPhone ? '📲 Real Android Phone (ADB)' : '📱 MuMu Player'} Mode Active: ${devices.length} device(s) connected [${devices.map(d => `${d.name}:${d.serial}`).join(', ')}] — using ${mumuLimit} device(s)...`);
 
       const pendingItems = [...items];
-      const worker = async (slotIndex) => {
+      job._pendingQueue = pendingItems;
+      const pauseAfterRound = !useRealPhone && job.payload?.mumuPauseAfterRound === true;
+      const maxDeviceSlots = Math.min(requestedMumuCount, devices.length);
+      const runSlotItem = async (slotIndex, current) => {
+        const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
         const dev = devices[slotIndex];
-        while (!job.stopRequested && !job.controller.signal.aborted) {
-          await waitIfPaused(job);
-          if (job.stopRequested || job.controller.signal.aborted) break;
-          const current = pendingItems.shift();
-          if (!current) break;
-          const outcome = await runSingleMuMuAccount(job, current, dev, {
-            adbPath: mumuInfo.adbPath,
-            managerPath: mumuInfo.managerPath,
-            slotIndex,
-            generateRandomPersonName,
-            generateRandomBirthday,
-            waitIfPaused,
-            pauseFbCreatorJob,
-            saveAndSyncCreatorReport,
-            isTemporaryIpBlockText,
-            isFeatureLimitText,
-            logJob
-          });
-          if (outcome === 'auto_pause_requeue' && !job.stopRequested && !job.controller.signal.aborted) {
-            current.state = 'queued';
-            current.profileName = null;
-            current.failStage = null;
-            current.failReason = null;
-            current.error = null;
-            pendingItems.unshift(current);
-          }
+        const outcome = await runSingleMuMuAccount(job, current, dev, {
+          adbPath: mumuInfo.adbPath,
+          managerPath: mumuInfo.managerPath,
+          slotIndex,
+          parsedProxy: liveProxy,
+          stickySessionsEnabled: liveSticky,
+          applyProxyStickySession,
+          generateRandomPersonName,
+          generateRandomBirthday,
+          generateRandomPassword,
+          waitIfPaused,
+          pauseFbCreatorJob,
+          saveAndSyncCreatorReport,
+          isTemporaryIpBlockText,
+          isFeatureLimitText,
+          logJob
+        });
+        if ((outcome === 'auto_pause_requeue' || outcome === 'pre_otp_retry') && !job.stopRequested && !job.controller.signal.aborted) {
+          current.state = 'queued';
+          current.profileName = null;
+          current.failStage = null;
+          current.failReason = null;
+          current.error = null;
+          if (outcome === 'auto_pause_requeue') pendingItems.unshift(current);
+          else pendingItems.push(current);
         }
+        return outcome;
       };
 
-      await Promise.all(Array.from({ length: mumuLimit }, (_, slotIdx) => worker(slotIdx)));
+      if (pauseAfterRound) {
+        let roundNum = 1;
+        while (pendingItems.length > 0 && !job.stopRequested && !job.controller.signal.aborted) {
+          await waitIfPaused(job);
+          if (job.stopRequested || job.controller.signal.aborted) break;
+          await syncJobRuntimeConfig(job);
+
+          const roundBatch = [];
+          for (let slotIdx = 0; slotIdx < maxDeviceSlots && pendingItems.length > 0; slotIdx++) {
+            roundBatch.push({ slotIdx, item: pendingItems.shift() });
+          }
+          if (!roundBatch.length) break;
+
+          logJob(job, `🔄 [Round ${roundNum}] Running ${roundBatch.length} account(s) across ${roundBatch.length} MuMu device(s) (Queue left after round: ${pendingItems.length})...`);
+          await Promise.all(
+            roundBatch.map(async ({ slotIdx, item }) => {
+              if (job.stopRequested || job.controller.signal.aborted) {
+                item.state = 'queued';
+                pendingItems.unshift(item);
+                return;
+              }
+              await runSlotItem(slotIdx, item);
+            })
+          );
+
+          if (job.stopRequested || job.controller.signal.aborted) break;
+
+          if (pendingItems.length > 0) {
+            const roundReason = `Round ${roundNum} (${roundBatch.length}টি) শেষ — Airplane Mode On/Off করে নতুন IP নিন, তারপর Resume চাপুন! (বাকি: ${pendingItems.length}টি)`;
+            logJob(job, `⏸️ [Round ${roundNum} Complete] All ${roundBatch.length} MuMu device(s) finished & cleared! ${pendingItems.length} number(s) remaining — auto-pausing for IP change...`);
+            pauseFbCreatorJob(job.id, { autoReason: roundReason, autoType: 'round_complete' });
+            await waitIfPaused(job);
+            roundNum++;
+          }
+        }
+      } else {
+        const worker = async (slotIndex) => {
+          while (!job.stopRequested && !job.controller.signal.aborted) {
+            await waitIfPaused(job);
+            if (job.stopRequested || job.controller.signal.aborted) break;
+            const current = pendingItems.shift();
+            if (!current) break;
+            await runSlotItem(slotIndex, current);
+          }
+        };
+
+        await Promise.all(Array.from({ length: mumuLimit }, (_, slotIdx) => worker(slotIdx)));
+      }
     } else {
       logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
 
       const pendingItems = [...items];
+      job._pendingQueue = pendingItems;
       let activeWorkers = 0;
 
       const worker = async (slotIndex) => {
@@ -4787,10 +4879,11 @@ async function executeFbCreatorJob(job) {
                 current.error = null;
                 await new Promise(r => setTimeout(r, 900));
               }
-              const outcome = await runSingleAccountItem(job, current, parsedProxy, {
+              const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
+              const outcome = await runSingleAccountItem(job, current, liveProxy, {
                 slotIndex,
                 parallelSlots: limit,
-                stickySessionsEnabled,
+                stickySessionsEnabled: liveSticky,
                 allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
                 preOtpRetryCount: ipAttempt,
                 maxPreOtpRetries
@@ -4841,6 +4934,169 @@ async function executeFbCreatorJob(job) {
   }
 }
 
+function buildCreatorQueueItem(acc, index) {
+  let rawPhone = String(acc?.phone || '').trim();
+  let rawOtp = String(acc?.otp || '').trim();
+  if (!rawOtp && /[|\t,:;/]/.test(rawPhone)) {
+    const parts = rawPhone.split(/[|\t,:;/]+/).map(s => s.trim()).filter(Boolean);
+    rawPhone = parts[0] || '';
+    rawOtp = (parts[1] || '').split(/\s+/)[0] || '';
+  }
+  return {
+    index,
+    phone: rawPhone,
+    otp: rawOtp,
+    profileName: null,
+    uid: null,
+    twoFactorSecret: null,
+    createdPageName: null,
+    sheetSynced: false,
+    femaleName: null,
+    birthday: null,
+    userAgent: null,
+    state: 'queued',
+    error: null
+  };
+}
+
+async function syncJobRuntimeConfig(job) {
+  if (!job) return { parsedProxy: null, stickySessionsEnabled: false };
+  if (!job._liveSyncPromise) {
+    job._liveSyncPromise = Promise.resolve();
+  }
+  const run = job._liveSyncPromise.then(async () => {
+    const pending = job._pendingLiveProxy;
+    if (pending) {
+      job._pendingLiveProxy = null;
+      job.runtimeProxyString = String(pending.proxyString || '').trim();
+      job.runtimeProxyScheme = pending.proxyScheme || 'http';
+      job.runtimeAutoSticky = pending.autoStickySession !== false;
+      if (!job.runtimeProxyString) {
+        job.runtimeParsedProxy = null;
+        job.runtimeStickyEnabled = false;
+        logJob(job, '🔄 [Live Proxy Updated] Proxy cleared — using Direct Network!');
+      } else {
+        try {
+          const nextParsed = parseProxyInput(job.runtimeProxyString, job.runtimeProxyScheme);
+          job.runtimeParsedProxy = nextParsed;
+          job.runtimeStickyEnabled = false;
+          logJob(job, `🔄 [Live Proxy Updated] ${nextParsed.scheme}://${nextParsed.host}:${nextParsed.port}${nextParsed.username ? ` (${nextParsed.username})` : ''}`);
+          if (job.runtimeAutoSticky && supportsStickySessionTag(nextParsed.username)) {
+            const probe = await probeStickyProxySupport(nextParsed, (m) => logJob(job, m));
+            job.runtimeStickyEnabled = !!probe.enabled;
+          }
+        } catch (err) {
+          logJob(job, `⚠️ [Live Proxy] Invalid proxy ignored: ${err.message}`);
+        }
+      }
+    }
+    return {
+      parsedProxy: job.runtimeParsedProxy || null,
+      stickySessionsEnabled: !!job.runtimeStickyEnabled
+    };
+  });
+  job._liveSyncPromise = run.catch(() => {});
+  return run;
+}
+
+function updateLiveFbCreatorJob(jobId, updates = {}) {
+  const job = fbCreatorJobs.get(jobId);
+  if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) {
+    return { ok: false, error: 'No active job to update' };
+  }
+  let proxyUpdated = false;
+  let addedCount = 0;
+
+  if (updates && typeof updates.proxyString === 'string') {
+    const nextProxyStr = updates.proxyString.trim();
+    const nextScheme = updates.proxyScheme || job.payload?.proxyScheme || 'http';
+    const nextAutoSticky = updates.autoStickySession !== undefined
+      ? updates.autoStickySession !== false
+      : (job.payload?.autoStickySession !== false);
+    const curProxyStr = String(job._pendingLiveProxy?.proxyString ?? job.runtimeProxyString ?? job.payload?.proxyString ?? '').trim();
+    const curScheme = job._pendingLiveProxy?.proxyScheme ?? job.runtimeProxyScheme ?? job.payload?.proxyScheme ?? 'http';
+    const curAutoSticky = job._pendingLiveProxy?.autoStickySession ?? job.runtimeAutoSticky ?? (job.payload?.autoStickySession !== false);
+
+    if (nextProxyStr !== curProxyStr || nextScheme !== curScheme || nextAutoSticky !== curAutoSticky) {
+      let valid = true;
+      if (nextProxyStr) {
+        try { parseProxyInput(nextProxyStr, nextScheme); } catch { valid = false; }
+      }
+      if (valid) {
+        job._pendingLiveProxy = {
+          proxyString: nextProxyStr,
+          proxyScheme: nextScheme,
+          autoStickySession: nextAutoSticky
+        };
+        job.payload.proxyString = nextProxyStr;
+        job.payload.proxyScheme = nextScheme;
+        job.payload.autoStickySession = nextAutoSticky;
+        proxyUpdated = true;
+      }
+    }
+  }
+
+  if (updates && Array.isArray(updates.accounts) && updates.accounts.length) {
+    const existingDigits = new Set(
+      (job.items || [])
+        .map(it => String(it?.phone || '').replace(/\D+/g, ''))
+        .filter(Boolean)
+    );
+    for (const acc of updates.accounts) {
+      const candidate = buildCreatorQueueItem(acc, job.items.length + 1);
+      const digits = String(candidate.phone || '').replace(/\D+/g, '');
+      if (!digits || existingDigits.has(digits)) continue;
+      existingDigits.add(digits);
+      job.items.push(candidate);
+      if (Array.isArray(job._pendingQueue)) {
+        job._pendingQueue.push(candidate);
+      }
+      addedCount++;
+    }
+    if (addedCount > 0) {
+      job.total = job.items.length;
+      logJob(job, `➕ [Live Queue Updated] Added ${addedCount} new number(s) while paused (Total: ${job.total}).`);
+    }
+  }
+
+  if (updates && typeof updates === 'object') {
+    const changedNotes = [];
+    if (typeof updates.platform === 'string' && updates.platform && updates.platform !== job.payload.platform) {
+      job.payload.platform = updates.platform;
+      changedNotes.push(`Platform: ${updates.platform}`);
+    }
+    if (typeof updates.browserProfileMode === 'string' && (updates.browserProfileMode === 'guest' || updates.browserProfileMode === 'fresh') && updates.browserProfileMode !== job.payload.browserProfileMode) {
+      job.payload.browserProfileMode = updates.browserProfileMode;
+      changedNotes.push(`Browser: ${updates.browserProfileMode === 'fresh' ? 'Fresh Mode' : 'Guest Mode'}`);
+    }
+    if (typeof updates.limitedMode === 'boolean' && updates.limitedMode !== (job.payload.limitedMode === true)) {
+      job.payload.limitedMode = updates.limitedMode;
+      changedNotes.push(`Limited Mobile: ${updates.limitedMode ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.limitedResendOtp === 'boolean' && updates.limitedResendOtp !== (job.payload.limitedResendOtp === true)) {
+      job.payload.limitedResendOtp = updates.limitedResendOtp;
+      changedNotes.push(`Resend OTP: ${updates.limitedResendOtp ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.warmupFirst === 'boolean' && updates.warmupFirst !== (job.payload.warmupFirst !== false)) {
+      job.payload.warmupFirst = updates.warmupFirst;
+      changedNotes.push(`Warm-up: ${updates.warmupFirst ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.randomPassword === 'boolean' && updates.randomPassword !== (job.payload.randomPassword === true)) {
+      job.payload.randomPassword = updates.randomPassword;
+      changedNotes.push(`Random Pass: ${updates.randomPassword ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.password === 'string' && updates.password !== job.payload.password) {
+      job.payload.password = updates.password;
+      if (!changedNotes.some(n => n.startsWith('Random Pass'))) changedNotes.push('Password Updated');
+    }
+    if (changedNotes.length > 0) {
+      logJob(job, `🔄 [Live Settings Updated] Next browser(s) will use → ${changedNotes.join(' · ')}`);
+    }
+  }
+
+  return { ok: true, proxyUpdated, addedCount, total: job.total };
+}
+
 function startFbCreatorJob(payload) {
   if (payload?.sheetUrl && payload.sheetUrl.trim()) {
     saveSheetUrl(payload.sheetUrl);
@@ -4853,30 +5109,7 @@ function startFbCreatorJob(payload) {
     ? payload.accounts
     : [{ phone: payload?.phone || '', otp: payload?.otp || '' }];
 
-  const items = rawAccounts.map((acc, i) => {
-    let rawPhone = String(acc?.phone || '').trim();
-    let rawOtp = String(acc?.otp || '').trim();
-    if (!rawOtp && /[|\t,:;/]/.test(rawPhone)) {
-      const parts = rawPhone.split(/[|\t,:;/]+/).map(s => s.trim()).filter(Boolean);
-      rawPhone = parts[0] || '';
-      rawOtp = (parts[1] || '').split(/\s+/)[0] || '';
-    }
-    return {
-      index: i + 1,
-      phone: rawPhone,
-      otp: rawOtp,
-      profileName: null,
-      uid: null,
-      twoFactorSecret: null,
-      createdPageName: null,
-      sheetSynced: false,
-      femaleName: null,
-      birthday: null,
-      userAgent: null,
-      state: 'queued',
-      error: null
-    };
-  });
+  const items = rawAccounts.map((acc, i) => buildCreatorQueueItem(acc, i + 1));
 
   const parallel = Math.min(10, Math.max(1, Math.floor(Number(payload?.parallel) || 1)));
   const jobId = 'fc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -4902,6 +5135,7 @@ function startFbCreatorJob(payload) {
     completedAt: null,
     paused: false,
     autoPausedReason: '',
+    autoPausedType: '',
     _directIpThrottleStreak: 0,
     _filterFailureStreak: 0,
     _pauseWaiters: new Set(),
@@ -4922,7 +5156,17 @@ function startFbCreatorJob(payload) {
 function getFbCreatorJob(jobId) {
   const job = fbCreatorJobs.get(jobId);
   if (!job) return null;
-  const { controller, _recentUas, _pauseWaiters, _preOtpControllers, ...safe } = job;
+  const {
+    controller,
+    _recentUas,
+    _pauseWaiters,
+    _preOtpControllers,
+    _pendingQueue,
+    _pendingLiveProxy,
+    _liveSyncPromise,
+    runtimeParsedProxy,
+    ...safe
+  } = job;
   return safe;
 }
 
@@ -4953,6 +5197,7 @@ function getActiveFbCreatorJobSummary() {
       paused: !!active.paused,
       stopRequested: !!active.stopRequested,
       autoPausedReason: active.autoPausedReason || '',
+      autoPausedType: active.autoPausedType || '',
       completed: Number(active.completed || 0),
       failed: Number(active.failed || 0),
       checkpointCount,
@@ -4978,6 +5223,7 @@ function getActiveFbCreatorJobSummary() {
       paused: false,
       stopRequested: false,
       autoPausedReason: '',
+      autoPausedType: '',
       completed: Number(latest.completed || 0),
       failed: Number(latest.failed || 0),
       checkpointCount,
@@ -5015,29 +5261,38 @@ function getActiveFbCreatorJobSummary() {
   };
 }
 
-function pauseFbCreatorJob(jobId, { autoReason = '', phone = '' } = {}) {
+function pauseFbCreatorJob(jobId, { autoReason = '', autoType = '', phone = '' } = {}) {
   const job = fbCreatorJobs.get(jobId);
   if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
   if (autoReason && !job.autoPausedReason) {
     job.autoPausedReason = autoReason;
   }
+  if (autoType && !job.autoPausedType) {
+    job.autoPausedType = autoType;
+  }
   if (job.paused) return true;
   job.paused = true;
   job.state = 'paused';
   if (autoReason) {
-    const label = job.payload?.filterOnlyMode ? 'Filter Paused' : 'Direct IP Throttled';
-    logJob(job, `⏸️ [Auto-Paused — ${label}] ${phone ? `Unused number "${phone}" kept in queue. ` : ''}Reason: ${autoReason} — Change IP / fix issue then click ▶️ Resume!`);
+    const label = autoType === 'round_complete'
+      ? 'Round Complete'
+      : (job.payload?.filterOnlyMode ? 'Filter Paused' : 'Direct IP Throttled');
+    logJob(job, `⏸️ [Auto-Paused — ${label}] ${phone ? `Unused number "${phone}" kept in queue. ` : ''}${autoType === 'round_complete' ? autoReason : `Reason: ${autoReason} — Change IP / fix issue then click ▶️ Resume!`}`);
   } else {
     logJob(job, '⏸️ Paused by user — active browser(s) & queue frozen until Resume...');
   }
   return true;
 }
 
-function resumeFbCreatorJob(jobId) {
+function resumeFbCreatorJob(jobId, updates = null) {
   const job = fbCreatorJobs.get(jobId);
   if (!job || ['completed', 'failed', 'cancelled', 'stopping'].includes(job.state) || job.stopRequested) return false;
+  if (updates && typeof updates === 'object') {
+    updateLiveFbCreatorJob(jobId, updates);
+  }
   job.paused = false;
   job.autoPausedReason = '';
+  job.autoPausedType = '';
   job._directIpThrottleStreak = 0;
   job._filterFailureStreak = 0;
   job.state = 'running';
@@ -5156,7 +5411,7 @@ async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profi
  */
 async function run2faAndExportForProfile(profileName, { sheetUrl = '', password = '', phone = '', auto2fa = true, autoProfilePic = false, profilePicFolder = '', aiPicFallback = true } = {}) {
   const profile = loadProfile(profileName);
-  const effectivePass = String(password || profile.password || '');
+  const effectivePass = String(profile.password || password || '');
   const effectivePhone = String(phone || profile.phone || '').replace(/^\+/, '');
   const profilesDir = path.join(storageRoot, 'profiles');
   const profileFile = path.join(profilesDir, profileName + '.json');
@@ -5292,6 +5547,7 @@ module.exports = {
   getActiveFbCreatorJobSummary,
   pauseFbCreatorJob,
   resumeFbCreatorJob,
+  updateLiveFbCreatorJob,
   cancelFbCreatorJob,
   cancelAllFbCreatorJobs,
   setFbCreatorOtp,
