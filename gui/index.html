@@ -188,22 +188,23 @@ if (window.fsApp?.integratedTitleBar) {
     <div class="brand">
       <img class="logo" src="/app-icon.png" alt="" width="34" height="34" draggable="false">
       <div><div class="brand-title">Luminous Tech</div></div>
+      <button type="button" id="btn-sidebar-autohide" class="sidebar-toggle-btn" title="Sidebar Auto-Hide (Hover to open / Click to pin)" aria-pressed="true">◧</button>
     </div>
     <nav aria-label="Workspace">
-      <button id="btn-dashboard" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg>Dashboard</button>
-      <button id="btn-profiles"><svg class="icon" aria-hidden="true"><use href="#icon-profiles"/></svg>Profiles</button>
-      <button id="btn-upload"><svg class="icon upload" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-upload"/></svg>Reels Upload</button>
-      <button id="btn-campaigns"><svg class="icon" aria-hidden="true"><use href="#icon-rocket"/></svg>Auto-Pilot</button>
-      <button id="btn-pageCreator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg>Page Creator</button>
-      <button id="btn-fbCreator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg>FB Account Creator</button>
-      <button id="btn-booster"><svg class="icon" aria-hidden="true"><use href="#icon-trending"/></svg>Growth Booster</button>
-      <button id="btn-slicer"><svg class="icon" aria-hidden="true"><use href="#icon-scissors"/></svg>Video Slicer</button>
-      <button id="btn-voiceover"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg>AI Voiceover</button>
-      <button id="btn-history"><svg class="icon history" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-history"/></svg>Upload History</button>
-      <button id="btn-create"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg>Create Profile</button>
-      <button id="btn-import"><svg class="icon import" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-import"/></svg>Import Cookies</button>
-      <button id="btn-backup"><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg>Backup & Restore</button>
-      <button id="btn-downloads"><svg class="icon" aria-hidden="true"><use href="#icon-import"/></svg>Download Videos</button>
+      <button id="btn-dashboard" title="Dashboard" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#icon-grid"/></svg><span class="nav-label">Dashboard</span></button>
+      <button id="btn-profiles" title="Profiles"><svg class="icon" aria-hidden="true"><use href="#icon-profiles"/></svg><span class="nav-label">Profiles</span></button>
+      <button id="btn-upload" title="Reels Upload"><svg class="icon upload" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-upload"/></svg><span class="nav-label">Reels Upload</span></button>
+      <button id="btn-campaigns" title="Auto-Pilot"><svg class="icon" aria-hidden="true"><use href="#icon-rocket"/></svg><span class="nav-label">Auto-Pilot</span></button>
+      <button id="btn-pageCreator" title="Page Creator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg><span class="nav-label">Page Creator</span></button>
+      <button id="btn-fbCreator" title="FB Account Creator"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg><span class="nav-label">FB Account Creator</span></button>
+      <button id="btn-booster" title="Growth Booster"><svg class="icon" aria-hidden="true"><use href="#icon-trending"/></svg><span class="nav-label">Growth Booster</span></button>
+      <button id="btn-slicer" title="Video Slicer"><svg class="icon" aria-hidden="true"><use href="#icon-scissors"/></svg><span class="nav-label">Video Slicer</span></button>
+      <button id="btn-voiceover" title="AI Voiceover"><svg class="icon" aria-hidden="true"><use href="#icon-mic"/></svg><span class="nav-label">AI Voiceover</span></button>
+      <button id="btn-history" title="Upload History"><svg class="icon history" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-history"/></svg><span class="nav-label">Upload History</span></button>
+      <button id="btn-create" title="Create Profile"><svg class="icon create" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-create"/></svg><span class="nav-label">Create Profile</span></button>
+      <button id="btn-import" title="Import Cookies"><svg class="icon import" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-import"/></svg><span class="nav-label">Import Cookies</span></button>
+      <button id="btn-backup" title="Backup & Restore"><svg class="icon" aria-hidden="true"><use href="#icon-archive"/></svg><span class="nav-label">Backup &amp; Restore</span></button>
+      <button id="btn-downloads" title="Download Videos"><svg class="icon" aria-hidden="true"><use href="#icon-import"/></svg><span class="nav-label">Download Videos</span></button>
     </nav>
     <div class="sidebar-credit">
       <a href="https://github.com/faiyazsumon786" id="author-github-link" class="dev-badge" title="Built by Faiyaz · https://github.com/faiyazsumon786" target="_blank" rel="noopener noreferrer">
@@ -1855,130 +1856,195 @@ if (window.fsApp?.integratedTitleBar) {
           </div>
         </div>
 
-        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
-          <div style="font-weight:600;font-size:12.5px;margin-bottom:7px;">🧭 Browser Mode (অ্যাকাউন্ট ক্রিয়েট ব্রাউজার ধরন)</div>
-          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:12px;font-weight:600;">
+        <div class="fc-hover-card" style="margin-bottom:8px;padding:7px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
+            <span style="font-weight:600;font-size:12px;">🧭 Browser Mode</span>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 8px;border-radius:7px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:11.5px;font-weight:600;">
               <input type="radio" name="fc-browser-mode" id="fc-browser-mode-guest" value="guest" checked>
-              <span>🕶️ Guest Mode (<code>--guest</code>)</span>
+              <span>🕶️ Guest Mode</span>
             </label>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:12px;font-weight:600;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:5px 8px;border-radius:7px;border:1px solid var(--line);background:rgba(15,23,42,0.55);font-size:11.5px;font-weight:600;">
               <input type="radio" name="fc-browser-mode" id="fc-browser-mode-fresh" value="fresh">
-              <span>🆕 Fresh Mode (Normal Chrome)</span>
+              <span>🆕 Normal Mode</span>
             </label>
           </div>
-          <p class="muted" style="margin:5px 0 0 2px;font-size:11px;line-height:1.4;"><b>Guest Mode</b>: অস্থায়ী Chrome Guest উইন্ডো। <b>Fresh Mode</b>: <code>--guest</code> ছাড়া সম্পূর্ণ নতুন Normal Chrome প্রোফাইল (প্রতি আইডিতে আলাদা)।</p>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:2px 0 0 2px;font-size:10.5px;line-height:1.35;"><b>Guest Mode</b>: অস্থায়ী Chrome Guest উইন্ডো। <b>Normal Mode</b>: <code>--guest</code> ছাড়া সম্পূর্ণ নতুন Normal Chrome প্রোফাইল।</p>
+          </div>
         </div>
 
-        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
+        <div class="fc-hover-card" style="margin-bottom:8px;padding:7px 10px;border-radius:var(--radius);background:rgba(245,158,11,0.09);border:1px solid rgba(245,158,11,0.34);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:12px;color:#fcd34d;">
+              <input type="checkbox" class="fc-hover-trigger" id="fc-pause-after-otp">
+              <span>⏸️ Auto-Pause after OTP Typed (কোড বসানোর পর Pause)</span>
+            </label>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:2px 0 0 22px;font-size:10.5px;line-height:1.35;">টিক দিলে OTP বসিয়েই অটো <b>Pause</b> হবে — এরপর <b>Resume</b> চাপলে (বা ম্যানুয়ালি Continue চেপে Resume করলে) বাকি কাজ সম্পন্ন করবে।</p>
+          </div>
+        </div>
+
+        <div style="margin-bottom:8px;padding:7px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:5px;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:12px;">
               <input type="checkbox" id="fc-always-random-ua" checked>
-              <span>🎲 Always use a fresh Random User-Agent on every launch</span>
+              <span>🎲 Fresh Random User-Agent</span>
             </label>
-            <button type="button" id="fc-refresh-ua" class="btn-ghost" style="font-size:11.5px;padding:3px 9px;border:1px solid var(--line);">↻ New UA</button>
+            <button type="button" id="fc-refresh-ua" class="btn-ghost" style="font-size:11px;padding:2px 8px;border:1px solid var(--line);">↻ New UA</button>
           </div>
-          <input type="text" id="fc-ua-preview" readonly style="font-family:monospace;font-size:11.5px;color:#93c5fd;" placeholder="Random User-Agent will be generated automatically...">
+          <input type="text" id="fc-ua-preview" readonly style="font-family:monospace;font-size:11px;color:#93c5fd;padding:6px 8px;" placeholder="Random User-Agent will be generated automatically...">
         </div>
 
-        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;color:#6ee7b7;">
-            <input type="checkbox" id="fc-limited-mode">
-            <span>📱 Limited Mobile Mode (limited.facebook.com — Native DevTools Mobile)</span>
-          </label>
-          <p class="muted" style="margin:4px 0 0 24px;font-size:11px;line-height:1.45;">টিক দিলে <b>Guest Inspect Mobile</b>-এর মতো কোনো JS স্পুফিং ছাড়াই আসল Chrome Mobile (<code>Android Chrome</code> / Device থেকে চাইলে <code>iPhone</code>) দিয়ে <code>limited.facebook.com</code>-এর স্টেপ-বাই-স্টেপ মোবাইল পেজে অ্যাকাউন্ট খুলবে।</p>
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12px;color:#a7f3d0;margin:8px 0 0 24px;">
-            <input type="checkbox" id="fc-limited-resend-otp">
-            <span>🔁 Resend Code (WhatsApp → Reload → SMS) — Off থাকলে সরাসরি OTP বসাবে</span>
-          </label>
+        <div class="fc-hover-card" style="margin-bottom:10px;padding:9px 12px;border-radius:var(--radius);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;color:#6ee7b7;">
+              <input type="checkbox" id="fc-limited-mode">
+              <span>📱 Limited Mobile Mode (limited.facebook.com — Native DevTools Mobile)</span>
+            </label>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:4px 0 0 24px;font-size:11px;line-height:1.45;">টিক দিলে <b>Guest Inspect Mobile</b>-এর মতো কোনো JS স্পুফিং ছাড়াই আসল Chrome Mobile (<code>Android Chrome</code> / Device থেকে চাইলে <code>iPhone</code>) দিয়ে <code>limited.facebook.com</code>-এর স্টেপ-বাই-স্টেপ মোবাইল পেজে অ্যাকাউন্ট খুলবে।</p>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12px;color:#a7f3d0;margin:8px 0 0 24px;">
+              <input type="checkbox" id="fc-limited-resend-otp">
+              <span>🔁 Resend Code (WhatsApp → Reload → SMS) — Off থাকলে সরাসরি OTP বসাবে</span>
+            </label>
+          </div>
         </div>
 
-        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:rgba(59,130,246,0.09);border:1px solid rgba(59,130,246,0.34);">
+        <div class="fc-hover-card" style="margin-bottom:10px;padding:9px 12px;border-radius:var(--radius);background:rgba(59,130,246,0.09);border:1px solid rgba(59,130,246,0.34);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#93c5fd;">
               <input type="checkbox" id="fc-mumu-mode">
               <span>📱 MuMu Player ID Create</span>
             </label>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0 24px;">
               <div style="display:flex;align-items:center;gap:4px;background:var(--field);border:1px solid rgba(147,197,253,0.35);border-radius:6px;padding:2px 6px;" title="কয়টি MuMu Player ডিভাইস চালু করবেন">
                 <span style="font-size:11px;color:#93c5fd;font-weight:600;">Devices:</span>
                 <button type="button" id="fc-mumu-count-less" class="btn-ghost" style="padding:1px 6px;font-size:12px;line-height:1.2;">−</button>
                 <input type="number" id="fc-mumu-count" value="5" min="1" max="20" style="width:36px;text-align:center;font-weight:700;font-size:12px;padding:1px 2px;background:transparent;border:none;">
                 <button type="button" id="fc-mumu-count-more" class="btn-ghost" style="padding:1px 6px;font-size:12px;line-height:1.2;">+</button>
               </div>
+              <label style="font-size:11px;color:#bfdbfe;display:flex;align-items:center;gap:4px;">
+                <span>App:</span>
+                <select id="fc-mumu-app" style="font-size:11px;padding:2px 6px;border-radius:6px;background:var(--bg);color:#f8fafc;border:1px solid rgba(59,130,246,0.4);">
+                  <option value="fbx">🌐 FBX Create</option>
+                  <option value="fb_lite">📘 Facebook Lite (Auto Clear + Sticky + BG Cookie)</option>
+                </select>
+              </label>
               <button type="button" id="btn-launch-mumu" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(110,231,183,0.4);color:#6ee7b7;">🚀 Open 5 MuMu</button>
               <button type="button" id="btn-detect-mumu" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(147,197,253,0.4);color:#93c5fd;">🔄 Detect</button>
               <button type="button" id="btn-stop-mumu" class="btn-ghost" style="font-size:11px;padding:3px 8px;border:1px solid rgba(248,113,113,0.4);color:#fca5a5;" title="সব চালু থাকা MuMu Player বন্ধ করুন">⏹️ Off</button>
             </div>
+            <div id="fc-mumu-status" style="margin:6px 0 0 24px;font-size:11px;color:#94a3b8;">টিক দিলে শুধু <b>MuMu Player</b>-এর সিলেক্ট করা সংখ্যক ইন্সট্যান্সে অ্যাকাউন্ট তৈরি করবে।</div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12px;color:#bfdbfe;margin:8px 0 0 24px;" title="প্রতি ১ রাউন্ডে সব চালু MuMu ডিভাইস ১টি করে শেষ হলে অটো Pause হবে — যাতে Airplane Mode On/Off করে নতুন IP নিয়ে Resume চাপতে পারেন। প্রক্সি চালালে চাইলে অফ রাখুন।">
+              <input type="checkbox" id="fc-mumu-pause-round" checked>
+              <span>⏸️ প্রতি রাউন্ড শেষে অটো Pause (Hotspot / Airplane Mode IP চেঞ্জের জন্য)</span>
+            </label>
           </div>
-          <div id="fc-mumu-status" style="margin:5px 0 0 24px;font-size:11px;color:#94a3b8;">টিক দিলে শুধু <b>MuMu Player</b>-এর সিলেক্ট করা সংখ্যক ইন্সট্যান্সে অ্যাকাউন্ট তৈরি করবে।</div>
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12px;color:#bfdbfe;margin:8px 0 0 24px;" title="প্রতি ১ রাউন্ডে সব চালু MuMu ডিভাইস ১টি করে শেষ হলে অটো Pause হবে — যাতে Airplane Mode On/Off করে নতুন IP নিয়ে Resume চাপতে পারেন। প্রক্সি চালালে চাইলে অফ রাখুন।">
-            <input type="checkbox" id="fc-mumu-pause-round" checked>
-            <span>⏸️ প্রতি রাউন্ড শেষে অটো Pause (Hotspot / Airplane Mode IP চেঞ্জের জন্য)</span>
-          </label>
         </div>
 
-        <div style="margin-bottom:12px;padding:10px 12px;border-radius:var(--radius);background:rgba(168,85,247,0.09);border:1px solid rgba(168,85,247,0.34);">
+        <div class="fc-hover-card" style="margin-bottom:10px;padding:9px 12px;border-radius:var(--radius);background:rgba(168,85,247,0.09);border:1px solid rgba(168,85,247,0.34);">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#d8b4fe;">
               <input type="checkbox" id="fc-real-phone-mode">
               <span>📲 Real Android Phone (USB / scrcpy ADB) ID Create</span>
             </label>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:4px 0 0 24px;">
+              <label style="font-size:11px;color:#e9d5ff;display:flex;align-items:center;gap:5px;">
+                <span>App:</span>
+                <select id="fc-real-phone-app" style="font-size:11px;padding:2px 6px;border-radius:6px;background:var(--bg);color:#f8fafc;border:1px solid rgba(168,85,247,0.4);">
+                  <option value="fb_lite_phone_id" selected>📱 Facebook Lite (Number | UID | Pass — No Cookie)</option>
+                  <option value="fb_lite">📘 Facebook Lite (Auto Clear + BG Cookie)</option>
+                  <option value="fbx">🌐 FBX Create</option>
+                </select>
+              </label>
               <button type="button" id="btn-launch-scrcpy" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(110,231,183,0.4);color:#6ee7b7;">📱 Open Phone View</button>
               <button type="button" id="btn-detect-real-phone" class="btn-ghost" style="font-size:11px;padding:3px 9px;border:1px solid rgba(216,180,254,0.4);color:#d8b4fe;">🔄 Detect Phone</button>
             </div>
+            <div id="fc-real-phone-status" style="margin:6px 0 0 24px;font-size:11px;color:#94a3b8;"><b>Number | UID | Pass — No Cookie</b> সিলেক্ট থাকলে ব্রাউজার লগইন বা কুকি ছাড়াই সরাসরি ফোনের Facebook Lite থেকেই UID নিয়ে Sheet-এর নতুন <b>"Phone ID"</b> ট্যাবে সেভ করবে এবং প্রতি আইডির পর অটো App Clear করবে।</div>
           </div>
-          <div id="fc-real-phone-status" style="margin:5px 0 0 24px;font-size:11px;color:#94a3b8;">অফ থাকলে রিয়েল ফোন ব্যবহার হবে না। প্রয়োজনে টিক দিয়ে শুধু USB/scrcpy-তে যুক্ত আসল Android Phone (<code>FBX Create</code>)-এ চালাতে পারবেন।</div>
         </div>
 
-        <div style="margin-bottom:10px;">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
-            <input type="checkbox" id="fc-warmup-first">
-            <span>🛡️ Pre-Signup Warm-up (facebook.com হয়ে সাইনআপে যাবে — অফ থাকলে সরাসরি /reg/ খুলবে)</span>
-          </label>
-          <p class="muted" style="margin:3px 0 0 24px;font-size:11px;">Off থাকলে সরাসরি <code>https://www.facebook.com/reg/</code> খুলবে (অনেক দ্রুত)। On করলে আগে facebook.com হোমপেজ হয়ে যাবে।</p>
-        </div>
-
-        <div style="margin-bottom:10px;">
-          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;">
-            <input type="checkbox" id="fc-auto-fill" checked>
-            <span>✨ Auto-fill Name, Birthday (1997–2002), Female Gender, Number, Password &amp; OTP Verification</span>
-          </label>
-          <p class="muted" style="margin:4px 0 0 24px;font-size:11.5px;">Browser stays open so you can monitor or complete any extra verification step manually.</p>
-        </div>
-
-        <div style="margin-bottom:14px;padding:12px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
-          <label for="fc-creator-mode" style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Post-Signup Workflow Mode (2FA সহ নাকি সরাসরি Profile Pic)</label>
-          <select id="fc-creator-mode" style="margin-bottom:6px;">
-            <option value="with_2fa" selected>🔐 With 2FA + Profile Pic (Number | UID | Pass | 2FA | Cookies)</option>
-            <option value="no_2fa">⚡ Without 2FA — Direct Profile Pic (Number | UID | Pass | Cookies)</option>
-          </select>
-          <div id="fc-mode-hint" style="font-size:11px;color:#93c5fd;margin-bottom:10px;">Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic → Sheet → Auto Close</div>
-
-          <label style="display:block;font-weight:600;margin-bottom:5px;font-size:12px;">Live Google Sheet Web App URL (Apps Script):</label>
-          <div style="display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
-            <input type="text" id="fc-sheet-url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;min-width:180px;font-family:monospace;font-size:11.5px;">
-            <button type="button" id="btn-test-sheet" class="btn-secondary" style="font-size:11.5px;padding:0 10px;">Test</button>
-            <button type="button" id="btn-sync-sheet" class="btn-secondary" style="font-size:11.5px;padding:0 10px;color:#4ade80;" title="Push locally saved accounts to Live Google Sheet">📤 Sync Saved</button>
-            <button type="button" id="btn-show-sheet-script" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:0 10px;color:#93c5fd;">📋 Get Script</button>
-          </div>
-          <div id="fc-sheet-status" style="font-size:11px;color:var(--muted);">Also auto-saved locally in <code>data/created-accounts.csv</code>. Click <b>Get Script</b> for 1-minute Google Sheet setup.</div>
-
-          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);">
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;font-size:12.5px;color:#e2e8f0;">
-              <input type="checkbox" id="fc-auto-create-page">
-              <span>📄 সব কাজ শেষে অটো ১টি Random Name-এ Facebook Page তৈরি করবে</span>
+        <div class="fc-hover-card" style="margin-bottom:8px;padding:6px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:12px;">
+              <input type="checkbox" class="fc-hover-trigger" id="fc-warmup-first">
+              <span>🛡️ Pre-Signup Warm-up (facebook.com হয়ে /reg/)</span>
             </label>
-            <p class="muted" style="margin:3px 0 0 24px;font-size:11px;">টিক দেওয়া থাকলে ID, 2FA, Profile Pic ও Sheet সেভ হওয়ার পর বিদ্যমান Page Creator দিয়ে Random Name ও <code>Digital creator</code> ক্যাটাগরিতে ১টি Page তৈরি করবে।</p>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:2px 0 0 22px;font-size:10.5px;">Off থাকলে সরাসরি <code>https://www.facebook.com/reg/</code> খুলবে (অনেক দ্রুত)। On করলে আগে facebook.com হোমপেজ হয়ে যাবে।</p>
           </div>
         </div>
 
-        <div style="display:flex;gap:10px;">
-          <button type="button" id="btn-start-fb-creator" class="btn-primary" style="flex:1;padding:12px;font-size:14px;font-weight:600;">🚀 Launch Chrome &amp; Create FB Account</button>
-          <button type="button" id="btn-pause-fb-creator" class="btn-secondary hidden" style="padding:12px 16px;font-size:13px;font-weight:600;border:1px solid rgba(251,191,36,0.45);color:#fbbf24;">⏸️ Pause</button>
-          <button type="button" id="btn-cancel-fb-creator" class="btn-danger hidden" style="padding:12px 16px;font-size:13px;font-weight:600;">Cancel</button>
-          <button type="button" id="btn-floating-pause-bar" class="btn-secondary" style="padding:12px 13px;font-size:12px;font-weight:600;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;" title="Show/Hide Always-on-Top Sticky Pause/Resume widget over Chrome browsers">📌 Sticky Bar</button>
+        <div class="fc-hover-card" style="margin-bottom:8px;padding:6px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:12px;">
+              <input type="checkbox" id="fc-auto-fill" checked>
+              <span>✨ Auto-fill Form &amp; OTP Verification</span>
+            </label>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:2px 0 0 22px;font-size:10.5px;">Auto-fills Name, Birthday, Gender, Number, Password &amp; OTP cleanly.</p>
+          </div>
+        </div>
+
+        <div style="margin-bottom:10px;padding:9px 11px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);">
+          <div style="display:grid;grid-template-columns:1fr;gap:6px;">
+            <div>
+              <label for="fc-creator-mode" style="display:block;font-weight:600;margin-bottom:4px;font-size:12px;">Post-Signup Workflow Mode</label>
+              <select id="fc-creator-mode" style="padding:6px 9px;font-size:12px;">
+                <option value="with_2fa" selected>🔐 With 2FA + Profile Pic (Number | UID | Pass | 2FA | Cookies)</option>
+                <option value="no_2fa">⚡ Without 2FA — Direct Profile Pic (Number | UID | Pass | Cookies)</option>
+              </select>
+              <div id="fc-mode-hint" style="font-size:10.5px;color:#93c5fd;margin-top:3px;">Flow: Signup → OTP → 2FA (Accounts Center) → Profile Pic → Sheet → Auto Close</div>
+            </div>
+
+            <div style="padding-top:6px;border-top:1px solid var(--line);">
+              <label style="display:block;font-weight:600;margin-bottom:4px;font-size:11.5px;">Live Google Sheet Web App URL:</label>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+                <input type="text" id="fc-sheet-url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;min-width:150px;font-family:monospace;font-size:11px;padding:6px 8px;">
+                <button type="button" id="btn-test-sheet" class="btn-secondary" style="font-size:11px;padding:5px 8px;">Test</button>
+                <button type="button" id="btn-sync-sheet" class="btn-secondary" style="font-size:11px;padding:5px 8px;color:#4ade80;" title="Push locally saved accounts to Live Google Sheet">📤 Sync</button>
+                <button type="button" id="btn-show-sheet-script" class="btn-ghost" style="border:1px solid var(--line);font-size:11px;padding:5px 8px;color:#93c5fd;">📋 Script</button>
+              </div>
+              <div id="fc-sheet-status" style="font-size:10.5px;color:var(--muted);margin-top:3px;">Auto-saved locally in <code>data/created-accounts.csv</code>.</div>
+            </div>
+
+            <div class="fc-hover-card" style="padding-top:6px;border-top:1px solid var(--line);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-weight:600;font-size:11.5px;color:#e2e8f0;">
+                  <input type="checkbox" class="fc-hover-trigger" id="fc-auto-create-page">
+                  <span>📄 কাজ শেষে অটো ১টি Random Facebook Page তৈরি করবে</span>
+                </label>
+                <span class="fc-hover-hint">▾</span>
+              </div>
+              <div class="fc-hover-body">
+                <p class="muted" style="margin:2px 0 0 22px;font-size:10.5px;">টিক থাকলে ID, 2FA, Profile Pic ও Sheet সেভ হওয়ার পর Random Name ও <code>Digital creator</code> ক্যাটাগরিতে ১টি Page তৈরি করবে।</p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;">
+          <button type="button" id="btn-start-fb-creator" class="btn-primary" style="flex:1;padding:10px 12px;font-size:13px;font-weight:600;">🚀 Launch Chrome &amp; Create FB Account</button>
+          <button type="button" id="btn-pause-fb-creator" class="btn-secondary hidden" style="padding:10px 14px;font-size:12.5px;font-weight:600;border:1px solid rgba(251,191,36,0.45);color:#fbbf24;">⏸️ Pause</button>
+          <button type="button" id="btn-cancel-fb-creator" class="btn-danger hidden" style="padding:10px 14px;font-size:12.5px;font-weight:600;">Cancel</button>
+          <button type="button" id="btn-floating-pause-bar" class="btn-secondary" style="padding:10px 11px;font-size:11.5px;font-weight:600;border:1px solid rgba(56,189,248,0.45);color:#38bdf8;" title="Show/Hide Always-on-Top Sticky Pause/Resume widget over Chrome browsers">📌 Sticky Bar</button>
         </div>
       </div>
     </div>

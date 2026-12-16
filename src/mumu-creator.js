@@ -1596,6 +1596,27 @@ async function runSingleMuMuAccount(job, item, device, deps) {
           }
           const activeOtpEdit = otpRes.editNode || otpEdit;
           otpSubmitted = true;
+
+          if (job.payload?.pauseAfterOtp === true) {
+            log(`⏸️ OTP "${currentOtp}" typed — auto-pausing before Next (manual tap or ▶️ Resume will continue)...`);
+            pauseFbCreatorJob(job.id, {
+              autoReason: `OTP "${currentOtp}" বসানো হয়েছে — ম্যানুয়ালি Next দিন অথবা ▶️ Resume চাপুন!`,
+              autoType: 'otp_ready'
+            });
+            await waitIfPaused(job);
+            if (job.stopRequested || job.controller.signal.aborted) {
+              throw new Error('Cancelled by user');
+            }
+            nodes = await dumpMuMuUiNodes(adbPath, serial, 1);
+            lower = getAllTextLower(nodes);
+            const stillOtp = lower.includes('enter the confirmation code') || lower.includes('confirmation code') || lower.includes('enter the 5-digit') || lower.includes('enter the code');
+            if (!stillOtp) {
+              log('✅ OTP already submitted manually during pause — continuing session verification...');
+              continue;
+            }
+            log(`▶️ Resumed — tapping Next to confirm OTP "${currentOtp}"...`);
+          }
+
           const { contentMinY: o0MinY, contentMaxY: o0MaxY } = getWebViewportBounds(nodes);
           let nextOtp = findBestNode(nodes, { classes: ['Button'], exactTexts: ['next', 'continue', 'confirm', 'submit'], minY: o0MinY, maxY: o0MaxY })
             || findBestNode(nodes, { exactTexts: ['next', 'continue', 'confirm', 'submit'], minY: o0MinY, maxY: o0MaxY });
@@ -1829,5 +1850,13 @@ module.exports = {
   launchMuMuInstances,
   shutdownMuMuInstances,
   launchScrcpyMirrors,
-  runSingleMuMuAccount
+  runSingleMuMuAccount,
+  adbCmd,
+  dumpMuMuUiNodes,
+  tapMuMuNode,
+  tapMuMuXY,
+  typeMuMuField,
+  hideSoftKeyboardIfShown,
+  escapeAdbInputText,
+  dispCmdPrefix
 };

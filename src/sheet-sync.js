@@ -5,6 +5,7 @@ const { storageRoot } = require('./storage');
 const DATA_DIR = path.join(storageRoot, 'data');
 const PROFILES_DIR = path.join(storageRoot, 'profiles');
 const LOCAL_CSV = path.join(DATA_DIR, 'created-accounts.csv');
+const LOCAL_PHONE_CSV = path.join(DATA_DIR, 'phone-created-accounts.csv');
 const LOCAL_JSON = path.join(DATA_DIR, 'created-accounts.json');
 const REPORTS_JSON = path.join(DATA_DIR, 'fb-creator-reports.json');
 const SHEET_CONFIG_JSON = path.join(DATA_DIR, 'sheet-config.json');
@@ -255,6 +256,7 @@ function doPost(e) {
     var action = String(payload.action || "").toLowerCase();
     var accountHeadersWith2fa = ["Number", "UID", "Pass", "2FA", "Cookies", "Profile", "Created At", "Page"];
     var accountHeadersNo2fa = ["Number", "UID", "Pass", "Cookies", "Profile", "Created At", "Page"];
+    var accountHeadersPhoneId = ["Number", "UID", "Pass"];
     var reportHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Stage", "Reason", "Profile", "Time"];
 
     if (action === "delete") {
@@ -263,9 +265,13 @@ function doPost(e) {
       var targetNum = String(payload.number || "").trim();
       var createSheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
       var no2faSheet = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
+      var phoneIdSheet = findSheetFlexible_(ss, ["Phone ID", "Phone Id", "Phone Accounts"]);
       var deleted = deleteMatchingRowsFromSheet_(createSheet, targetUid, targetProfile, targetNum);
       if (no2faSheet && no2faSheet.getSheetId() !== createSheet.getSheetId()) {
         deleted += deleteMatchingRowsFromSheet_(no2faSheet, targetUid, targetProfile, targetNum);
+      }
+      if (phoneIdSheet && phoneIdSheet.getSheetId() !== createSheet.getSheetId()) {
+        deleted += deleteMatchingRowsFromSheet_(phoneIdSheet, targetUid, targetProfile, targetNum);
       }
       return ContentService
         .createTextOutput(JSON.stringify({ ok: true, deleted: deleted }))
@@ -346,11 +352,14 @@ function doPost(e) {
 
     var twoFaVal = String(payload.twoFactor || "").trim();
     var modeVal = String(payload.mode || "").toLowerCase();
-    var isWithout2fa = (modeVal === "no_2fa") || !twoFaVal || twoFaVal.toUpperCase() === "N/A";
+    var isPhoneId = (modeVal === "phone_id");
+    var isWithout2fa = !isPhoneId && ((modeVal === "no_2fa") || !twoFaVal || twoFaVal.toUpperCase() === "N/A");
     var createTab = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
     var no2faTab = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
     var targetSheet;
-    if (isWithout2fa) {
+    if (isPhoneId) {
+      targetSheet = getOrCreateTargetSheet_(ss, ["Phone ID", "Phone Id", "Phone Accounts"], "Phone ID", accountHeadersPhoneId, "#7c3aed");
+    } else if (isWithout2fa) {
       targetSheet = getOrCreateTargetSheet_(ss, ["Without 2FA", "Without 2fa", "No 2FA"], "Without 2FA", accountHeadersNo2fa, "#0f766e");
     } else {
       targetSheet = createTab;
@@ -358,7 +367,7 @@ function doPost(e) {
     }
     var hdrInfo = getHeaderMap_(targetSheet);
     var hasStandardHeaders = Boolean(hdrInfo.map.number && hdrInfo.map.uid && hdrInfo.map.pass);
-    if (hasStandardHeaders && !hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
+    if (!isPhoneId && hasStandardHeaders && !hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
       var pageCol = hdrInfo.count + 1;
       targetSheet.getRange(1, pageCol).setValue("Page").setFontWeight("bold");
       hdrInfo = getHeaderMap_(targetSheet);
@@ -367,14 +376,14 @@ function doPost(e) {
     var accUid = String(payload.uid || "").trim();
     var accProfile = String(payload.profileName || "").trim();
     // If account was upgraded from Without 2FA -> Create ID, remove old row from Without 2FA first
-    if (!isWithout2fa && no2faTab && no2faTab.getSheetId() !== targetSheet.getSheetId()) {
+    if (!isPhoneId && !isWithout2fa && no2faTab && no2faTab.getSheetId() !== targetSheet.getSheetId()) {
       deleteMatchingRowsFromSheet_(no2faTab, accUid, accProfile, "");
     }
 
     var uidCol = hdrInfo.map.uid || 2;
-    var profCol = hdrInfo.map.profile || (isWithout2fa ? 5 : 6);
+    var profCol = hdrInfo.map.profile || (isPhoneId ? 0 : (isWithout2fa ? 5 : 6));
     var existingAccRow = accUid ? findRowByValue_(targetSheet, uidCol, accUid) : -1;
-    if (existingAccRow < 2 && accProfile) {
+    if (existingAccRow < 2 && accProfile && profCol > 0) {
       existingAccRow = findRowByValue_(targetSheet, profCol, accProfile);
     }
     if (existingAccRow < 2 && targetSheet.getLastRow() >= 2) {
@@ -407,9 +416,11 @@ function doPost(e) {
         accRow.push(Object.prototype.hasOwnProperty.call(fieldMap, normKey) ? fieldMap[normKey] : "");
       }
     } else {
-      accRow = isWithout2fa
-        ? [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page]
-        : [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap["2fa"], fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page];
+      accRow = isPhoneId
+        ? [fieldMap.number, fieldMap.uid, fieldMap.pass]
+        : (isWithout2fa
+            ? [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page]
+            : [fieldMap.number, fieldMap.uid, fieldMap.pass, fieldMap["2fa"], fieldMap.cookies, fieldMap.profile, fieldMap.createdat, fieldMap.page]);
     }
     var accSaved = upsertRow_(targetSheet, existingAccRow, accRow);
 
@@ -459,6 +470,19 @@ function writeAccountsCsvFromList(list) {
     ].join(','));
   }
   fs.writeFileSync(LOCAL_CSV, csvLines.join('\r\n') + '\r\n', 'utf8');
+
+  const phoneItems = list.filter(r => r && r.mode === 'phone_id');
+  if (phoneItems.length > 0 || fs.existsSync(LOCAL_PHONE_CSV)) {
+    const phoneCsvLines = ['Number,UID,Pass'];
+    for (const rowObj of phoneItems) {
+      phoneCsvLines.push([
+        csvEscape(rowObj.number || ''),
+        csvEscape(rowObj.uid || ''),
+        csvEscape(rowObj.pass || '')
+      ].join(','));
+    }
+    fs.writeFileSync(LOCAL_PHONE_CSV, phoneCsvLines.join('\r\n') + '\r\n', 'utf8');
+  }
 }
 
 function markLocalAccountSynced(record, tab = '') {
@@ -516,6 +540,7 @@ function saveAccountLocally(record) {
     uid: String(record.uid || '').trim(),
     pass: String(record.pass || ''),
     twoFactor: String(record.twoFactor || ''),
+    mode: String(record.mode || ''),
     cookies: String(record.cookies || ''),
     profileName: String(record.profileName || '').trim(),
     createdAt: record.createdAt || formatLocalDateTime(),
@@ -542,6 +567,7 @@ function saveAccountLocally(record) {
     const prev = list[existingIdx];
     const unchanged =
       prev.twoFactor === rowObj.twoFactor &&
+      (prev.mode || '') === (rowObj.mode || '') &&
       prev.page === rowObj.page &&
       prev.cookies === rowObj.cookies &&
       prev.pass === rowObj.pass;
@@ -557,7 +583,11 @@ function saveAccountLocally(record) {
   writeJsonAtomic(LOCAL_JSON, list);
   writeAccountsCsvFromList(list);
 
-  return { csvPath: LOCAL_CSV, jsonPath: LOCAL_JSON, record: rowObj };
+  return {
+    csvPath: rowObj.mode === 'phone_id' ? LOCAL_PHONE_CSV : LOCAL_CSV,
+    jsonPath: LOCAL_JSON,
+    record: rowObj
+  };
 }
 
 function parseAppsScriptResponse(res, text) {
@@ -639,8 +669,11 @@ async function pushToLiveSheet(webhookUrl, record) {
       return { ok: false, message: errMsg };
     }
 
-    const defaultTab = modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID';
+    const defaultTab = modeVal === 'phone_id'
+      ? 'Phone ID'
+      : (modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID');
     const targetTab = check.parsed?.tab || defaultTab;
+    const needsScriptUpdate = (modeVal === 'phone_id' && targetTab !== 'Phone ID');
 
     // Mark matching local record & profile as synced
     markLocalAccountSynced(record, targetTab);
@@ -654,6 +687,7 @@ async function pushToLiveSheet(webhookUrl, record) {
     return {
       ok: true,
       tab: targetTab,
+      needsScriptUpdate,
       row: check.parsed?.row || null,
       message: `Saved to Live Google Sheet (${targetTab})`
     };

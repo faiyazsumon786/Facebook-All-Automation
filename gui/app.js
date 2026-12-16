@@ -1498,6 +1498,31 @@ async function init() {
     if (state.selected) checkOneSession(state.selected).catch(showError);
   };
   const themeButton = $('theme-toggle');
+  const appShellEl = $('app');
+  const sidebarAutoBtn = $('btn-sidebar-autohide');
+  const applySidebarAutoHide = (enabled) => {
+    if (!appShellEl) return;
+    appShellEl.classList.toggle('sidebar-autohide', enabled);
+    if (sidebarAutoBtn) {
+      sidebarAutoBtn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+      sidebarAutoBtn.title = enabled
+        ? 'Sidebar Auto-Hide: ON (Hover to expand · Click to pin open)'
+        : 'Sidebar Pinned Open (Click to enable Auto-Hide on hover)';
+    }
+  };
+  let sidebarAutoHide = true;
+  try {
+    const savedAutoHide = localStorage.getItem('reels-sidebar-autohide');
+    if (savedAutoHide !== null) sidebarAutoHide = savedAutoHide !== 'false';
+  } catch {}
+  applySidebarAutoHide(sidebarAutoHide);
+  if (sidebarAutoBtn) {
+    sidebarAutoBtn.onclick = () => {
+      sidebarAutoHide = !sidebarAutoHide;
+      try { localStorage.setItem('reels-sidebar-autohide', sidebarAutoHide ? 'true' : 'false'); } catch {}
+      applySidebarAutoHide(sidebarAutoHide);
+    };
+  }
   const devLink = $('author-github-link');
   if (devLink) {
     devLink.onclick = (e) => {

@@ -124,19 +124,19 @@ async function boot() {
 }
 
 function createWindow() {
-  let winWidth = 1280;
-  let winHeight = 760;
+  let winWidth = 1090;
+  let winHeight = 690;
   try {
     const workArea = screen.getPrimaryDisplay().workAreaSize;
-    winWidth = Math.min(workArea.width, Math.max(1060, Math.round(workArea.width * 0.86)));
-    winHeight = Math.min(workArea.height, Math.max(700, Math.round(workArea.height * 0.91)));
+    winWidth = Math.min(workArea.width - 28, Math.max(960, Math.round(workArea.width * 0.71)));
+    winHeight = Math.min(workArea.height - 20, Math.max(620, Math.round(workArea.height * 0.85)));
   } catch {}
 
   mainWindow = new BrowserWindow({
     width: winWidth,
     height: winHeight,
-    minWidth: 720,
-    minHeight: 500,
+    minWidth: 520,
+    minHeight: 420,
     center: true,
     icon: !appIcon.isEmpty() ? appIcon : APP_ICON_PATH,
     backgroundColor: '#090d16',
@@ -174,7 +174,7 @@ function createOrShowFloatingWindow() {
     floatingWindow.showInactive();
     return true;
   }
-  const winW = 344;
+  const winW = 462;
   const winH = 82;
   let x = floatingBoundsPos?.x;
   let y = floatingBoundsPos?.y;

@@ -13,7 +13,7 @@
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     }
     .bar {
-      width: 330px;
+      width: 448px;
       margin: 5px auto;
       padding: 7px 10px 6px 11px;
       display: flex;
@@ -162,6 +162,38 @@
       color: #cbd5e1;
     }
     .btn-icon:hover { background: rgba(71, 85, 105, 0.95); color: #fff; }
+    .mode-switch {
+      -webkit-app-region: no-drag;
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      border-radius: 999px;
+      background: rgba(30, 41, 59, 0.9);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .mode-btn {
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: transparent;
+      color: #94a3b8;
+      white-space: nowrap;
+      line-height: 1.25;
+    }
+    .mode-btn:hover { color: #e2e8f0; }
+    .mode-btn.active[data-mode="guest"] {
+      background: rgba(56, 189, 248, 0.22);
+      color: #7dd3fc;
+      box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.48);
+    }
+    .mode-btn.active[data-mode="fresh"] {
+      background: rgba(52, 211, 153, 0.22);
+      color: #6ee7b7;
+      box-shadow: inset 0 0 0 1px rgba(52, 211, 153, 0.48);
+    }
   </style>
 </head>
 <body>
@@ -172,6 +204,10 @@
       <div class="info">
         <span id="status-text" class="status-text">Idle</span>
         <span id="sub-text" class="sub-text">No active job</span>
+      </div>
+      <div class="mode-switch" title="Browser Mode: Guest (--guest) বা Normal (Fresh Chrome)">
+        <button id="btn-mode-guest" class="mode-btn active" data-mode="guest" title="Guest Mode (--guest)">🕶️ Guest</button>
+        <button id="btn-mode-normal" class="mode-btn" data-mode="fresh" title="Normal Chrome (Fresh Mode)">🆕 Normal</button>
       </div>
       <button id="btn-toggle" class="btn-toggle" disabled>⏸️ Pause</button>
       <button id="btn-show-app" class="btn-icon" title="Show Main Window">🪟</button>
@@ -196,10 +232,43 @@
     const stSuccess = document.getElementById('st-success');
     const stCp = document.getElementById('st-cp');
     const stFail = document.getElementById('st-fail');
+    const modeGuestBtn = document.getElementById('btn-mode-guest');
+    const modeNormalBtn = document.getElementById('btn-mode-normal');
+    const MODE_STORAGE_KEY = 'reels-fc-browser-mode';
 
     let currentJob = null;
     let busy = false;
     let lastAlertedJobKey = '';
+
+    function getStoredMode() {
+      try {
+        return localStorage.getItem(MODE_STORAGE_KEY) === 'fresh' ? 'fresh' : 'guest';
+      } catch {
+        return 'guest';
+      }
+    }
+
+    function applyModeUi(mode) {
+      const cleanMode = mode === 'fresh' ? 'fresh' : 'guest';
+      modeGuestBtn?.classList.toggle('active', cleanMode === 'guest');
+      modeNormalBtn?.classList.toggle('active', cleanMode === 'fresh');
+    }
+
+    async function switchBrowserMode(mode) {
+      const cleanMode = mode === 'fresh' ? 'fresh' : 'guest';
+      applyModeUi(cleanMode);
+      try { localStorage.setItem(MODE_STORAGE_KEY, cleanMode); } catch {}
+      if (currentJob && currentJob.active) {
+        try {
+          await fetch(`${apiBase}/fb-creator/update-live`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: currentJob.id, browserProfileMode: cleanMode })
+          });
+          await poll();
+        } catch {}
+      }
+    }
 
     function playIpAlertBeep() {
       try {
@@ -227,6 +296,10 @@
       pill.classList.remove('running', 'paused', 'ip-blocked');
 
       const modeTag = (job && job.filterOnlyMode) ? 'Filter' : 'Creator';
+      const activeBrowserMode = (job && job.active && job.browserProfileMode)
+        ? job.browserProfileMode
+        : getStoredMode();
+      applyModeUi(activeBrowserMode);
       const done = (job && ((job.completed || 0) + (job.failed || 0))) || 0;
       const total = (job && job.total) || 0;
       const cp = (job && job.checkpointCount) || 0;
@@ -263,7 +336,11 @@
 
       if (job.paused || job.state === 'paused') {
         pill.classList.add('paused');
-        if (job.autoPausedReason && job.autoPausedType === 'round_complete') {
+        if (job.autoPausedReason && job.autoPausedType === 'otp_ready') {
+          lastAlertedJobKey = '';
+          statusText.textContent = '⏸️ OTP Ready · Paused';
+          subText.textContent = `Manual Continue or ▶️ Resume (${done}/${total})`;
+        } else if (job.autoPausedReason && job.autoPausedType === 'round_complete') {
           lastAlertedJobKey = '';
           statusText.textContent = '⏸️ Round Done · Paused';
           subText.textContent = `Change IP/Proxy & click ▶️ Resume (${done}/${total})`;
@@ -318,6 +395,12 @@
       } catch {}
       busy = false;
       await poll();
+    });
+
+    modeGuestBtn?.addEventListener('click', () => switchBrowserMode('guest'));
+    modeNormalBtn?.addEventListener('click', () => switchBrowserMode('fresh'));
+    window.addEventListener('storage', (e) => {
+      if (e.key === MODE_STORAGE_KEY) applyModeUi(e.newValue);
     });
 
     document.getElementById('btn-show-app').addEventListener('click', () => {

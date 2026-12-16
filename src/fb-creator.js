@@ -14,6 +14,7 @@ const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLoc
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
 const { storageRoot } = require('./storage');
 const { listMuMuDevices, arrangeMuMuWindows, launchScrcpyMirrors, runSingleMuMuAccount } = require('./mumu-creator');
+const { runSingleFbLiteAccount, extractFbLiteCookiesInBackground } = require('./fb-lite-creator');
 
 const FEMALE_FIRST_NAMES = [
   'Abigail', 'Ada', 'Adelaide', 'Adeline', 'Adriana', 'Adrienne', 'Agnes', 'Aileen',
@@ -2328,7 +2329,35 @@ async function waitAndFillOtp(page, job, log) {
           if (otpOk) {
             job.otpSubmitted = true;
             await page.evaluate('try { document.activeElement && document.activeElement.blur && document.activeElement.blur(); } catch {}').catch(() => {});
-            await page.waitForTimeout(2000);
+
+            if (job.pauseAfterOtp && typeof job.pauseForOtpConfirm === 'function') {
+              log(`⏸️ OTP "${currentOtp}" typed — auto-pausing before Continue (manual click or ▶️ Resume will continue)...`);
+              job.pauseForOtpConfirm(currentOtp);
+              await waitIfPaused(job);
+              if (job.controller?.signal?.aborted || job.stopRequested) {
+                throw new Error('Cancelled by user');
+              }
+              const preResumeState = await page.evaluate(`(() => {
+                const u = location.href;
+                const txt = (document.body?.innerText || '').toLowerCase();
+                const stillOnConfirm = /confirmemail|\\/confirm_?code|\\/verify|\\/caa\\/reg\\/confirmation|\\/confirmation/i.test(u) ||
+                  txt.includes('enter the confirmation code') ||
+                  txt.includes('to confirm your account') ||
+                  txt.includes('enter the 5-digit code') ||
+                  txt.includes('enter the 6-digit code');
+                return { u, stillOnConfirm };
+              })()`).catch(() => ({ u: '', stillOnConfirm: true }));
+              const stillOtpBox = await locateOtpInput(page).catch(() => false);
+              if (!preResumeState.stillOnConfirm && !stillOtpBox && !/\/reg\/|\/r\.php/i.test(preResumeState.u)) {
+                log('✅ OTP already submitted manually during pause — continuing verification & export...');
+                await page.waitForTimeout(1200);
+                return true;
+              }
+              log(`▶️ Resumed — clicking Continue/Next to confirm OTP "${currentOtp}"...`);
+            } else {
+              await page.waitForTimeout(2000);
+            }
+
             const clickedBtn = await clickButtonByTexts(page, ['continue', 'confirm', 'submit', 'next'], ['continue', 'confirm', 'submit', 'next']);
             log(`✅ OTP "${currentOtp}" entered${clickedBtn ? ` & clicked "${clickedBtn}"` : ''}! Waiting for Facebook confirmation to finish...`);
 
@@ -4109,6 +4138,13 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             allowFreshBrowserRetry: !!allowFreshBrowserRetry,
             canRetryFeatureLimit: !allowFreshBrowserRetry && !featureLimitRetryUsed && !parsedProxy,
             enableResendCode: !!limitedResendOtp,
+            get pauseAfterOtp() { return !!job.payload?.pauseAfterOtp; },
+            pauseForOtpConfirm(otpCode = '') {
+              pauseFbCreatorJob(job.id, {
+                autoReason: `OTP "${otpCode}" বসানো হয়েছে — ম্যানুয়ালি Continue দিন অথবা ▶️ Resume চাপুন!`,
+                autoType: 'otp_ready'
+              });
+            },
             get otp() { return item.otp; },
             set otp(v) { item.otp = v; },
             get otpSubmitted() { return otpSubmitted; },
@@ -4717,40 +4753,88 @@ async function executeFbCreatorJob(job) {
       );
     } else if (job.payload?.mumuMode === true || job.payload?.realPhoneMode === true) {
       const mumuInfo = await listMuMuDevices();
-      const useRealPhone = job.payload?.realPhoneMode === true && job.payload?.mumuMode !== true;
-      const devices = useRealPhone
-        ? (Array.isArray(mumuInfo.realDevices) ? mumuInfo.realDevices : (mumuInfo.devices || []).filter(d => d.isRealDevice))
-        : (Array.isArray(mumuInfo.mumuDevices) ? mumuInfo.mumuDevices : (mumuInfo.devices || []).filter(d => !d.isRealDevice));
-      if (!devices.length) {
-        throw new Error(useRealPhone
-          ? 'কোনো Real Android Phone (USB / scrcpy ADB) কানেক্টেড পাওয়া যায়নি।'
-          : (mumuInfo.error || 'কোনো চালু MuMu Player পাওয়া যায়নি।'));
+      const wantMumu = job.payload?.mumuMode === true;
+      const wantRealPhone = job.payload?.realPhoneMode === true;
+      const allRealDevices = Array.isArray(mumuInfo.realDevices)
+        ? mumuInfo.realDevices
+        : (mumuInfo.devices || []).filter(d => d.isRealDevice);
+      const allMumuDevices = Array.isArray(mumuInfo.mumuDevices)
+        ? mumuInfo.mumuDevices
+        : (mumuInfo.devices || []).filter(d => !d.isRealDevice);
+
+      const requestedMumuCount = wantMumu
+        ? Math.max(1, Number(job.payload?.mumuDeviceCount) || limit || allMumuDevices.length || 1)
+        : 0;
+      const selectedMumuDevices = wantMumu ? allMumuDevices.slice(0, requestedMumuCount) : [];
+      const selectedRealDevices = wantRealPhone ? allRealDevices : [];
+
+      if (wantMumu && !selectedMumuDevices.length && wantRealPhone && selectedRealDevices.length) {
+        logJob(job, '⚠️ কোনো চালু MuMu Player পাওয়া যায়নি — শুধু Real Android Phone দিয়েই চালানো হচ্ছে...');
       }
-      const requestedMumuCount = useRealPhone
-        ? devices.length
-        : Math.max(1, Number(job.payload?.mumuDeviceCount) || limit || devices.length);
-      const mumuLimit = Math.min(requestedMumuCount, devices.length, items.length);
-      if (useRealPhone) {
-        const scRes = await launchScrcpyMirrors(devices.slice(0, mumuLimit), job.payload?.screenBounds).catch(() => null);
+      if (wantRealPhone && !selectedRealDevices.length && wantMumu && selectedMumuDevices.length) {
+        logJob(job, '⚠️ কোনো Real Android Phone পাওয়া যায়নি — শুধু MuMu Player দিয়েই চালানো হচ্ছে...');
+      }
+
+      const devices = [...selectedMumuDevices, ...selectedRealDevices];
+      if (!devices.length) {
+        throw new Error(wantRealPhone && !wantMumu
+          ? 'কোনো Real Android Phone (USB / scrcpy ADB) কানেক্টেড পাওয়া যায়নি।'
+          : (wantMumu && !wantRealPhone
+              ? (mumuInfo.error || 'কোনো চালু MuMu Player পাওয়া যায়নি।')
+              : 'কোনো চালু MuMu Player বা Real Android Phone পাওয়া যায়নি।'));
+      }
+
+      const mumuLimit = Math.min(devices.length, items.length);
+      if (selectedRealDevices.length > 0) {
+        const scRes = await launchScrcpyMirrors(selectedRealDevices, job.payload?.screenBounds).catch(() => null);
         if (scRes?.launchedCount > 0) {
           logJob(job, `📲 Opened Mobile View (scrcpy) on laptop screen for ${scRes.launchedCount} phone(s)...`);
         }
-      } else {
+      }
+      if (selectedMumuDevices.length > 0) {
         await arrangeMuMuWindows(job.payload?.screenBounds).catch(() => {});
       }
-      logJob(job, `${useRealPhone ? '📲 Real Android Phone (ADB)' : '📱 MuMu Player'} Mode Active: ${devices.length} device(s) connected [${devices.map(d => `${d.name}:${d.serial}`).join(', ')}] — using ${mumuLimit} device(s)...`);
+
+      const mumuAppLabel = job.payload?.mumuApp === 'fb_lite' ? 'Facebook Lite' : 'FBX Create';
+      const phoneAppLabel = job.payload?.realPhoneApp === 'fbx'
+        ? 'FBX Create'
+        : (job.payload?.realPhoneApp === 'fb_lite_phone_id' ? 'Facebook Lite · Phone ID Only' : 'Facebook Lite');
+      const modeTitle = (selectedMumuDevices.length && selectedRealDevices.length)
+        ? `📱📲 MuMu (${mumuAppLabel}) + Real Phone (${phoneAppLabel})`
+        : (selectedRealDevices.length
+            ? `📲 Real Android Phone (ADB · ${phoneAppLabel})`
+            : `📱 MuMu Player (${mumuAppLabel})`);
+      logJob(job, `${modeTitle} Mode Active: ${devices.length} device(s) connected [${devices.map(d => `${d.name}:${d.serial}`).join(', ')}] — using ${mumuLimit} device(s)...`);
 
       const pendingItems = [...items];
       job._pendingQueue = pendingItems;
-      const pauseAfterRound = !useRealPhone && job.payload?.mumuPauseAfterRound === true;
-      const maxDeviceSlots = Math.min(requestedMumuCount, devices.length);
+      const pauseAfterRound = selectedMumuDevices.length > 0 && selectedRealDevices.length === 0 && job.payload?.mumuPauseAfterRound === true;
+      const maxDeviceSlots = devices.length;
+
+      const bgChains = [Promise.resolve(), Promise.resolve()];
+      let bgChainIdx = 0;
+      const bgPromises = [];
+      const enqueueBgExtraction = (bgTask) => {
+        const slot = bgChainIdx++ % bgChains.length;
+        const p = bgChains[slot].then(() => extractFbLiteCookiesInBackground(bgTask));
+        bgChains[slot] = p.catch(() => {});
+        bgPromises.push(p);
+        return p;
+      };
+
       const runSlotItem = async (slotIndex, current) => {
         const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
         const dev = devices[slotIndex];
-        const outcome = await runSingleMuMuAccount(job, current, dev, {
+        const devUseFbLite = dev.isRealDevice
+          ? (job.payload?.realPhoneApp !== 'fbx')
+          : (job.payload?.mumuApp === 'fb_lite');
+        const phoneIdOnly = !!(dev.isRealDevice && job.payload?.realPhoneApp === 'fb_lite_phone_id');
+        const runner = devUseFbLite ? runSingleFbLiteAccount : runSingleMuMuAccount;
+        const outcome = await runner(job, current, dev, {
           adbPath: mumuInfo.adbPath,
           managerPath: mumuInfo.managerPath,
           slotIndex,
+          phoneIdOnly,
           parsedProxy: liveProxy,
           stickySessionsEnabled: liveSticky,
           applyProxyStickySession,
@@ -4762,15 +4846,16 @@ async function executeFbCreatorJob(job) {
           saveAndSyncCreatorReport,
           isTemporaryIpBlockText,
           isFeatureLimitText,
+          enqueueBgExtraction,
           logJob
         });
-        if ((outcome === 'auto_pause_requeue' || outcome === 'pre_otp_retry') && !job.stopRequested && !job.controller.signal.aborted) {
+        if ((outcome === 'auto_pause_requeue' || outcome === 'pre_otp_retry' || outcome === 'pre_otp_retry_same') && !job.stopRequested && !job.controller.signal.aborted) {
           current.state = 'queued';
           current.profileName = null;
           current.failStage = null;
           current.failReason = null;
           current.error = null;
-          if (outcome === 'auto_pause_requeue') pendingItems.unshift(current);
+          if (outcome === 'auto_pause_requeue' || outcome === 'pre_otp_retry_same') pendingItems.unshift(current);
           else pendingItems.push(current);
         }
         return outcome;
@@ -4823,6 +4908,11 @@ async function executeFbCreatorJob(job) {
         };
 
         await Promise.all(Array.from({ length: mumuLimit }, (_, slotIdx) => worker(slotIdx)));
+      }
+
+      if (bgPromises.length > 0 && !job.controller.signal.aborted) {
+        logJob(job, `⏳ Waiting for ${bgPromises.length} background Cookie & Sheet extraction(s) to complete...`);
+        await Promise.allSettled(bgPromises);
       }
     } else {
       logJob(job, `Starting ${items.length} account(s) with ${limit} parallel browser(s)${stickySessionsEnabled ? ' [Unique Sticky IP per Browser]' : ''}...`);
@@ -5073,6 +5163,10 @@ function updateLiveFbCreatorJob(jobId, updates = {}) {
       job.payload.limitedMode = updates.limitedMode;
       changedNotes.push(`Limited Mobile: ${updates.limitedMode ? 'On' : 'Off'}`);
     }
+    if (typeof updates.pauseAfterOtp === 'boolean' && updates.pauseAfterOtp !== (job.payload.pauseAfterOtp === true)) {
+      job.payload.pauseAfterOtp = updates.pauseAfterOtp;
+      changedNotes.push(`Pause After OTP: ${updates.pauseAfterOtp ? 'On' : 'Off'}`);
+    }
     if (typeof updates.limitedResendOtp === 'boolean' && updates.limitedResendOtp !== (job.payload.limitedResendOtp === true)) {
       job.payload.limitedResendOtp = updates.limitedResendOtp;
       changedNotes.push(`Resend OTP: ${updates.limitedResendOtp ? 'On' : 'Off'}`);
@@ -5203,7 +5297,8 @@ function getActiveFbCreatorJobSummary() {
       checkpointCount,
       otherFailCount,
       total: Number(active.total || 0),
-      filterOnlyMode: !!active.payload?.filterOnlyMode
+      filterOnlyMode: !!active.payload?.filterOnlyMode,
+      browserProfileMode: active.payload?.browserProfileMode === 'fresh' ? 'fresh' : 'guest'
     };
   }
 
@@ -5274,10 +5369,15 @@ function pauseFbCreatorJob(jobId, { autoReason = '', autoType = '', phone = '' }
   job.paused = true;
   job.state = 'paused';
   if (autoReason) {
-    const label = autoType === 'round_complete'
-      ? 'Round Complete'
-      : (job.payload?.filterOnlyMode ? 'Filter Paused' : 'Direct IP Throttled');
-    logJob(job, `⏸️ [Auto-Paused — ${label}] ${phone ? `Unused number "${phone}" kept in queue. ` : ''}${autoType === 'round_complete' ? autoReason : `Reason: ${autoReason} — Change IP / fix issue then click ▶️ Resume!`}`);
+    const label = autoType === 'otp_ready'
+      ? 'OTP Ready'
+      : (autoType === 'round_complete'
+          ? 'Round Complete'
+          : (job.payload?.filterOnlyMode ? 'Filter Paused' : 'Direct IP Throttled'));
+    const formattedReason = (autoType === 'round_complete' || autoType === 'otp_ready')
+      ? autoReason
+      : `Reason: ${autoReason} — Change IP / fix issue then click ▶️ Resume!`;
+    logJob(job, `⏸️ [Auto-Paused — ${label}] ${phone ? `Unused number "${phone}" kept in queue. ` : ''}${formattedReason}`);
   } else {
     logJob(job, '⏸️ Paused by user — active browser(s) & queue frozen until Resume...');
   }

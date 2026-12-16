@@ -7,7 +7,7 @@
   --tint: rgba(59, 130, 246, 0.16); --green: #10b981; --red: #f43f5e; --amber: #f59e0b;
   --purple: #8b5cf6; --white: #fff;
   --art: #3b82f6; --art-edge: #6366f1; --veil: rgba(5, 8, 15, 0.82);
-  --radius: 10px; --card-radius: 16px; --gap: 16px; --pad: clamp(14px, 2.5vw, 24px);
+  --radius: 10px; --card-radius: 13px; --gap: 13px; --pad: clamp(12px, 1.8vw, 18px);
   --font: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 [data-theme="light"] {
@@ -28,7 +28,7 @@
   --art: #3b82f6; --art-edge: #6366f1; --veil: rgba(5, 8, 15, 0.82);
 }
 * {box-sizing:border-box}
-body {margin:0;font:14px/1.5 var(--font);color:var(--ink);background:radial-gradient(circle at 10% 10%, #131c31 0%, #090d16 60%, #05070c 100%);background-attachment:fixed;min-height:100vh}
+body {margin:0;font:13.5px/1.45 var(--font);color:var(--ink);background:radial-gradient(circle at 10% 10%, #131c31 0%, #090d16 60%, #05070c 100%);background-attachment:fixed;min-height:100vh}
 button,input,select,textarea {font:inherit;color:inherit}
 button {cursor:pointer;border:1px solid transparent;border-radius:var(--radius);background:transparent;padding:8px 13px;font-weight:550;transition:background .16s,border-color .16s}
 button:hover {background:var(--raised)}
@@ -42,12 +42,70 @@ textarea {resize:vertical}
 .icon {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0;vertical-align:middle}
 #app {display:flex;height:100dvh}
 #sidebar {width:226px;flex-shrink:0;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line);min-height:0}
-.brand {display:flex;align-items:center;gap:10px;padding:14px 16px}
-.logo {display:block;width:34px;height:34px;object-fit:contain;flex:none}
-.brand-title {font-size:17px;font-weight:650;letter-spacing:-.65px}
-nav {padding:8px 10px 14px;display:grid;gap:2px;border-bottom:1px solid var(--line);min-height:0;overflow-y:auto}
+.brand {display:flex;align-items:center;gap:10px;padding:14px 12px 14px 14px}
+.logo {display:block;width:32px;height:32px;object-fit:contain;flex:none}
+.brand-title {font-size:16px;font-weight:650;letter-spacing:-.55px;white-space:nowrap}
+.sidebar-toggle-btn {margin-left:auto;padding:3px 7px;font-size:13px;border:1px solid var(--line);border-radius:7px;color:var(--muted);background:transparent;-webkit-app-region:no-drag;flex-shrink:0}
+.sidebar-toggle-btn[aria-pressed="true"] {color:var(--accent);border-color:rgba(96,165,250,0.45);background:var(--tint)}
+nav {padding:8px 10px 14px;display:grid;gap:2px;border-bottom:1px solid var(--line);min-height:0;overflow-y:auto;overflow-x:hidden}
 .brand,.sidebar-credit,.sidebar-footer {flex-shrink:0}
-nav button {display:flex;align-items:center;gap:10px;text-align:left;color:var(--muted);padding:7px 11px;font-size:13.5px}
+nav button {display:flex;align-items:center;gap:10px;text-align:left;color:var(--muted);padding:7px 11px;font-size:13.5px;white-space:nowrap}
+.nav-label {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+@media(min-width:701px) {
+  #app.sidebar-autohide #main {
+    margin-left: 58px;
+    width: calc(100% - 58px);
+    transition: margin-left .2s ease;
+  }
+  #app.sidebar-autohide #sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 30;
+    width: 58px;
+    overflow: hidden;
+    transition: width .2s cubic-bezier(.4, 0, .2, 1), box-shadow .2s ease;
+  }
+  #app.sidebar-autohide #sidebar:hover,
+  #app.sidebar-autohide #sidebar:focus-within {
+    width: 226px;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .brand {
+    justify-content: center;
+    padding: 14px 8px;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .brand-title,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .sidebar-toggle-btn,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .nav-label,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .dev-info,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .dev-arrow,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) #btn-stop-all,
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) #connection-status {
+    display: none;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) nav {
+    padding: 8px 6px 14px;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) nav button {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .dev-badge {
+    justify-content: center;
+    padding: 8px 0;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .sidebar-footer {
+    justify-content: center;
+    padding: 8px 4px;
+  }
+  #app.sidebar-autohide #sidebar:not(:hover):not(:focus-within) .connection {
+    flex: 0;
+    justify-content: center;
+  }
+}
 nav button[aria-current] {background:var(--tint);color:var(--accent)}
 .connection,.topbar,.topbar>div,.head-actions,.welcome-actions,.modal-actions,.card h3,.form-panel h3 {display:flex;align-items:center}
 #uid-progress,.proxy-help,.upload-head,.upload-log {font-size:12px;color:var(--muted)}
@@ -140,8 +198,8 @@ nav button[aria-current] {background:var(--tint);color:var(--accent)}
 #theme-toggle {display:grid;place-items:center;border:1px solid var(--line);width:31px;height:31px;padding:0}
 [data-theme=dark] .moon,:root:not([data-theme=dark]) .sun {display:none}
 .empty {min-height:calc(100% - 48px);display:flex;align-items:center;justify-content:center;text-align:center;flex-direction:column;padding:40px 20px 9vh}
-h1,.detail h2 {font-size:24px;letter-spacing:-.6px;font-weight:700;line-height:1.2;margin:0}
-.empty p,.subtitle {color:var(--muted);margin:6px 0 16px;font-size:13px}
+h1,.detail h2 {font-size:20px;letter-spacing:-.5px;font-weight:700;line-height:1.2;margin:0}
+.empty p,.subtitle {color:var(--muted);margin:4px 0 12px;font-size:12.5px}
 .welcome-art {width:220px;height:142px;position:relative;margin-bottom:20px;background-image:radial-gradient(circle,color-mix(in srgb,var(--accent) 24%,transparent) 1px, transparent 1.5px);background-size:12px 12px;mask-image:linear-gradient(90deg,transparent,#000 14%,#000 86%,transparent)}
 .frame {width:88px;height:101px;position:absolute;top:20px;border-radius:14px}
 .back {left:58px;transform:rotate(-16deg);background:var(--tint);border:2px solid color-mix(in srgb,var(--accent) 42%,var(--tint))}
@@ -157,9 +215,9 @@ h1,.detail h2 {font-size:24px;letter-spacing:-.6px;font-weight:700;line-height:1
 .btn-danger {color:var(--red);border-color:color-mix(in srgb,var(--red) 38%,var(--line))}
 .btn-danger:hover {background:color-mix(in srgb,var(--red) 9%,var(--panel))}
 .detail,.workflow {margin:0 auto;padding:var(--pad);max-width:100%}
-.workflow {max-width:1000px}
-.card,.form-panel,.modal-box {background:var(--panel);border:1px solid var(--line);border-radius:var(--card-radius);padding:18px;min-width:0}
-.card h3,.form-panel h3 {gap:9px;font-size:16px;margin:0 0 17px;letter-spacing:-.3px}
+.workflow {max-width:100%}
+.card,.form-panel,.modal-box {background:var(--panel);border:1px solid var(--line);border-radius:var(--card-radius);padding:14px;min-width:0}
+.card h3,.form-panel h3 {gap:8px;font-size:15px;margin:0 0 13px;letter-spacing:-.25px}
 h3 .icon {color:var(--accent)}
 .form-panel>label,.card label {display:block;font-weight:550;font-size:13px}
 .form-panel>label {margin-top:15px}
@@ -194,11 +252,11 @@ label input:not([type=radio],[type=checkbox]),label select,label textarea,label+
 .upload-page-failed {color:var(--red)}
 .upload-page-published {color:var(--green)}
 .upload-page-ready,.upload-page-submitted {color:var(--amber)}
-.modal {position:fixed;inset:0;background:var(--veil);display:grid;place-items:center;padding:16px;z-index:10}
+.modal {position:fixed;inset:0;background:var(--veil);display:grid;place-items:center;padding:16px;z-index:50}
 .modal-box {width:min(430px,100%);max-height:100%;overflow:auto}
 .modal-box h3 {margin:0}
 #confirm-text {white-space:pre-line;overflow-wrap:anywhere}
-#toast {position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;max-width:calc(100vw - 32px);overflow-wrap:anywhere;opacity:0;pointer-events:none;transition:opacity .16s;z-index:20}
+#toast {position:fixed;bottom:16px;right:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:10px 14px;max-width:calc(100vw - 32px);overflow-wrap:anywhere;opacity:0;pointer-events:none;transition:opacity .16s;z-index:60}
 #toast.show {opacity:1}
 @media(max-width:700px) {
   #app {height:auto;min-height:100dvh;flex-direction:column}
@@ -217,10 +275,10 @@ label input:not([type=radio],[type=checkbox]),label select,label textarea,label+
 .form-panel + .form-panel {margin-top:var(--gap)}
 
 .metrics {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border:1px solid var(--line);border-radius:var(--card-radius);background:var(--panel);margin-bottom:var(--gap)}
-.metrics>div {padding:clamp(10px,2vw,24px);display:grid;gap:5px}
+.metrics>div {padding:clamp(10px,1.5vw,16px);display:grid;gap:4px}
 .metrics>div+div {border-left:1px solid var(--line)}
-.metrics span,.directory small {font-size:13px;color:var(--muted)}
-.metrics strong {font-size:28px;line-height:1.2}
+.metrics span,.directory small {font-size:12px;color:var(--muted)}
+.metrics strong {font-size:23px;line-height:1.15}
 .section-head,.selection-tools,.directory-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .section-head {justify-content:space-between;margin-bottom:16px}
 .section-head h3 {margin:0}
@@ -1012,31 +1070,34 @@ label input:not([type=radio],[type=checkbox]),label select,label textarea,label+
 
 /* FB Account Creator Responsive Layout */
 #fb-creator-page.workflow {
-  max-width: 1360px;
+  max-width: 100%;
+}
+#fb-creator-page .card {
+  padding: clamp(11px, 1.5vw, 16px) !important;
 }
 .fc-layout-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
-  gap: 18px;
+  grid-template-columns: minmax(0, 1.08fr) minmax(0, 0.92fr);
+  gap: clamp(12px, 1.5vw, 18px);
   align-items: start;
   width: 100%;
 }
 .fc-col {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
   width: 100%;
 }
 .fc-proxy-row {
   display: grid;
-  grid-template-columns: 115px minmax(0, 1fr);
+  grid-template-columns: 108px minmax(0, 1fr);
   gap: 10px;
   margin-bottom: 10px;
 }
 .fc-settings-row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -1050,15 +1111,66 @@ label input:not([type=radio],[type=checkbox]),label select,label textarea,label+
   overflow-wrap: anywhere;
   word-break: break-word;
 }
-@media (max-width: 1020px) {
+#fc-live-logs {
+  max-height: clamp(220px, 38vh, 420px) !important;
+}
+#fc-report-list {
+  max-height: clamp(240px, 42vh, 460px) !important;
+}
+@media (min-width: 901px) {
+  .fc-layout-grid {
+    grid-template-columns: minmax(0, 1.04fr) minmax(0, 0.96fr);
+  }
+  .fc-col:last-child {
+    position: sticky;
+    top: 58px;
+    max-height: calc(100dvh - 74px);
+    overflow-y: auto;
+  }
+}
+@media (max-width: 900px) {
   .fc-layout-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+.fc-hover-hint {
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+  flex-shrink: 0;
+}
+.fc-hover-card .fc-hover-body {
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin-top: 0 !important;
+  pointer-events: none;
+  transition: max-height 0.22s ease, opacity 0.18s ease, margin-top 0.18s ease;
+}
+.fc-hover-card:hover .fc-hover-body,
+.fc-hover-card:focus-within .fc-hover-body,
+.fc-hover-card:has(.fc-hover-trigger:checked) .fc-hover-body,
+.fc-hover-card:has(input[id$="-mode"]:checked) .fc-hover-body {
+  max-height: 320px;
+  opacity: 1;
+  margin-top: 6px !important;
+  pointer-events: auto;
+}
+.fc-hover-card:hover .fc-hover-hint,
+.fc-hover-card:focus-within .fc-hover-hint,
+.fc-hover-card:has(.fc-hover-trigger:checked) .fc-hover-hint,
+.fc-hover-card:has(input[id$="-mode"]:checked) .fc-hover-hint {
+  transform: rotate(180deg);
+  opacity: 1;
 }
 @media (max-width: 680px) {
   .fc-proxy-row,
   .fc-settings-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar-toggle-btn {
+    display: none;
   }
 }
 
