@@ -657,7 +657,7 @@ async function dismissCookieBanner(page, log = null) {
 }
 
 const FB_SIGNUP_URL = 'https://www.facebook.com/reg/';
-const FB_LIMITED_SIGNUP_URL = 'https://limited.facebook.com/reg/?cid=103&refsrc=deprecated&soft=hjk';
+const FB_LIMITED_SIGNUP_URL = 'https://limited.facebook.com/reg/';
 const FB_FILTER_REG_URL = 'https://www.facebook.com/reg/?entry_point=login';
 
 async function locateNameInputs(page) {
@@ -998,7 +998,7 @@ async function waitForSignupForm(page, log, signupUrl = FB_SIGNUP_URL, { timeout
   return await locateNameInputs(page);
 }
 
-async function fillNameFieldHuman(page, tag, value) {
+async function fillNameFieldHuman(page, tag, value, { fastPaste = false } = {}) {
   const selector = `[data-fc-target="${tag}"]`;
   const rect = await page.evaluate(`((sel) => {
     const el = document.querySelector(sel);
@@ -1010,32 +1010,55 @@ async function fillNameFieldHuman(page, tag, value) {
 
   if (!rect) return false;
 
-  // Human-like mouse move, hover pause, click with subtle natural jitter, and typing
   const clickX = rect.x + (Math.random() * 4 - 2);
   const clickY = rect.y + (Math.random() * 3 - 1.5);
-  if (typeof page.mouseMove === 'function') {
-    await page.mouseMove(clickX, clickY);
-    await page.waitForTimeout(140 + Math.floor(Math.random() * 160));
-  }
-  await page.mouseClick(clickX, clickY);
-  await page.waitForTimeout(280 + Math.floor(Math.random() * 220));
+  if (fastPaste) {
+    await page.mouseClick(clickX, clickY);
+    await page.waitForTimeout(50);
+    await page.evaluate(`((sel) => {
+      const el = document.querySelector(sel);
+      if (el) {
+        el.focus();
+        if (document.activeElement !== el) el.click();
+        if (el.value) {
+          const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+          if (setter) setter.call(el, '');
+          else el.value = '';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+    })(${JSON.stringify(selector)})`).catch(() => {});
 
-  await page.evaluate(`((sel) => {
-    const el = document.querySelector(sel);
-    if (el) {
-      el.focus();
-      if (document.activeElement !== el) el.click();
+    if (typeof page.insertText === 'function') {
+      await page.insertText(value);
+      await page.waitForTimeout(60);
     }
-  })(${JSON.stringify(selector)})`).catch(() => {});
-
-  if (typeof page.humanType === 'function') {
-    await page.humanType(value, 75, 165);
   } else {
-    await page.keyboardType(value, 95);
-  }
-  await page.waitForTimeout(350);
+    // Human-like mouse move, hover pause, click with subtle natural jitter, and typing
+    if (typeof page.mouseMove === 'function') {
+      await page.mouseMove(clickX, clickY);
+      await page.waitForTimeout(140 + Math.floor(Math.random() * 160));
+    }
+    await page.mouseClick(clickX, clickY);
+    await page.waitForTimeout(280 + Math.floor(Math.random() * 220));
 
-  // Verify value was typed; if React blocked or missed characters, set cleanly
+    await page.evaluate(`((sel) => {
+      const el = document.querySelector(sel);
+      if (el) {
+        el.focus();
+        if (document.activeElement !== el) el.click();
+      }
+    })(${JSON.stringify(selector)})`).catch(() => {});
+
+    if (typeof page.humanType === 'function') {
+      await page.humanType(value, 75, 165);
+    } else {
+      await page.keyboardType(value, 95);
+    }
+    await page.waitForTimeout(350);
+  }
+
+  // Verify value was entered/pasted; if React blocked or missed characters, set cleanly
   const currentVal = await page.evaluate(`((sel) => {
     const el = document.querySelector(sel);
     return el ? el.value : '';
@@ -1049,7 +1072,7 @@ async function fillNameFieldHuman(page, tag, value) {
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
       if (setter) setter.call(el, val);
       else el.value = val;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste', data: val }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
     })(${JSON.stringify(selector)}, ${JSON.stringify(value)})`).catch(() => {});
   }
@@ -1328,7 +1351,7 @@ async function selectGender(page, gender = 'female') {
   const wantedLabel = isMale ? 'male' : 'female';
   const sexValue = isMale ? '2' : '1';
 
-  // 1. Direct radio / card option FIRST (handles Mobile "What's your gender?" & classic radio cleanly)
+  // 1. Direct radio / card / label option FIRST (handles limited.facebook.com, m.facebook.com & classic /reg/)
   const radioTarget = await page.evaluate(`((wanted, sexVal) => {
     const isVis = (el) => {
       if (!el || el.closest('[aria-hidden="true"], [hidden]')) return false;
@@ -1338,24 +1361,79 @@ async function selectGender(page, gender = 'female') {
       const st = getComputedStyle(el);
       return st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) !== 0;
     };
+    const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
 
-    const radio = document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
-    if (radio && isVis(radio)) {
-      radio.scrollIntoView({ block: 'center' });
-      const r = radio.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2, mode: 'classic' };
+    // Clean stale attributes
+    document.querySelectorAll('[data-fc-gender-target], [data-fc-gender-radio]').forEach(n => {
+      n.removeAttribute('data-fc-gender-target');
+      n.removeAttribute('data-fc-gender-radio');
+    });
+
+    // 1a. Match any <input type="radio"> (even if visually hidden/styled inside a <label> or row)
+    const allRadios = Array.from(document.querySelectorAll('input[type="radio"]'));
+    let matchedRadio = document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
+    if (!matchedRadio) {
+      for (const rEl of allRadios) {
+        if (rEl.closest('[aria-hidden="true"], [hidden]')) continue;
+        const val = norm(rEl.value);
+        const aria = norm(rEl.getAttribute('aria-label'));
+        const idLbl = rEl.id ? document.querySelector('label[for="' + CSS.escape(rEl.id) + '"]') : null;
+        const wrapLbl = rEl.closest('label');
+        const rowWrap = rEl.closest('[role="radio"], [role="button"], li, div');
+        const lblText = norm((idLbl || wrapLbl)?.innerText);
+        const rowText = norm(rowWrap?.innerText);
+        if (
+          val === wanted ||
+          aria === wanted ||
+          lblText === wanted ||
+          rowText === wanted
+        ) {
+          matchedRadio = rEl;
+          break;
+        }
+      }
     }
 
-    const interactive = Array.from(document.querySelectorAll('[role="radio"], label, [role="button"], button, div'));
+    if (matchedRadio) {
+      matchedRadio.setAttribute('data-fc-gender-radio', '1');
+      const idLbl = matchedRadio.id ? document.querySelector('label[for="' + CSS.escape(matchedRadio.id) + '"]') : null;
+      const clickHost = (idLbl && isVis(idLbl))
+        ? idLbl
+        : ((matchedRadio.closest('label, [role="radio"]') && isVis(matchedRadio.closest('label, [role="radio"]')))
+            ? matchedRadio.closest('label, [role="radio"]')
+            : (isVis(matchedRadio) ? matchedRadio : matchedRadio.parentElement));
+      if (clickHost && isVis(clickHost)) {
+        clickHost.setAttribute('data-fc-gender-target', '1');
+        clickHost.scrollIntoView({ block: 'center' });
+        const rr = matchedRadio.getBoundingClientRect();
+        const hr = clickHost.getBoundingClientRect();
+        const radioVis = isVis(matchedRadio);
+        return {
+          x: radioVis ? (rr.left + rr.width / 2) : (hr.left + Math.min(48, hr.width * 0.3)),
+          y: radioVis ? (rr.top + rr.height / 2) : (hr.top + hr.height / 2),
+          altX: hr.right > 40 ? (hr.right - 26) : (hr.left + hr.width / 2),
+          altY: hr.top + hr.height / 2,
+          hasRadio: true
+        };
+      }
+    }
+
+    // 1b. Pure ARIA [role="radio"] / Bloks / MBasic row without <input type="radio">
+    const interactive = Array.from(document.querySelectorAll('[role="radio"], label, [role="button"], button, div, span'));
     const hits = [];
     for (const el of interactive) {
       if (!isVis(el)) continue;
       const r = el.getBoundingClientRect();
-      if (r.height < 22 || r.height > 110 || r.width < 45) continue;
-      const txt = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      if (r.height < 20 || r.height > 105 || r.width < 36) continue;
+      const txt = norm(el.innerText || el.getAttribute('aria-label'));
       if (txt === wanted) {
         const isRole = el.matches('[role="radio"], label, [role="button"], button') || !!el.querySelector('input[type="radio"], [role="radio"]');
-        hits.push({ el, isRole, area: r.width * r.height });
+        // Check if sibling/parent wrapper forms the whole gender row (text + radio circle)
+        const parentRow = el.closest('[role="radio"], label') || el.parentElement;
+        const pr = parentRow && isVis(parentRow) ? parentRow.getBoundingClientRect() : null;
+        const rowTarget = (pr && pr.height >= 24 && pr.height <= 105 && norm(parentRow.innerText) === wanted) ? parentRow : el;
+        const tr = rowTarget.getBoundingClientRect();
+        hits.push({ el: rowTarget, isRole: isRole || rowTarget.matches('[role="radio"], label'), area: tr.width * tr.height });
       }
     }
     if (!hits.length) return null;
@@ -1367,42 +1445,97 @@ async function selectGender(page, gender = 'female') {
     chosen.setAttribute('data-fc-gender-target', '1');
     chosen.scrollIntoView({ block: 'center' });
     const r = chosen.getBoundingClientRect();
-    const clickX = r.width > 180 ? (r.left + Math.min(r.width * 0.65, r.width - 28)) : (r.left + r.width / 2);
-    return { x: clickX, y: r.top + r.height / 2, mode: 'row' };
+    return {
+      x: r.left + Math.min(54, r.width * 0.35),
+      y: r.top + r.height / 2,
+      altX: r.width > 120 ? (r.right - 26) : (r.left + r.width / 2),
+      altY: r.top + r.height / 2,
+      hasRadio: false
+    };
   })(${JSON.stringify(wantedLabel)}, ${JSON.stringify(sexValue)})`).catch(() => null);
 
   if (radioTarget) {
-    if (typeof page.mouseMove === 'function') await page.mouseMove(radioTarget.x, radioTarget.y);
-    await page.waitForTimeout(120);
-    await page.mouseClick(radioTarget.x, radioTarget.y);
-    await page.waitForTimeout(300);
-
-    // Ensure React/Bloks registered the selection on mobile cards
-    const isChecked = await page.evaluate(`((sexVal) => {
+    const checkSelection = async () => page.evaluate(`((wanted, sexVal) => {
+      const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       const target = document.querySelector('[data-fc-gender-target="1"]');
-      const radioInp = target?.querySelector('input[type="radio"]') || document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
-      if (radioInp && radioInp.checked) return true;
-      if (target && (target.getAttribute('aria-checked') === 'true' || target.querySelector('[aria-checked="true"]'))) return true;
-      if (target) {
-        const clickEl = radioInp || target.querySelector('[role="radio"]') || target;
-        clickEl.click();
+      const radioInp =
+        document.querySelector('[data-fc-gender-radio="1"]') ||
+        target?.querySelector('input[type="radio"]') ||
+        document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
+      if (radioInp) {
+        return { verified: !!radioInp.checked, hasControl: true };
       }
-      const nextDisabled = Array.from(document.querySelectorAll('[role="button"], button')).some(b => {
-        const t = (b.innerText || b.getAttribute('aria-label') || '').trim().toLowerCase();
-        return (t === 'next' || t === 'continue') && (b.disabled || b.getAttribute('aria-disabled') === 'true');
+      if (target && (target.getAttribute('aria-checked') === 'true' || target.querySelector('[aria-checked="true"]'))) {
+        return { verified: true, hasControl: true };
+      }
+      const anyCheckedAria = Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]')).some(el => {
+        return norm(el.innerText || el.getAttribute('aria-label')).includes(wanted);
       });
-      return !nextDisabled;
-    })(${JSON.stringify(sexValue)})`).catch(() => true);
+      if (anyCheckedAria) return { verified: true, hasControl: true };
+      const hasAnyRadio = document.querySelectorAll('input[type="radio"], [role="radio"]').length > 0;
+      return { verified: false, hasControl: hasAnyRadio };
+    })(${JSON.stringify(wantedLabel)}, ${JSON.stringify(sexValue)})`).catch(() => ({ verified: false, hasControl: false }));
+
+    if (typeof page.mouseMove === 'function') await page.mouseMove(radioTarget.x, radioTarget.y);
+    await page.waitForTimeout(80);
+    await page.mouseClick(radioTarget.x, radioTarget.y);
+    await page.waitForTimeout(220);
+
+    let selState = await checkSelection();
+
+    // Retry with touchTap / right-side radio circle / native radio event if first click wasn't registered
+    if (!selState.verified) {
+      if (typeof page.touchTap === 'function') {
+        await page.touchTap(radioTarget.altX, radioTarget.altY).catch(() => {});
+        await page.waitForTimeout(160);
+      }
+      selState = await checkSelection();
+    }
+
+    if (!selState.verified) {
+      await page.mouseClick(radioTarget.altX, radioTarget.altY).catch(() => {});
+      await page.waitForTimeout(160);
+      selState = await checkSelection();
+    }
+
+    if (!selState.verified) {
+      await page.evaluate(`((sexVal) => {
+        const target = document.querySelector('[data-fc-gender-target="1"]');
+        const radioInp =
+          document.querySelector('[data-fc-gender-radio="1"]') ||
+          target?.querySelector('input[type="radio"]') ||
+          document.querySelector('input[type="radio"][name="sex"][value="' + sexVal + '"]');
+        if (radioInp) {
+          radioInp.focus();
+          radioInp.click();
+          if (!radioInp.checked) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'checked')?.set;
+            if (setter) setter.call(radioInp, true);
+            else radioInp.checked = true;
+            radioInp.dispatchEvent(new Event('input', { bubbles: true }));
+            radioInp.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        } else if (target) {
+          const clickEl = target.querySelector('[role="radio"], [role="button"], button, label') || target;
+          clickEl.click();
+        }
+      })(${JSON.stringify(sexValue)})`).catch(() => {});
+      await page.waitForTimeout(180);
+      selState = await checkSelection();
+    }
 
     await page.evaluate(`(() => {
-      const target = document.querySelector('[data-fc-gender-target="1"]');
-      if (target) target.removeAttribute('data-fc-gender-target');
+      document.querySelectorAll('[data-fc-gender-target], [data-fc-gender-radio]').forEach(n => {
+        n.removeAttribute('data-fc-gender-target');
+        n.removeAttribute('data-fc-gender-radio');
+      });
     })()`).catch(() => {});
 
-    if (isChecked) {
-      await page.waitForTimeout(250);
+    if (selState.verified || !selState.hasControl) {
+      await page.waitForTimeout(180);
       return true;
     }
+    return false;
   }
 
   // 2. Desktop Meta Account dropdown ("Select your gender")
@@ -3361,7 +3494,7 @@ async function waitIfPaused(job, extraSignal = null) {
 function attachPauseGateToPage(page, job, extraSignal = null) {
   if (!page || !job || page._pauseGateAttached) return page;
   page._pauseGateAttached = true;
-  const methods = ['waitForTimeout', 'evaluate', 'mouseClick', 'mouseMove', 'touchTap', 'humanType', 'keyboardType', 'keyboardPress', 'goto', 'reload'];
+  const methods = ['waitForTimeout', 'evaluate', 'mouseClick', 'mouseMove', 'touchTap', 'insertText', 'humanType', 'keyboardType', 'keyboardPress', 'goto', 'reload'];
   for (const m of methods) {
     if (typeof page[m] !== 'function') continue;
     const orig = page[m].bind(page);
@@ -3580,8 +3713,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
     const warmSites = ['https://en.wikipedia.org/wiki/Main_Page', 'https://www.google.com/', 'https://www.bing.com/'];
     const warmSite = warmSites[Math.floor(Math.random() * warmSites.length)];
-    const initialUrl = (limitedMode && autoFill !== false)
-      ? 'https://m.facebook.com/'
+    const initialUrl = limitedMode
+      ? targetSignupUrl
       : (warmupFirst !== false ? warmSite : targetSignupUrl);
     log(tileBounds
       ? `Launching Chrome browser window [Slot ${slotIndex + 1}/${parallelSlots}: ${tileBounds.width}x${tileBounds.height} @ ${tileBounds.x},${tileBounds.y}]...`
@@ -3639,22 +3772,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     if (limitedMode && autoFill !== false) {
-      log('🌐 Visiting m.facebook.com → switching to https://limited.facebook.com/...');
-      await page.waitForTimeout(1000 + Math.floor(Math.random() * 500));
+      log(`🌐 Opening Limited Mobile signup directly: ${targetSignupUrl}`);
+      await page.waitForTimeout(350);
       await dismissCookieBanner(page);
-      await page.goto('https://limited.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-      await page.waitForTimeout(900);
-      await dismissCookieBanner(page);
-      const createBtn = await clickButtonByTexts(page, ['create new account', 'create a new account', 'create account'], ['create new account']);
-      if (createBtn) {
-        log(`Clicked "${createBtn}" on limited.facebook.com...`);
-        await page.waitForTimeout(1200);
-      }
-      const alreadyForm = await locateNameInputs(page);
-      if (!alreadyForm || !alreadyForm.found) {
-        log(`Opening Limited Mobile signup page: ${targetSignupUrl}`);
+      const curLimUrl = await page.evaluate(() => location.href).catch(() => '');
+      if (!/limited\.facebook\.com\/reg/i.test(curLimUrl)) {
         await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
-        await page.waitForTimeout(600);
+        await page.waitForTimeout(400);
+        await dismissCookieBanner(page);
       }
     } else if (warmupFirst !== false) {
       log(`Pre-warming browser cookies & history (${warmSite.replace(/^https?:\/\//, '').split('/')[0]})...`);
@@ -3816,12 +3941,11 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         throw new Error('Could not find First name / Last name fields on signup page.');
       }
 
-      // 6. Human-like Typing of Random Name (starts cleanly once fields appear, matching original Guest flow)
-      log(`Human-typing ${targetGender} name: "${firstName} ${lastName}"...`);
-      await page.waitForTimeout(350 + Math.floor(Math.random() * 250));
-      const fnOk = await fillNameFieldHuman(page, 'first', firstName);
-      await page.waitForTimeout(300 + Math.floor(Math.random() * 250));
-      const lnOk = await fillNameFieldHuman(page, 'last', lastName);
+      // 6. Fast-paste Name
+      log(`Fast-pasting ${targetGender} name: "${firstName} ${lastName}"...`);
+      const fnOk = await fillNameFieldHuman(page, 'first', firstName, { fastPaste: true });
+      await page.waitForTimeout(80);
+      const lnOk = await fillNameFieldHuman(page, 'last', lastName, { fastPaste: true });
       if (!fnOk || !lnOk) {
         throw new Error('Signup form opened, but could not fill name fields cleanly.');
       }
@@ -3832,6 +3956,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let phoneDone = !cleanPhone;
       let passDone = !cleanPassword;
       let phoneRetries = 0;
+      let genderRetries = 0;
       phoneOk = false;
       passOk = false;
       let retryAfterFeatureLimit = false;
@@ -3880,6 +4005,23 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           }
         }
 
+        // If Facebook stayed on "What's your gender?" (e.g. "Please select your gender"), retry selecting cleanly.
+        if (genderDone && ctrl.hasGender && genderRetries < 3) {
+          const genderStillUnselected = await page.evaluate(`(() => {
+            const lower = (document.body?.innerText || '').toLowerCase();
+            if (lower.includes('please select your gender')) return true;
+            const anyChecked = Array.from(document.querySelectorAll('input[type="radio"]')).some(r => r.checked) ||
+              Array.from(document.querySelectorAll('[role="radio"][aria-checked="true"]')).length > 0;
+            const hasGenderPrompt = lower.includes("what's your gender");
+            return hasGenderPrompt && !anyChecked;
+          })()`).catch(() => false);
+          if (genderStillUnselected) {
+            log('🔁 Gender screen active / unselected ("Please select your gender") — re-selecting gender...');
+            genderDone = false;
+            genderRetries++;
+          }
+        }
+
         if (!birthdayDone && ctrl.hasBirthday) {
           log(`Selecting Birthday: ${birthday.monthName} ${birthday.day}, ${birthday.year}...`);
           await page.waitForTimeout(550 + Math.floor(Math.random() * 450));
@@ -3889,15 +4031,19 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         if (!genderDone && ctrl.hasGender) {
-          await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
-          const genderOk = await selectGender(page, targetGender);
-          log(`Gender (${targetGender === 'male' ? 'Male' : 'Female'}) → ${genderOk ? 'OK' : 'Manual'}`);
-          genderDone = true;
+          await page.waitForTimeout(250);
+          let genderOk = await selectGender(page, targetGender);
+          if (!genderOk) {
+            await page.waitForTimeout(250);
+            genderOk = await selectGender(page, targetGender);
+          }
+          log(`Gender (${targetGender === 'male' ? 'Male' : 'Female'}) → ${genderOk ? 'OK' : 'Retry on Next'}`);
+          genderDone = !!genderOk;
         }
 
         let phoneTypedThisStep = false;
         if (!phoneDone && (ctrl.hasPhone || (!ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPassword && wizardStep > 0))) {
-          await page.waitForTimeout(550 + Math.floor(Math.random() * 450));
+          await page.waitForTimeout(120);
           const switchToMobileFirst = await clickButtonByTexts(page, [
             'sign up with mobile number', 'use mobile number', 'sign up with phone', 'sign up with phone number',
             'use your mobile number', 'use phone number', 'use mobile', 'use phone', 'mobile number instead'
@@ -3946,8 +4092,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             })()`).catch(() => ({ found: false }));
           }
           if (phoneLoc && phoneLoc.found) {
-            log(`Human-typing phone: "${cleanPhone}"...`);
-            phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone);
+            log(`Fast-pasting phone: "${cleanPhone}"...`);
+            phoneOk = await fillNameFieldHuman(page, 'phone', cleanPhone, { fastPaste: true });
             log(`Phone → ${phoneOk ? 'OK' : 'Field not found'}`);
             if (phoneOk) {
               phoneDone = true;
@@ -3957,8 +4103,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         if (!passDone && ctrl.hasPassword) {
-          await page.waitForTimeout(550 + Math.floor(Math.random() * 400));
-          log(randomPassword ? 'Human-typing unique random password...' : 'Human-typing configured password...');
+          await page.waitForTimeout(100);
+          log(randomPassword ? 'Fast-pasting unique random password...' : 'Fast-pasting configured password...');
           const passLoc = await locateInputByMeta(page, {
             tag: 'password',
             preferredSelectors: ['input[name="reg_passwd__"]', 'input[type="password"]'],
@@ -3967,7 +4113,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             allowPassword: true
           });
           if (passLoc && passLoc.found) {
-            passOk = await fillNameFieldHuman(page, 'password', cleanPassword);
+            passOk = await fillNameFieldHuman(page, 'password', cleanPassword, { fastPaste: true });
           }
           log(`Password → ${passOk ? 'OK' : 'Field not found'}`);
           if (passOk) passDone = true;

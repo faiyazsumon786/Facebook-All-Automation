@@ -186,29 +186,29 @@ async function clickOverlayActionTarget(page, { exactTexts = ['not now'], partia
 }
 
 async function dismissSaveDeviceWithNotNow(page, log) {
-  if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "OK"...');
+  if (typeof log === 'function') log('👆 Save-device ("Log in with one tap") prompt detected — clicking "Not Now"...');
   let dismissed = false;
   for (let attempt = 0; attempt < 6; attempt++) {
-    let usedLabel = 'OK';
+    let usedLabel = 'Not Now';
     let targetInfo = await clickOverlayActionTarget(page, {
-      exactTexts: ['ok', 'save', 'save info', 'yes'],
-      partialTexts: ['save info'],
-      hrefToken: 'save-device/save',
+      exactTexts: ['not now', 'skip', 'cancel', 'no thanks'],
+      partialTexts: ['not now'],
+      hrefToken: 'save-device/cancel',
       minWidth: 30,
       maxTextLen: 20,
       submitForm: attempt >= 1,
-      attrName: 'data-fc-saveok'
+      attrName: 'data-fc-notnow'
     });
     if (!targetInfo) {
-      usedLabel = 'Not Now';
+      usedLabel = 'OK';
       targetInfo = await clickOverlayActionTarget(page, {
-        exactTexts: ['not now'],
-        partialTexts: ['not now'],
-        hrefToken: 'save-device/cancel',
+        exactTexts: ['ok', 'save', 'save info', 'yes'],
+        partialTexts: ['save info'],
+        hrefToken: 'save-device/save',
         minWidth: 30,
         maxTextLen: 20,
         submitForm: attempt >= 1,
-        attrName: 'data-fc-notnow'
+        attrName: 'data-fc-saveok'
       });
     }
     if (attempt === 0 && targetInfo && typeof log === 'function') {

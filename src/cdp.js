@@ -362,6 +362,12 @@ class Page {
     }
   }
 
+  async insertText(text) {
+    await this.session.send('Input.insertText', {
+      text: String(text == null ? '' : text)
+    }).catch(() => {});
+  }
+
   async keyboardPress(key) {
     const holdMs = 28 + Math.floor(Math.random() * 35);
     if (key === 'Enter') {
