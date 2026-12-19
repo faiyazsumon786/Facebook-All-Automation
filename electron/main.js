@@ -81,6 +81,7 @@ let mainWindow = null;
 let floatingWindow = null;
 let floatingBoundsPos = null;
 let serverHandle = null;
+const LICENSE_OPTIONAL = true;
 let licenseVerified = false;
 let lastLicenseError = '';
 let licenseHeartbeatTimer = null;
@@ -411,10 +412,28 @@ ipcMain.handle('keyauth-status', (event) => {
   }
   return {
     verified: licenseVerified,
+    optional: LICENSE_OPTIONAL,
     hwid: getHwid(),
     error: lastLicenseError,
     session: getSessionInfo()
   };
+});
+
+ipcMain.handle('keyauth-skip', async (event) => {
+  if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) {
+    throw new Error('Untrusted request');
+  }
+  if (!LICENSE_OPTIONAL) {
+    return { ok: false, message: 'License key activation is currently required.' };
+  }
+  licenseVerified = true;
+  lastLicenseError = '';
+  stopHeartbeat();
+  if (!serverHandle) {
+    await boot();
+  }
+  loadMainApp();
+  return { ok: true, optional: true };
 });
 
 ipcMain.handle('keyauth-activate', async (event, rawKey) => {

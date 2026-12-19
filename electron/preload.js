@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('fsApp', {
   keyauth: {
     status: () => ipcRenderer.invoke('keyauth-status'),
     activate: key => ipcRenderer.invoke('keyauth-activate', key),
+    skip: () => ipcRenderer.invoke('keyauth-skip'),
     deactivate: () => ipcRenderer.invoke('keyauth-deactivate')
   }
 });

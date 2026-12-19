@@ -130,6 +130,26 @@
   .btn-primary:hover:not(:disabled) { opacity: 0.94; }
   .btn-primary:active:not(:disabled) { transform: scale(0.99); }
   .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
+  .btn-secondary {
+    width: 100%;
+    margin-top: 10px;
+    padding: 10px 16px;
+    border-radius: 10px;
+    border: 1px solid rgba(16, 185, 129, 0.38);
+    background: rgba(16, 185, 129, 0.14);
+    color: #a7f3d0;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.1s;
+    display: none;
+  }
+  .btn-secondary:hover:not(:disabled) {
+    background: rgba(16, 185, 129, 0.24);
+    border-color: rgba(52, 211, 153, 0.6);
+    color: #fff;
+  }
+  .btn-secondary:disabled { opacity: 0.6; cursor: not-allowed; }
   .status {
     margin-top: 14px;
     padding: 10px 12px;
@@ -200,14 +220,15 @@
         <div class="logo-box"><img src="app-icon.png" alt="Logo"></div>
         <div>
           <h1>License Activation</h1>
-          <div class="sub">Enter your KeyAuth key to unlock this PC (HWID Locked)</div>
+          <div class="sub" id="license-sub">Enter your KeyAuth key to unlock this PC (HWID Locked)</div>
         </div>
       </div>
 
       <form id="license-form">
-        <label for="license-key">License Key</label>
+        <label for="license-key">License Key <span id="optional-tag" style="display:none;color:#6ee7b7;font-weight:500;">(Optional)</span></label>
         <input type="text" id="license-key" placeholder="Enter your license key..." autocomplete="off" autofocus>
         <button type="submit" id="btn-activate" class="btn-primary">🔑 Activate &amp; Launch App</button>
+        <button type="button" id="btn-skip-license" class="btn-secondary">🚀 Continue Without Key (Optional)</button>
       </form>
 
       <div id="status-msg" class="status"></div>
@@ -223,6 +244,9 @@
 <script>
   const keyInput = document.getElementById('license-key');
   const btnActivate = document.getElementById('btn-activate');
+  const btnSkip = document.getElementById('btn-skip-license');
+  const optionalTag = document.getElementById('optional-tag');
+  const licenseSub = document.getElementById('license-sub');
   const statusEl = document.getElementById('status-msg');
   const hwidEl = document.getElementById('hwid-text');
   const copyBtn = document.getElementById('btn-copy-hwid');
@@ -241,16 +265,51 @@
   }
 
   let currentHwid = '';
+  let licenseOptional = false;
   (async () => {
     try {
       const info = await window.fsApp.keyauth.status();
       currentHwid = info?.hwid || '';
+      licenseOptional = !!info?.optional;
       hwidEl.textContent = currentHwid || 'Unknown';
+      if (licenseOptional) {
+        if (optionalTag) optionalTag.style.display = 'inline';
+        if (btnSkip) btnSkip.style.display = 'block';
+        if (licenseSub) licenseSub.textContent = 'License key is currently optional — launch directly or enter a key if you have one.';
+        if (keyInput) keyInput.placeholder = 'Optional — leave empty or enter your license key...';
+      }
       if (info?.error) showStatus(info.error, false);
     } catch (e) {
       hwidEl.textContent = 'Unavailable';
     }
   })();
+
+  async function continueWithoutKey() {
+    btnSkip.disabled = true;
+    btnActivate.disabled = true;
+    btnSkip.textContent = '⏳ Launching App...';
+    showStatus('');
+    try {
+      const res = await window.fsApp.keyauth.skip();
+      if (res && res.ok) {
+        showStatus('✅ Launching Fb Creator Tools...', true);
+      } else {
+        showStatus(res?.message || 'Could not skip license.', false);
+        btnSkip.disabled = false;
+        btnActivate.disabled = false;
+        btnSkip.textContent = '🚀 Continue Without Key (Optional)';
+      }
+    } catch (err) {
+      showStatus(err?.message || 'Could not launch app.', false);
+      btnSkip.disabled = false;
+      btnActivate.disabled = false;
+      btnSkip.textContent = '🚀 Continue Without Key (Optional)';
+    }
+  }
+
+  if (btnSkip) {
+    btnSkip.onclick = continueWithoutKey;
+  }
 
   copyBtn.onclick = async () => {
     if (!currentHwid) return;
@@ -265,6 +324,9 @@
     e.preventDefault();
     const key = keyInput.value.trim();
     if (!key) {
+      if (licenseOptional && typeof window.fsApp?.keyauth?.skip === 'function') {
+        return continueWithoutKey();
+      }
       showStatus('Please enter your license key first.', false);
       keyInput.focus();
       return;

@@ -752,7 +752,9 @@ function isTemporaryIpBlockText(lower = '') {
   return (
     t.includes('temporarily blocked') ||
     t.includes('misusing this feature') ||
-    t.includes('going too fast')
+    t.includes('going too fast') ||
+    t.includes('significantly slow down') ||
+    t.includes('engaging in behaviour that may be considered annoying')
   );
 }
 
@@ -1949,7 +1951,9 @@ async function waitAndFillOtp(page, job, log) {
       const isIpBlockNotice = !isCaptcha && (
         lower.includes('temporarily blocked') ||
         lower.includes('misusing this feature') ||
-        lower.includes('going too fast')
+        lower.includes('going too fast') ||
+        lower.includes('significantly slow down') ||
+        lower.includes('engaging in behaviour that may be considered annoying')
       );
       const isFeatureLimit = !isCaptcha && (
         isIpBlockNotice ||
@@ -3941,13 +3945,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         throw new Error('Could not find First name / Last name fields on signup page.');
       }
 
-      // 6. Fast-paste Name
+      // 6. Fast-paste Name (plus natural pause before Next in Limited Mode so FB doesn't trigger speed block)
       log(`Fast-pasting ${targetGender} name: "${firstName} ${lastName}"...`);
       const fnOk = await fillNameFieldHuman(page, 'first', firstName, { fastPaste: true });
-      await page.waitForTimeout(80);
+      await page.waitForTimeout(limitedMode ? 220 : 80);
       const lnOk = await fillNameFieldHuman(page, 'last', lastName, { fastPaste: true });
       if (!fnOk || !lnOk) {
         throw new Error('Signup form opened, but could not fill name fields cleanly.');
+      }
+      if (limitedMode) {
+        await page.waitForTimeout(450 + Math.floor(Math.random() * 250));
       }
 
       // 7-10. Birthday, Gender (Female), Mobile Number & Password — order-independent for Desktop AND Mobile/Limited wizards
@@ -4192,13 +4199,16 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         let nextBtn = null;
+        if (limitedMode && wizardStep > 0) {
+          await page.waitForTimeout(350 + Math.floor(Math.random() * 250));
+        }
         const maxNextTries = wizardStep === 0 ? 25 : 7;
         for (let t = 0; t < maxNextTries && !nextBtn; t++) {
           if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
           if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
           nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
           if (!nextBtn) {
-            if (wizardStep === 0 && t > 0 && t % 4 === 0) {
+            if (t === 0 || t % 3 === 0) {
               const flWait = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
               if (flWait !== 'none') {
                 const isIpHit = flWait === 'ip_blocked';
@@ -4261,6 +4271,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       let hitFeatureLimitDuringSignup = false;
       let hitRateLimitDuringSignup = false;
       if (phoneOk && passOk) {
+        const flBeforeSubmit = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
+        if (flBeforeSubmit !== 'none') {
+          const isIpHit = flBeforeSubmit === 'ip_blocked';
+          const resOutcome = await triggerFatalOrFreshRetry(
+            'Signup Form',
+            isIpHit
+              ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+              : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared before Submit.',
+            { allowRetryRateLimit: true, isIpBlock: isIpHit }
+          );
+          return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+        }
         await page.waitForTimeout(900 + Math.floor(Math.random() * 650));
         log('Clicking Submit / Sign Up button...');
         const submitBtn = await clickButtonByTexts(page, ['submit', 'sign up', 'create account', 'next', 'continue'], ['sign up', 'create account', 'submit']);
@@ -4333,6 +4355,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
         } else {
+          const flNoSubmit = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
+          if (flNoSubmit !== 'none') {
+            const isIpHit = flNoSubmit === 'ip_blocked';
+            const resOutcome = await triggerFatalOrFreshRetry(
+              'Signup Form',
+              isIpHit
+                ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+                : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared instead of Submit.',
+              { allowRetryRateLimit: true, isIpBlock: isIpHit }
+            );
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+          }
           item.failStage = 'Signup Form';
           item.failReason = 'Could not find Submit / Sign Up button on signup page.';
           log('⚠️ Could not find Submit button automatically.');
@@ -4340,9 +4374,39 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             const resOutcome = await triggerFatalOrFreshRetry(item.failStage, item.failReason, { allowRetryRateLimit: true, countDirectThrottle: false });
             return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
           }
+          if (cleanPhone) {
+            await handleFatalFailureAndClose({
+              item,
+              job,
+              cleanPhone,
+              finalName,
+              uid: '',
+              stage: item.failStage,
+              reason: item.failReason,
+              page,
+              connection,
+              log
+            });
+            page = null;
+            connection = null;
+            reportEntrySaved = true;
+            return;
+          }
         }
       } else {
         if ((!phoneOk && cleanPhone) || (!passOk && cleanPassword)) {
+          const flStalled = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
+          if (flStalled !== 'none') {
+            const isIpHit = flStalled === 'ip_blocked';
+            const resOutcome = await triggerFatalOrFreshRetry(
+              'Signup Form',
+              isIpHit
+                ? 'You\'re Temporarily Blocked ("It looks like you were misusing this feature by going too fast.").'
+                : 'Facebook rate limit ("We limit how often you can post, comment or do other things...") appeared during signup steps.',
+              { allowRetryRateLimit: true, isIpBlock: isIpHit }
+            );
+            return (resOutcome === 'fresh_retry_rate_limit' || resOutcome === 'auto_pause_requeue') ? resOutcome : undefined;
+          }
           item.failStage = 'Signup Form';
           item.failReason = !phoneOk
             ? 'Phone number input field was not found on signup form.'
