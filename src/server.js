@@ -52,7 +52,8 @@ const {
   parseProxyInput,
   cleanupUncreatedCreatorProfiles,
   cleanupExpiredCreatorProfiles,
-  startAutoDelete24hLoop
+  startAutoDelete24hLoop,
+  enqueueBackgroundDataDelete
 } = require('./fb-creator');
 const {
   GOOGLE_APPS_SCRIPT_CODE,
@@ -71,7 +72,8 @@ const {
   startAutoSheetSyncLoop,
   loadLocalAccounts,
   loadCreatorReports,
-  clearCreatorReports
+  clearCreatorReports,
+  fetchWithout2faPendingPages
 } = require('./sheet-sync');
 const { inspectPicFolder } = require('./profile-pic');
 const { buildAccountsXlsxBuffer, buildCreatorReportsXlsxBuffer } = require('./xlsx-export');
@@ -712,24 +714,52 @@ async function handleApi(req, res, url) {
     }
 
     // 5. Bulk Facebook Page Creator
+    if (url.pathname === '/api/pages/without2fa-pending' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const targetUrl = String(body.sheetUrl || loadSheetUrl() || '').trim();
+        const resData = await fetchWithout2faPendingPages(targetUrl);
+        return send(res, 200, { ok: true, tab: resData.tab, count: resData.rows.length, rows: resData.rows.slice(0, 200) });
+      } catch (err) {
+        return send(res, 400, { ok: false, error: err.message });
+      }
+    }
+
     if (url.pathname === '/api/pages/create' && req.method === 'POST') {
       try {
         const body = await readBody(req);
-        if (!Array.isArray(body.profiles) || !body.profiles.length) {
+        const sourceMode = body.sourceMode === 'sheet_without_2fa' ? 'sheet_without_2fa' : 'profiles';
+        const sheetUrl = String(body.sheetUrl || loadSheetUrl() || '').trim();
+        if (sourceMode === 'profiles' && (!Array.isArray(body.profiles) || !body.profiles.length)) {
           return send(res, 400, { error: 'Please select at least one profile.' });
+        }
+        if (sourceMode === 'sheet_without_2fa' && (!sheetUrl || !/^https?:\/\//i.test(sheetUrl))) {
+          return send(res, 400, { error: 'Please enter your Live Google Sheet Web App URL first.' });
         }
         if (!Array.isArray(body.pageNames) || !body.pageNames.length) {
           return send(res, 400, { error: 'Please enter at least one Page Name.' });
         }
+        const proxyString = String(body.proxyString || '').trim();
+        const proxyScheme = String(body.proxyScheme || 'http').trim() || 'http';
+        if (proxyString) {
+          parseProxyInput(proxyString, proxyScheme);
+        }
         const jobId = startPageCreationJob({
-          profiles: body.profiles,
+          sourceMode,
+          sheetUrl,
+          profiles: Array.isArray(body.profiles) ? body.profiles : [],
           pageNames: body.pageNames,
           category: body.category || 'Digital creator',
           bio: body.bio || '',
           delaySec: Number(body.delaySec) || 20,
           mode: body.mode || 'failover',
           maxPerProfile: Number(body.maxPerProfile) || 1,
-          autoRetryNext: body.autoRetryNext !== false
+          autoRetryNext: body.autoRetryNext !== false,
+          parallel: Math.min(8, Math.max(1, Math.floor(Number(body.parallel) || 1))),
+          screenBounds: body.screenBounds || null,
+          proxyString,
+          proxyScheme,
+          autoStickySession: body.autoStickySession !== false
         });
         return send(res, 200, { ok: true, jobId });
       } catch (err) {
@@ -915,6 +945,8 @@ async function handleApi(req, res, url) {
           platform: body.platform || 'Windows',
           browserProfileMode: body.browserProfileMode === 'fresh' ? 'fresh' : 'guest',
           pauseAfterOtp: body.pauseAfterOtp === true,
+          loginConfirmMode: body.loginConfirmMode === true,
+          loginPassword: String(body.loginPassword || ''),
           limitedMode: body.limitedMode === true,
           limitedResendOtp: body.limitedResendOtp === true,
           mumuMode: body.mumuMode === true,
@@ -1241,9 +1273,7 @@ async function handleApi(req, res, url) {
           forgetUidCheck(name);
         }
         const dataDir = path.join(storageRoot, 'data', name);
-        if (fs.existsSync(dataDir)) {
-          try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch (e) {}
-        }
+        enqueueBackgroundDataDelete(dataDir);
       }
       return send(res, 200, { ok: true, deleted, skipped });
     }
@@ -1333,7 +1363,7 @@ async function handleApi(req, res, url) {
         if (fs.existsSync(file)) fs.unlinkSync(file);
         forgetUidCheck(name);
         const dataDir = path.join(storageRoot, 'data', name);
-        if (fs.existsSync(dataDir)) fs.rmSync(dataDir, { recursive: true, force: true });
+        enqueueBackgroundDataDelete(dataDir);
         return send(res, 200, { ok: true, name });
       }
       if (req.method === 'GET') {
@@ -1393,7 +1423,7 @@ async function resetAppState() {
   await stopAll().catch(() => {});
   let cleanedProfiles = 0;
   try {
-    const removed = cleanupUncreatedCreatorProfiles();
+    const removed = cleanupUncreatedCreatorProfiles({ force: true });
     cleanedProfiles = Array.isArray(removed) ? removed.length : 0;
   } catch {}
   return { fbCancelled, pageCancelled, uploadCancelled, cleanedProfiles };
@@ -1402,12 +1432,6 @@ async function resetAppState() {
 function startServer(port = PORT) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(PROFILES_DIR, { recursive: true });
-    try {
-      const cleaned = cleanupUncreatedCreatorProfiles();
-      if (cleaned.length) {
-        console.log(`[Startup] Cleaned ${cleaned.length} uncreated fb-create profile(s): ${cleaned.join(', ')}`);
-      }
-    } catch {}
     const server = http.createServer((req, res) => {
       const authority = `127.0.0.1:${server.address().port}`;
       if (req.headers.host !== authority && req.headers.host !== `localhost:${server.address().port}`) return send(res, 403, { error: 'Invalid host' });
@@ -1434,6 +1458,14 @@ function startServer(port = PORT) {
       console.log(`API server running at http://127.0.0.1:${actualPort}`);
       startAutoSheetSyncLoop(20000);
       startAutoDelete24hLoop(10 * 60 * 1000);
+      setTimeout(() => {
+        try {
+          const cleaned = cleanupUncreatedCreatorProfiles({ force: true });
+          if (cleaned.length) {
+            console.log(`[Startup] Queued cleanup for ${cleaned.length} uncreated fb-create profile(s).`);
+          }
+        } catch {}
+      }, 3500).unref?.();
       resolve({ server, port: actualPort });
     });
   });

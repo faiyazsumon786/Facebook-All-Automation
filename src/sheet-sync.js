@@ -114,6 +114,52 @@ const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
         .createTextOutput(JSON.stringify({ ok: false, error: "Script is not bound to a Google Sheet! Open your Sheet -> Extensions -> Apps Script." }))
         .setMimeType(ContentService.MimeType.JSON);
     }
+    var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action).toLowerCase() : "";
+    if (action === "list_no_page") {
+      var no2faTab = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
+      if (!no2faTab || no2faTab.getLastRow() < 2) {
+        return ContentService
+          .createTextOutput(JSON.stringify({ ok: true, tab: no2faTab ? no2faTab.getName() : "Without 2FA", rows: [] }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var hdr = getHeaderMap_(no2faTab);
+      var lastRow = no2faTab.getLastRow();
+      var totalCols = Math.max(hdr.count || 0, no2faTab.getLastColumn(), 7);
+      var values = no2faTab.getRange(2, 1, lastRow - 1, totalCols).getValues();
+      var numIdx = (hdr.map.number || 1) - 1;
+      var uidIdx = (hdr.map.uid || 2) - 1;
+      var passIdx = (hdr.map.pass || 3) - 1;
+      var ckIdx = (hdr.map.cookies || 4) - 1;
+      var profIdx = (hdr.map.profile || 5) - 1;
+      var dtIdx = (hdr.map.createdat || 6) - 1;
+      var pageIdx = (hdr.map.page || 7) - 1;
+      var pending = [];
+      for (var i = 0; i < values.length; i++) {
+        var row = values[i];
+        var num = String(row[numIdx] || "").trim();
+        var uid = String(row[uidIdx] || "").trim();
+        var pass = String(row[passIdx] || "").trim();
+        var cookies = String(row[ckIdx] || "").trim();
+        var prof = String(row[profIdx] || "").trim();
+        var pageVal = String(row[pageIdx] || "").trim();
+        var pageNorm = pageVal.toLowerCase().replace(/\\s+/g, " ");
+        if (!uid && !cookies && !num) continue;
+        if (pageNorm && pageNorm !== "no create") continue;
+        pending.push({
+          rowIndex: i + 2,
+          number: num,
+          uid: uid,
+          pass: pass,
+          cookies: cookies,
+          profileName: prof,
+          createdAt: String(row[dtIdx] || "").trim(),
+          page: pageVal || "No Create"
+        });
+      }
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, tab: no2faTab.getName(), rows: pending }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
     var sheet = findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
     var hRow = (sheet.getLastRow() >= 1 && sheet.getLastColumn() >= 1)
       ? sheet.getRange(1, 1, 1, Math.min(12, sheet.getLastColumn())).getValues()[0].map(function(x){ return String(x || "").trim(); })
@@ -175,6 +221,11 @@ function normalizeHeaderKey_(h) {
   if (k === "pass" || k === "password" || k === "fbpass" || k === "fbpassword") return "pass";
   if (k === "2fa" || k === "twofa" || k === "twofactor" || k === "2fakey" || k === "2facode" || k === "2fasecret" || k === "secret" || k === "secretkey") return "2fa";
   if (k === "cookies" || k === "cookie" || k === "fbcookies") return "cookies";
+  if (k === "otp") return "otp";
+  if (k === "numberotp") return "numberotp";
+  if (k === "name") return "name";
+  if (k === "stage") return "stage";
+  if (k === "reason") return "reason";
   if (k === "profile" || k === "profilename" || k === "browserprofile") return "profile";
   if (k === "createdat" || k === "createdate" || k === "createddate" || k === "createdtime" || k === "date" || k === "time") return "createdat";
   if (k === "page" || k === "pagestatus" || k === "pagename") return "page";
@@ -258,6 +309,53 @@ function doPost(e) {
     var accountHeadersNo2fa = ["Number", "UID", "Pass", "Cookies", "Profile", "Created At", "Page"];
     var accountHeadersPhoneId = ["Number", "UID", "Pass"];
     var reportHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Stage", "Reason", "Profile", "Time"];
+    var checkpointHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Cookies", "Stage", "Reason", "Profile", "Time"];
+
+    if (action === "update_page") {
+      var upSheet = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]) || findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
+      var upHdr = getHeaderMap_(upSheet);
+      if (!upHdr.map.page && upSheet.getLastRow() >= 1) {
+        var newPgCol = Math.max(1, upHdr.count) + 1;
+        upSheet.getRange(1, newPgCol).setValue("Page").setFontWeight("bold");
+        upHdr = getHeaderMap_(upSheet);
+      }
+      var upPageCol = upHdr.map.page || 7;
+      var upUidCol = upHdr.map.uid || 2;
+      var upNumCol = upHdr.map.number || 1;
+      var upProfCol = upHdr.map.profile || 5;
+      var reqRowIdx = Number(payload.rowIndex || 0);
+      var upUid = String(payload.uid || "").trim();
+      var upNum = String(payload.number || "").trim();
+      var upProf = String(payload.profileName || "").trim();
+      var matchUpRow = -1;
+      if (reqRowIdx >= 2 && reqRowIdx <= upSheet.getLastRow()) {
+        var rowUidCell = String(upSheet.getRange(reqRowIdx, upUidCol).getValue() || "").trim();
+        var rowNumCell = String(upSheet.getRange(reqRowIdx, upNumCol).getValue() || "").trim();
+        if ((upUid && rowUidCell === upUid) || (upNum && rowNumCell === upNum) || (!upUid && !upNum)) {
+          matchUpRow = reqRowIdx;
+        }
+      }
+      if (matchUpRow < 2 && upUid) matchUpRow = findRowByValue_(upSheet, upUidCol, upUid);
+      if (matchUpRow < 2 && upProf) matchUpRow = findRowByValue_(upSheet, upProfCol, upProf);
+      if (matchUpRow < 2 && upNum) matchUpRow = findRowByValue_(upSheet, upNumCol, upNum);
+      if (matchUpRow < 2) {
+        return ContentService
+          .createTextOutput(JSON.stringify({ ok: false, error: "Matching row not found in Without 2FA sheet" }))
+          .setMimeType(ContentService.MimeType.JSON);
+      }
+      var nextPageVal = String(payload.page || "").trim() || "No Create";
+      upSheet.getRange(matchUpRow, upPageCol).setValue(nextPageVal);
+      if (payload.suspended === true) {
+        var rowWidth = Math.max(upHdr.count || 0, upSheet.getLastColumn(), upPageCol);
+        var rowRange = upSheet.getRange(matchUpRow, 1, 1, rowWidth);
+        rowRange.setBackground("#fca5a5");
+        rowRange.setFontColor("#7f1d1d");
+        upSheet.getRange(matchUpRow, upPageCol).setFontWeight("bold");
+      }
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, tab: upSheet.getName(), row: matchUpRow, page: nextPageVal, suspended: payload.suspended === true }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
 
     if (action === "delete") {
       var targetUid = String(payload.uid || "").trim();
@@ -315,29 +413,57 @@ function doPost(e) {
 
       var repSheet;
       if (cat === "checkpoint") {
-        repSheet = getOrCreateTargetSheet_(ss, ["Checkpoint Id", "Checkpoint ID", "Checkpoint"], "Checkpoint Id", reportHeaders, "#c2410c");
+        repSheet = getOrCreateTargetSheet_(ss, ["Checkpoint Id", "Checkpoint ID", "Checkpoint"], "Checkpoint Id", checkpointHeaders, "#c2410c");
       } else {
         repSheet = getOrCreateTargetSheet_(ss, ["Failed Number", "Failed Numbers", "Number Problem"], "Failed Number", reportHeaders, "#b45309");
       }
-      var repRow = [
-        num,
-        otp,
-        pair,
-        String(payload.femaleName || ""),
-        uidVal,
-        String(payload.stage || ""),
-        String(payload.reason || ""),
-        String(payload.profileName || ""),
-        tsVal
-      ];
-      var dupRepRow = uidVal ? findRowByValue_(repSheet, 5, uidVal) : -1;
+      var repHdr = getHeaderMap_(repSheet);
+      if (cat === "checkpoint" && !repHdr.map.cookies) {
+        var nextCkCol = Math.max(1, repHdr.count) + 1;
+        var ckHdrCell = repSheet.getRange(1, nextCkCol);
+        ckHdrCell.setValue("Cookies");
+        ckHdrCell.setFontWeight("bold");
+        ckHdrCell.setBackground("#c2410c");
+        ckHdrCell.setFontColor("#ffffff");
+        repHdr = getHeaderMap_(repSheet);
+      }
+      var cookiesVal = String(payload.cookies || "");
+      var repRow = [];
+      if (repHdr.count > 0 && repHdr.map.number && repHdr.map.uid) {
+        var repFieldMap = {
+          number: num,
+          otp: otp,
+          numberotp: pair,
+          name: String(payload.femaleName || ""),
+          uid: uidVal,
+          cookies: cookiesVal,
+          stage: String(payload.stage || ""),
+          reason: String(payload.reason || ""),
+          profile: String(payload.profileName || ""),
+          createdat: tsVal
+        };
+        var row1Rep = repSheet.getRange(1, 1, 1, repHdr.count).getValues()[0];
+        for (var rci = 0; rci < row1Rep.length; rci++) {
+          var rKey = normalizeHeaderKey_(row1Rep[rci]);
+          repRow.push(repFieldMap.hasOwnProperty(rKey) ? repFieldMap[rKey] : "");
+        }
+      } else {
+        repRow = (cat === "checkpoint")
+          ? [num, otp, pair, String(payload.femaleName || ""), uidVal, cookiesVal, String(payload.stage || ""), String(payload.reason || ""), String(payload.profileName || ""), tsVal]
+          : [num, otp, pair, String(payload.femaleName || ""), uidVal, String(payload.stage || ""), String(payload.reason || ""), String(payload.profileName || ""), tsVal];
+      }
+      var uidColIdx = repHdr.map.uid || 5;
+      var numColIdx = repHdr.map.number || 1;
+      var stageColIdx = repHdr.map.stage || (cat === "checkpoint" ? 7 : 6);
+      var dupRepRow = uidVal ? findRowByValue_(repSheet, uidColIdx, uidVal) : -1;
       if (dupRepRow < 2 && num) {
         var lastRep = repSheet.getLastRow();
         if (lastRep >= 2) {
-          var existingRepVals = repSheet.getRange(2, 1, lastRep - 1, 6).getValues();
+          var maxScanCol = Math.max(numColIdx, stageColIdx);
+          var existingRepVals = repSheet.getRange(2, 1, lastRep - 1, maxScanCol).getValues();
           var targetStage = String(payload.stage || "").trim();
           for (var rr = existingRepVals.length - 1; rr >= 0; rr--) {
-            if (String(existingRepVals[rr][0] || "").trim() === num && String(existingRepVals[rr][5] || "").trim() === targetStage) {
+            if (String(existingRepVals[rr][numColIdx - 1] || "").trim() === num && String(existingRepVals[rr][stageColIdx - 1] || "").trim() === targetStage) {
               dupRepRow = rr + 2;
               break;
             }
@@ -740,8 +866,14 @@ function classifyCreatorReport(entry) {
     return 'checkpoint';
   }
   if (
+    text.includes('stuck on confirmemail') ||
+    text.includes('did not complete confirmation')
+  ) {
+    return 'other_failed';
+  }
+  if (
     stage.includes('number rejected') ||
-    stage.includes('otp') ||
+    stage.includes('otp invalid') ||
     stage.includes('account confirmation') ||
     text.includes('number rejected') ||
     text.includes('recently used') ||
@@ -752,7 +884,7 @@ function classifyCreatorReport(entry) {
     text.includes('associated with') ||
     text.includes('silent rejection') ||
     text.includes('no_cookie') ||
-    text.includes('confirmemail') ||
+    text.includes('rejected by facebook') ||
     text.includes('valid mobile') ||
     text.includes('valid phone') ||
     text.includes('invalid mobile') ||
@@ -797,6 +929,7 @@ async function pushReportToLiveSheet(webhookUrl, entry) {
     otp: String(entry.otp || ''),
     femaleName: String(entry.femaleName || ''),
     uid: String(entry.uid || ''),
+    cookies: String(entry.cookies || ''),
     stage: String(entry.stage || ''),
     reason: String(entry.reason || ''),
     profileName: String(entry.profileName || ''),
@@ -1101,6 +1234,7 @@ function saveCreatorReportEntry(entry) {
       profileName: String(entry.profileName || '').trim(),
       uid: String(entry.uid || '').trim(),
       twoFactor: String(entry.twoFactor || '').trim(),
+      cookies: String(entry.cookies || '').trim(),
       goodProxyString: String(entry.goodProxyString || '').trim(),
       proxyIp: String(entry.proxyIp || '').trim(),
       status: entry.status || 'failed',
@@ -1122,6 +1256,94 @@ function clearCreatorReports() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.writeFileSync(REPORTS_JSON, '[]', 'utf8');
   return true;
+}
+
+async function fetchWithout2faPendingPages(webhookUrl) {
+  const url = String(webhookUrl || loadSheetUrl() || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) {
+    throw new Error('Please enter a valid Apps Script Web App URL (https://script.google.com/...).');
+  }
+  saveSheetUrl(url);
+  const sep = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${sep}action=list_no_page`, {
+    method: 'GET',
+    redirect: 'follow',
+    signal: AbortSignal.timeout(25000)
+  });
+  const text = await res.text().catch(() => '');
+  const check = parseAppsScriptResponse(res, text);
+  if (!check.ok) {
+    throw new Error(check.message || 'Could not load Without 2FA sheet rows');
+  }
+  if (!Array.isArray(check.parsed?.rows)) {
+    throw new Error('Apps Script needs 1-time update! Click "📋 Script", copy the updated code, and re-deploy a New Version in Google Sheets.');
+  }
+  return {
+    ok: true,
+    tab: check.parsed.tab || 'Without 2FA',
+    rows: check.parsed.rows
+  };
+}
+
+function updateLocalAccountPage({ uid = '', profileName = '', number = '', page = '', suspended = false } = {}) {
+  const targetUid = String(uid || '').trim();
+  const targetProfile = String(profileName || '').trim();
+  const targetNum = String(number || '').replace(/^\+/, '').trim();
+  if (!targetUid && !targetProfile && !targetNum) return { updated: 0 };
+  let updated = 0;
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          const hit = (targetUid && String(item?.uid || '').trim() === targetUid) ||
+            (targetProfile && String(item?.profileName || '').trim() === targetProfile) ||
+            (!targetUid && !targetProfile && targetNum && String(item?.number || '').replace(/^\+/, '').trim() === targetNum);
+          if (hit) {
+            if (page) item.page = String(page);
+            if (suspended) item.suspended = true;
+            updated++;
+          }
+        }
+        if (updated > 0) {
+          writeJsonAtomic(LOCAL_JSON, parsed);
+          writeAccountsCsvFromList(parsed);
+        }
+      }
+    }
+  } catch {}
+  return { updated };
+}
+
+async function updateSheetPageStatus(webhookUrl, { rowIndex = 0, uid = '', number = '', profileName = '', page = '', suspended = false, failed = false } = {}) {
+  updateLocalAccountPage({ uid, profileName, number, page, suspended });
+  const url = String(webhookUrl || loadSheetUrl() || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return { ok: false, skipped: true, message: 'No Live Sheet URL configured' };
+
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'update_page',
+        rowIndex: Number(rowIndex) || 0,
+        uid: String(uid || '').trim(),
+        number: String(number || '').replace(/^\+/, '').trim(),
+        profileName: String(profileName || '').trim(),
+        page: String(page || '').trim(),
+        suspended: suspended === true,
+        failed: failed === true
+      }),
+      redirect: 'follow',
+      signal: AbortSignal.timeout(20000)
+    });
+    const text = await res.text().catch(() => '');
+    const check = parseAppsScriptResponse(res, text);
+    if (!check.ok) return { ok: false, message: check.message };
+    return { ok: true, tab: check.parsed?.tab || 'Without 2FA', row: check.parsed?.row || rowIndex, page: check.parsed?.page || page };
+  } catch (err) {
+    return { ok: false, message: err.message || 'Failed to update Google Sheet page column' };
+  }
 }
 
 module.exports = {
@@ -1150,5 +1372,8 @@ module.exports = {
   startAutoSheetSyncLoop,
   loadCreatorReports,
   saveCreatorReportEntry,
-  clearCreatorReports
+  clearCreatorReports,
+  fetchWithout2faPendingPages,
+  updateLocalAccountPage,
+  updateSheetPageStatus
 };

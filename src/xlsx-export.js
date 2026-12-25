@@ -402,6 +402,31 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
     a.createdAt || ''
   ];
 
+  const checkpointColumns = [
+    { header: 'Number', width: 18, style: 2 },
+    { header: 'OTP', width: 10, style: 4 },
+    { header: 'Number|OTP', width: 26, style: 4 },
+    { header: 'Name', width: 20, style: 3 },
+    { header: 'UID', width: 22, style: 2 },
+    { header: 'Cookies', width: 46, style: 4 },
+    { header: 'Stage', width: 18, style: 3 },
+    { header: 'Reason', width: 48, style: 3 },
+    { header: 'Profile', width: 20, style: 3 },
+    { header: 'Time', width: 20, style: 3 }
+  ];
+  const mapCheckpointRow = (r) => [
+    r.number || '',
+    r.otp || '',
+    formatPair(r),
+    r.femaleName || '',
+    r.uid || '',
+    r.cookies || '',
+    r.stage || 'Checkpoint',
+    r.reason || '',
+    r.profileName || '',
+    r.timestamp || ''
+  ];
+
   const reportColumns = [
     { header: 'Number', width: 18, style: 2 },
     { header: 'OTP', width: 10, style: 4 },
@@ -441,8 +466,8 @@ function buildCreatorReportsXlsxBuffer({ accounts = [], reports = [] } = {}) {
     {
       name: 'Checkpoint Id',
       headerStyle: 10,
-      columns: reportColumns,
-      rows: checkpoints.map(r => mapReportRow(r, 'Checkpoint'))
+      columns: checkpointColumns,
+      rows: checkpoints.map(mapCheckpointRow)
     },
     {
       name: 'Failed Number',

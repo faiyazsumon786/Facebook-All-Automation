@@ -1666,7 +1666,7 @@ async function extractFbLiteCookiesInBackground({
       try { await res?.browser?.close?.(); } catch {}
       try { if (res?.proc) res.proc.kill(); } catch {}
       await new Promise(r => setTimeout(r, 350));
-      try { fs.rmSync(tempDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }); } catch {}
+      try { await fs.promises.rm(tempDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 }); } catch {}
     }
   };
 
@@ -1697,8 +1697,12 @@ async function extractFbLiteCookiesInBackground({
       || isCheckpointState(finalUrl, bodyLower)
       || /\bappeal\b|180 days|confirm you('|’)re human|we suspended your account/i.test(bodyLower);
     if (isCp) {
+      const cpCookies = Array.isArray(fbCookies) && fbCookies.length
+        ? (fbCookies.map(c => `${c.name}=${c.value}`).join('; ') + ';')
+        : '';
       item.state = 'failed';
       item.uid = uid;
+      if (cpCookies) item.cookies = cpCookies;
       item.failStage = 'Checkpoint';
       item.failReason = 'Account hit Facebook Checkpoint during background cookie extraction.';
       item.error = item.failReason;
@@ -1710,6 +1714,7 @@ async function extractFbLiteCookiesInBackground({
         femaleName: fullName,
         profileName: item.profileName,
         uid,
+        cookies: cpCookies,
         twoFactor: '',
         status: 'failed',
         stage: 'Checkpoint',

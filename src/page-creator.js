@@ -64,10 +64,16 @@ function generateRandomPageName(hintFirstName = '') {
  */
 function resolveSpintax(str) {
   if (!str || typeof str !== 'string') return '';
-  return str.replace(/\{([^{}]+)\}/g, (match, choices) => {
-    const arr = choices.split('|');
-    return arr[Math.floor(Math.random() * arr.length)].trim();
-  }).trim();
+  return str
+    .replace(/^[•*-]\s+/, '')
+    .replace(/^\d+[.)]\s+/, '')
+    .replace(/\\+$/g, '')
+    .replace(/\{([^{}]+)\}/g, (match, choices) => {
+      const arr = choices.split('|');
+      return arr[Math.floor(Math.random() * arr.length)].trim();
+    })
+    .replace(/\\+$/g, '')
+    .trim();
 }
 
 /**
@@ -274,9 +280,10 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
     await page.waitForTimeout(3500);
   }
 
-  // Wait briefly for React form & check availability / checkpoint
+  // Poll up to ~40s for React Page Creation form (proxy connections can take 10-25s to hydrate /pages/create/)
   let pageCheck = { ok: false, error: null, checkpoint: false };
-  for (let checkTry = 0; checkTry < 5; checkTry++) {
+  for (let checkTry = 0; checkTry < 28; checkTry++) {
+    signal?.throwIfAborted?.();
     pageCheck = await page.evaluate(`(() => {
       const text = document.body.innerText || '';
       const lower = text.toLowerCase();
@@ -295,19 +302,39 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
       if (text.includes("This content isn't available right now") || text.includes('Content Not Found')) {
         return { ok: false, error: "This content isn't available right now" };
       }
-      if (text.includes('You have created too many Pages in a short time')) {
+      if (lower.includes('you have created too many pages in a short time') ||
+          lower.includes('you have made too many attempts') ||
+          lower.includes('cannot create page')) {
         return { ok: false, error: 'Meta rate-limit: You have created too many Pages in a short time. Please try again later.' };
       }
-      const hasNameInput =
-        Array.from(document.querySelectorAll('label')).some(l => (l.innerText || '').toLowerCase().includes('page name')) ||
-        !!document.querySelector('input[aria-label*="Page name" i], input[name="page_name"]');
+      const nameByLabel = Array.from(document.querySelectorAll('label')).some(l => {
+        const inp = l.querySelector('input');
+        return inp && inp.offsetWidth > 20 && /page\\s*name/i.test(l.innerText || '');
+      });
+      const nameByAttr = !!Array.from(document.querySelectorAll('input[aria-label*="Page name" i], input[placeholder*="Page name" i], input[name="page_name"]'))
+        .find(el => el.offsetWidth > 20 && el.offsetHeight > 12);
+      const hasCatAndText = (() => {
+        const cat = document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"]');
+        if (!cat) return false;
+        const visTexts = Array.from(document.querySelectorAll('input[type="text"], input:not([type])')).filter(el => el.offsetWidth > 60 && el.offsetHeight > 18 && el !== cat);
+        return visTexts.length > 0;
+      })();
+      const hasNameInput = nameByLabel || nameByAttr || hasCatAndText;
       return { ok: hasNameInput, error: hasNameInput ? null : 'Page creation form inputs not found' };
     })()`).catch(() => ({ ok: false, error: 'Page check failed' }));
     if (pageCheck.checkpoint) {
       return { success: false, checkpoint: true, error: pageCheck.error, profileName };
     }
     if (pageCheck.ok || (pageCheck.error && pageCheck.error.includes('Meta rate-limit'))) break;
-    await page.waitForTimeout(1000);
+    if (pageCheck.error && pageCheck.error.includes("This content isn't available")) break;
+    if (checkTry === 14) {
+      onLog('⏳ Page Creation screen taking longer on proxy — refreshing /pages/create/...');
+      await disableBeforeUnloadOnPage(page);
+      await page.goto('https://www.facebook.com/pages/create/', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
+      await page.waitForTimeout(2500);
+      continue;
+    }
+    await page.waitForTimeout(1200);
   }
 
   if (!pageCheck.ok) {
@@ -320,7 +347,7 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
       await page.waitForTimeout(2500);
       await ensurePersonalProfile(page, onLog);
       await page.goto('https://www.facebook.com/pages/create/', { waitUntil: 'domcontentloaded', timeout: 35000 }).catch(() => {});
-      await page.waitForTimeout(3500);
+      await page.waitForTimeout(4500);
     }
   }
 
@@ -331,20 +358,30 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
   onLog(`Filling Page Name: "${resolvedName}"...`);
   const nameFilled = await page.evaluate(`((name) => {
     const labels = Array.from(document.querySelectorAll('label'));
-    const nameLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('page name'));
-    const nameInput = (nameLabel ? nameLabel.querySelector('input') : null) ||
-      document.querySelector('input[aria-label*="Page name" i], input[name="page_name"]');
+    const nameLabel = labels.find(l => l.querySelector('input') && /page\\s*name/i.test(l.innerText || ''));
+    let nameInput = (nameLabel ? nameLabel.querySelector('input') : null) ||
+      Array.from(document.querySelectorAll('input[aria-label*="Page name" i], input[placeholder*="Page name" i], input[name="page_name"]'))
+        .find(el => el.offsetWidth > 20 && el.offsetHeight > 12);
+    if (!nameInput) {
+      const cat = document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"]');
+      const visTexts = Array.from(document.querySelectorAll('input[type="text"], input:not([type])'))
+        .filter(el => el.offsetWidth > 60 && el.offsetHeight > 18 && el !== cat);
+      if (visTexts.length > 0) nameInput = visTexts[0];
+    }
     if (!nameInput) return false;
 
+    nameInput.scrollIntoView({ block: 'center' });
     nameInput.focus();
-    nameInput.select?.();
-    document.execCommand('selectAll', false, null);
-    document.execCommand('insertText', false, name);
-    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const tracker = nameInput._valueTracker;
+    if (tracker && typeof tracker.setValue === 'function') tracker.setValue('__force_diff__');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+    if (setter) setter.call(nameInput, name);
+    else nameInput.value = name;
+    nameInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: name }));
     nameInput.dispatchEvent(new Event('change', { bubbles: true }));
     nameInput.dispatchEvent(new Event('blur', { bubbles: true }));
     nameInput.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-    return true;
+    return (nameInput.value || '') === name;
   })(${JSON.stringify(resolvedName)})`);
 
   if (!nameFilled) throw new Error('Could not find or fill Page Name input.');
@@ -352,129 +389,184 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
 
   onLog(`Selecting Category: "${resolvedCategory}"...`);
 
-  // 1. Focus Category input
-  const catFocused = await page.evaluate(`(() => {
-    const labels = Array.from(document.querySelectorAll('label'));
-    const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
-    const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
-      document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
-    if (!catInput) return false;
-    catInput.focus();
-    catInput.click();
-    return true;
-  })()`);
+  const checkCategoryPill = async () => {
+    return page.evaluate(`((cat) => {
+      const catLow = String(cat || '').toLowerCase().trim();
+      const labels = Array.from(document.querySelectorAll('label'));
+      const catLabel = labels.find(l => /category/i.test(l.innerText || ''));
+      const scope = catLabel?.closest('div')?.parentElement || document;
+      const pills = Array.from(scope.querySelectorAll('[aria-label*="Remove" i], [role="button"], span, div')).filter(el => {
+        if (!el.offsetWidth || !el.offsetHeight) return false;
+        const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+        const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        if (aria.includes('remove')) return true;
+        return catLow && txt === catLow && el.closest('[aria-label*="Category" i], [role="combobox"], label') === null && el.getBoundingClientRect().height <= 46;
+      });
+      const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+        document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
+      return {
+        hasPill: pills.length > 0,
+        inputVal: catInput ? (catInput.value || '') : '',
+        inputExists: !!catInput
+      };
+    })(${JSON.stringify(resolvedCategory)})`, 3000).catch(() => ({ hasPill: false, inputVal: '', inputExists: false }));
+  };
 
-  if (!catFocused) {
-    throw new Error('Could not find Category input field on Facebook form.');
-  }
+  let categorySelected = false;
+  for (let catAttempt = 1; catAttempt <= 3; catAttempt++) {
+    signal?.throwIfAborted?.();
 
-  await page.waitForTimeout(450);
-
-  // 2. Type category using real CDP keyboard keystrokes, then verify no chars were dropped under parallel load
-  await page.forceActive?.().catch(() => {});
-  await disableBeforeUnloadOnPage(page);
-  onLog(`Typing "${resolvedCategory}" into Category combobox...`);
-  if (typeof page.keyboardType === 'function') {
-    await page.keyboardType(resolvedCategory, 35);
-  }
-  const fixedCatVal = await page.evaluate(`((cat) => {
-    const labels = Array.from(document.querySelectorAll('label'));
-    const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
-    const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
-      document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
-    if (catInput && (catInput.value || '').trim().toLowerCase() !== cat.toLowerCase()) {
+    const catTarget = await page.evaluate(`(() => {
+      const labels = Array.from(document.querySelectorAll('label'));
+      const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+      const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+        document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
+      if (!catInput) return null;
+      catInput.scrollIntoView({ block: 'center', inline: 'nearest' });
       catInput.focus();
-      document.execCommand('selectAll', false, null);
-      document.execCommand('insertText', false, cat);
-      catInput.dispatchEvent(new Event('input', { bubbles: true }));
-      catInput.dispatchEvent(new Event('change', { bubbles: true }));
-      return true;
+      const tracker = catInput._valueTracker;
+      if (tracker && typeof tracker.setValue === 'function') tracker.setValue('__force_clear__');
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      if (setter) setter.call(catInput, '');
+      else catInput.value = '';
+      catInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'deleteContentBackward', data: '' }));
+      const r = catInput.getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    })()`, 3000).catch(() => null);
+
+    if (!catTarget) {
+      throw new Error('Could not find Category input field on Facebook form.');
     }
-    return false;
-  })(${JSON.stringify(resolvedCategory)})`).catch(() => false);
-  if (fixedCatVal) await page.waitForTimeout(600);
 
-  onLog('Waiting for Facebook category autocomplete dropdown...');
-  await page.waitForTimeout(1800);
+    if (typeof page.mouseClick === 'function') {
+      await page.mouseClick(catTarget.x, catTarget.y);
+      await page.waitForTimeout(250);
+    }
 
-  // 3. Click suggestion from listbox with mouse (scroll into view first for narrow parallel windows)
-  const suggestionCoords = await page.evaluate(`((cat) => {
-    const options = Array.from(document.querySelectorAll('[role="option"], li[role="option"], [data-visualcompletion*="snippet"]'));
-    let match = options.find(o => (o.innerText || '').toLowerCase().includes(cat.toLowerCase()));
-    if (!match && options.length > 0) match = options[0];
+    onLog(`Typing "${resolvedCategory}" into Category combobox${catAttempt > 1 ? ` (retry ${catAttempt}/3)` : ''}...`);
+    if (typeof page.keyboardType === 'function') {
+      await page.keyboardType(resolvedCategory, 22);
+      await page.waitForTimeout(250);
+    }
 
-    if (match) {
-      match.scrollIntoView({ block: 'center', inline: 'nearest' });
-      const rect = match.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: match.innerText };
+    // Verify full text stayed in Category input (in case parallel background window missed CDP keystrokes) — DO NOT blur before option click!
+    const catFix = await page.evaluate(`((cat) => {
+      const labels = Array.from(document.querySelectorAll('label'));
+      const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+      const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+        document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
+      if (!catInput) return false;
+      const cur = (catInput.value || '').trim().toLowerCase();
+      if (cur !== cat.toLowerCase()) {
+        catInput.scrollIntoView({ block: 'center' });
+        catInput.focus();
+        const tracker = catInput._valueTracker;
+        if (tracker && typeof tracker.setValue === 'function') tracker.setValue('__force_diff__');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(catInput, cat);
+        else catInput.value = cat;
+        catInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: cat }));
+        catInput.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
       }
-    }
+      return false;
+    })(${JSON.stringify(resolvedCategory)})`, 3000).catch(() => false);
+    if (catFix) await page.waitForTimeout(450);
 
-    const listbox = document.querySelector('[role="listbox"], ul[role="listbox"]');
-    if (listbox) {
-      const firstChild = listbox.firstElementChild;
-      if (firstChild) {
-        firstChild.scrollIntoView({ block: 'center', inline: 'nearest' });
-        const rect = firstChild.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, text: firstChild.innerText || 'first option' };
+    // Wait dynamically up to 8s for Facebook's Category autocomplete listbox options to load over proxy
+    onLog('Waiting for Facebook category autocomplete dropdown...');
+    let suggestionHit = null;
+    for (let optWait = 0; optWait < 16; optWait++) {
+      signal?.throwIfAborted?.();
+      suggestionHit = await page.evaluate(`((cat) => {
+        const catLow = String(cat || '').toLowerCase().trim();
+        const listboxes = Array.from(document.querySelectorAll('[role="listbox"], ul[role="listbox"]')).filter(lb => lb.offsetWidth > 20 && lb.offsetHeight > 10);
+        let options = [];
+        for (const lb of listboxes) {
+          options.push(...Array.from(lb.querySelectorAll('[role="option"], li, div[tabindex]')));
         }
+        if (!options.length) {
+          options = Array.from(document.querySelectorAll('[role="option"], li[role="option"]'));
+        }
+        const visibleOpts = options.filter(o => {
+          const r = o.getBoundingClientRect();
+          const t = (o.innerText || '').trim();
+          return r.width > 30 && r.height > 14 && t.length > 0 && !/search facebook|no results/i.test(t);
+        });
+        if (!visibleOpts.length) return null;
+
+        let match = visibleOpts.find(o => (o.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase() === catLow);
+        if (!match) match = visibleOpts.find(o => (o.innerText || '').replace(/\\s+/g, ' ').trim().toLowerCase().includes(catLow));
+        if (!match) match = visibleOpts[0];
+
+        match.scrollIntoView({ block: 'center', inline: 'nearest' });
+        match.setAttribute('data-pc-cat-opt', '1');
+        const rect = match.getBoundingClientRect();
+        return {
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+          text: (match.innerText || '').replace(/\\s+/g, ' ').trim()
+        };
+      })(${JSON.stringify(resolvedCategory)})`, 2500).catch(() => null);
+
+      if (suggestionHit) break;
+      // Nudge React input focus once halfway if dropdown hasn't opened yet
+      if (optWait === 6) {
+        await page.evaluate(`(() => {
+          const labels = Array.from(document.querySelectorAll('label'));
+          const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
+          const catInput = (catLabel ? catLabel.querySelector('input') : null) ||
+            document.querySelector('input[aria-label*="Category" i], input[aria-autocomplete="list"], input[role="combobox"]');
+          if (catInput) {
+            catInput.focus();
+            catInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: catInput.value || '' }));
+          }
+        })()`, 2000).catch(() => {});
       }
+      await page.waitForTimeout(500);
     }
 
-    return null;
-  })(${JSON.stringify(resolvedCategory)})`);
-
-  let clickedSuggestion = false;
-  if (suggestionCoords && typeof page.mouseClick === 'function') {
-    onLog(`Clicking category suggestion "${suggestionCoords.text}" with mouse at (${Math.round(suggestionCoords.x)}, ${Math.round(suggestionCoords.y)})...`);
-    await page.mouseClick(suggestionCoords.x, suggestionCoords.y);
-    clickedSuggestion = true;
-    await page.waitForTimeout(900);
-  }
-
-  // Verify category pill appeared; if not, press ArrowDown + Enter once
-  const pillEarly = await page.evaluate(`(() => {
-    return Array.from(document.querySelectorAll('[aria-label*="Remove"], [role="button"]')).some(el => {
-      const l = (el.getAttribute('aria-label') || el.innerText || '').toLowerCase();
-      return l.includes('remove') || l.includes('digital creator');
-    });
-  })()`).catch(() => false);
-
-  if (!pillEarly || !clickedSuggestion) {
-    onLog('Confirming category selection via keyboard...');
-    if (typeof page.keyboardPress === 'function') {
+    if (suggestionHit) {
+      onLog(`Clicking category suggestion "${suggestionHit.text}"...`);
+      if (typeof page.mouseClick === 'function') {
+        await page.mouseClick(suggestionHit.x, suggestionHit.y);
+        await page.waitForTimeout(500);
+      }
+      const afterMouse = await checkCategoryPill();
+      if (!afterMouse.hasPill) {
+        // Fallback direct DOM pointer/click inside option (works even in background parallel Chrome windows)
+        await page.evaluate(`(() => {
+          const opt = document.querySelector('[data-pc-cat-opt="1"]');
+          if (opt) {
+            opt.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            opt.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            opt.click();
+          }
+        })()`, 2500).catch(() => {});
+        await page.waitForTimeout(600);
+      }
+    } else if (typeof page.keyboardPress === 'function') {
+      onLog('Dropdown slow — trying ArrowDown + Enter selection...');
       await page.keyboardPress('ArrowDown');
       await page.waitForTimeout(250);
       await page.keyboardPress('Enter');
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(600);
     }
-    await page.evaluate(`(() => {
-      const labels = Array.from(document.querySelectorAll('label'));
-      const catLabel = labels.find(l => (l.innerText || '').toLowerCase().includes('category'));
-      const catInput = catLabel ? catLabel.querySelector('input') : document.querySelector('input[aria-autocomplete="list"], input[role="combobox"]');
-      if (catInput) {
-        catInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        catInput.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        catInput.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        catInput.dispatchEvent(new Event('blur', { bubbles: true }));
-      }
-    })()`);
+
+    await page.waitForTimeout(700);
+    const pillNow = await checkCategoryPill();
+    if (pillNow.hasPill) {
+      categorySelected = true;
+      onLog(`✅ Category pill selected & locked: "${resolvedCategory}"`);
+      break;
+    }
+    onLog(`⚠️ Category pill did not stick on attempt ${catAttempt}/3 (input="${pillNow.inputVal || 'cleared'}") — retrying cleanly...`);
+    await page.waitForTimeout(500);
   }
 
-  await page.waitForTimeout(1500);
-
-  // Verify category pill presence
-  const categoryVerified = await page.evaluate(`(() => {
-    const pills = Array.from(document.querySelectorAll('[aria-label*="Remove"], [role="button"]')).filter(el => {
-      const l = (el.getAttribute('aria-label') || el.innerText || '').toLowerCase();
-      return l.includes('remove') || l.includes('digital creator');
-    });
-    return pills.length > 0;
-  })()`);
-
-  onLog(`Category tag verified in DOM: ${categoryVerified ? 'YES' : 'Pending button check'}`);
+  if (!categorySelected) {
+    throw new Error(`Could not lock Facebook Category pill ("${resolvedCategory}") — dropdown did not confirm selection.`);
+  }
 
   // Fill Bio if provided
   if (resolvedBio) {
@@ -485,11 +577,13 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
       const bioInput = bioLabel ? bioLabel.querySelector('textarea') : null;
       if (bioInput) {
         bioInput.focus();
-        document.execCommand('selectAll', false, null);
-        document.execCommand('insertText', false, bio);
-        bioInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const tracker = bioInput._valueTracker;
+        if (tracker && typeof tracker.setValue === 'function') tracker.setValue('__force_diff__');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+        if (setter) setter.call(bioInput, bio);
+        else bioInput.value = bio;
+        bioInput.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: bio }));
         bioInput.dispatchEvent(new Event('change', { bubbles: true }));
-        bioInput.dispatchEvent(new Event('blur', { bubbles: true }));
       }
     })(${JSON.stringify(resolvedBio)})`);
     await page.waitForTimeout(800);
@@ -699,12 +793,26 @@ async function createFacebookPageOnPageInner(page, { profileName = '', pageName 
 /**
  * Creates a single Facebook Page for a given profile (launches browser & logs in)
  */
-async function createFacebookPage(profileName, { pageName, category = 'Digital creator', bio = '', onLog = () => {}, signal } = {}) {
+async function createFacebookPage(profileName, { pageName, category = 'Digital creator', bio = '', proxy = null, tileBounds = null, onLog = () => {}, signal } = {}) {
   const profile = loadProfile(profileName);
   if (!profile) throw new Error(`Profile ${profileName} not found.`);
 
+  const launchOpts = tileBounds
+    ? {
+        startMaximized: false,
+        ephemeralDebugPort: true,
+        windowOverride: { width: tileBounds.width, height: tileBounds.height },
+        windowPosition: { x: tileBounds.x, y: tileBounds.y }
+      }
+    : { startMaximized: true };
+  if (proxy && (proxy.host || proxy.server)) {
+    launchOpts.proxy = proxy;
+    launchOpts.webrtc = 'proxy-udp';
+    onLog(`🌐 Using Proxy (${proxy.scheme || 'http'}://${proxy.host}:${proxy.port}${proxy.username ? ` · ${proxy.username}` : ''}) for ${profileName}...`);
+  }
+
   onLog(`Starting profile ${profileName}...`);
-  await startProfile(profileName, { startMaximized: true });
+  await startProfile(profileName, launchOpts);
 
   const session = getSession(profileName);
   if (!session || !session.cdpPort) {
@@ -713,12 +821,32 @@ async function createFacebookPage(profileName, { pageName, category = 'Digital c
 
   const connection = await connectOverCDP(session.cdpPort);
   const page = connection.page || (await connection.context.newPage());
+  if (tileBounds && typeof page.setWindowBounds === 'function') {
+    await page.setWindowBounds({ left: tileBounds.x, top: tileBounds.y, width: tileBounds.width, height: tileBounds.height, windowState: 'normal' }).catch(() => {});
+  }
 
   onLog('Navigating to Facebook to check login session...');
-  await page.goto('https://www.facebook.com/', { timeout: 45000 }).catch(() => {});
-  await page.waitForTimeout(4000);
+  await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+  await page.waitForTimeout(2200);
+
+  const preLoginState = await page.evaluate(() => ({
+    url: location.href,
+    lower: (document.body?.innerText || '').toLowerCase()
+  }), 4000).catch(() => ({ url: '', lower: '' }));
+  if (isCheckpointState(preLoginState.url, preLoginState.lower)) {
+    onLog(`⛔ Account is suspended / checkpointed (${preLoginState.url || 'checkpoint'})!`);
+    return { success: false, checkpoint: true, error: 'Account suspended or blocked by Facebook Checkpoint.', profileName };
+  }
 
   const loginState = await ensureFacebookLogin(page, profile, { onLog });
+  const postLoginState = await page.evaluate(() => ({
+    url: location.href,
+    lower: (document.body?.innerText || '').toLowerCase()
+  }), 4000).catch(() => ({ url: '', lower: '' }));
+  if (isCheckpointState(postLoginState.url, postLoginState.lower)) {
+    onLog(`⛔ Account hit Checkpoint / Suspended after login check (${postLoginState.url || 'checkpoint'})!`);
+    return { success: false, checkpoint: true, error: 'Account suspended or blocked by Facebook Checkpoint.', profileName };
+  }
   if (!loginState || (!loginState.ok && !loginState.loggedIn)) {
     throw new Error(`Profile ${profileName} is not logged in: ${loginState ? (loginState.error || loginState.status || 'unknown') : 'unknown'}`);
   }
@@ -738,15 +866,31 @@ async function runBatchPageCreation({
   mode = 'failover',
   maxPerProfile = 1,
   autoRetryNext = true,
+  proxyString = '',
+  proxyScheme = 'http',
+  autoStickySession = true,
   jobId
 } = {}) {
   const job = pageCreationJobs.get(jobId);
   if (!job) throw new Error(`Job ${jobId} not found`);
 
+  const { parseProxyInput, supportsStickySessionTag, applyProxyStickySession } = require('./fb-creator');
+  const crypto = require('crypto');
+  let baseProxy = null;
+  if (proxyString && String(proxyString).trim()) {
+    baseProxy = parseProxyInput(proxyString, proxyScheme || 'http');
+  }
+  const profileProxyMap = new Map();
+  const restartedForProxy = new Set();
+
   job.state = 'running';
   job.total = pageNames.length;
   job.current = 0;
   logJob(job, `Starting batch page creation: ${pageNames.length} pages across ${profiles.length} profiles [Mode: ${mode}, Max/Profile: ${maxPerProfile}, AutoRetry: ${autoRetryNext}].`);
+  if (baseProxy) {
+    const stickyActive = autoStickySession !== false && supportsStickySessionTag(baseProxy.username);
+    logJob(job, `🔒 Proxy active: ${baseProxy.scheme}://${baseProxy.host}:${baseProxy.port}${stickyActive ? ' [Unique Sticky Session per Profile]' : ''}`);
+  }
 
   const namesQueue = [...pageNames];
   const profileSuccessCount = new Map(profiles.map(p => [p, 0]));
@@ -808,11 +952,30 @@ async function runBatchPageCreation({
 
       logJob(job, `[${job.current}/${job.total}] Attempting to create "${pageName}" on profile "${profileName}"...`);
 
+      let effectiveProxy = null;
+      if (baseProxy) {
+        if (!profileProxyMap.has(profileName)) {
+          const sticky = (autoStickySession !== false && supportsStickySessionTag(baseProxy.username))
+            ? applyProxyStickySession(baseProxy, 'pg' + crypto.randomBytes(3).toString('hex'))
+            : baseProxy;
+          profileProxyMap.set(profileName, sticky);
+        }
+        effectiveProxy = profileProxyMap.get(profileName);
+        if (!restartedForProxy.has(profileName)) {
+          restartedForProxy.add(profileName);
+          if (getSession(profileName)) {
+            logJob(job, `🔄 Restarting "${profileName}" to apply selected proxy...`);
+            await stopProfile(profileName).catch(() => {});
+          }
+        }
+      }
+
       try {
         const result = await createFacebookPage(profileName, {
           pageName,
           category,
           bio,
+          proxy: effectiveProxy,
           onLog: (msg) => logJob(job, msg),
           signal: job.controller.signal
         });
@@ -891,13 +1054,342 @@ async function runBatchPageCreation({
   }
 }
 
+function classifySheetPageFailure(errMsg = '') {
+  const msg = String(errMsg || '').toLowerCase();
+  if (/checkpoint|confirm you're human|suspend|disabled|locked|confirm your identity|two_step_verification|two_factor/.test(msg)) {
+    return { suspended: true, pageText: 'Suspended' };
+  }
+  if (/too many pages|too many attempts|short time|action blocked|cannot create page|rate-limit|temporarily blocked/.test(msg)) {
+    return { suspended: false, pageText: 'Limit' };
+  }
+  if (/not logged in|cookies expired|no credentials|2fa required|login not confirmed|wrong credentials/.test(msg)) {
+    return { suspended: false, pageText: 'Login Failed' };
+  }
+  return { suspended: false, pageText: 'Create Failed' };
+}
+
+/**
+ * Parallel/Serial Google Sheet ("Without 2FA" -> "No Create" rows) Page Creator runner
+ */
+async function runSheetWithout2faPageCreation({
+  pageNames = [],
+  category = 'Digital creator',
+  bio = '',
+  delaySec = 20,
+  maxPerProfile = 1,
+  parallel = 1,
+  screenBounds = null,
+  proxyString = '',
+  proxyScheme = 'http',
+  autoStickySession = true,
+  sheetUrl = '',
+  jobId
+} = {}) {
+  const job = pageCreationJobs.get(jobId);
+  if (!job) throw new Error(`Job ${jobId} not found`);
+
+  const { parseProxyInput, supportsStickySessionTag, applyProxyStickySession, enqueueBackgroundDataDelete, computeParallelWindowBounds } = require('./fb-creator');
+  const { fetchWithout2faPendingPages, updateSheetPageStatus, loadSheetUrl } = require('./sheet-sync');
+  const { generateRandomProfile, detectInstalledChromeVersion } = require('./random');
+  const crypto = require('crypto');
+
+  const targetSheetUrl = String(sheetUrl || loadSheetUrl() || '').trim();
+  const baseProxy = (proxyString && String(proxyString).trim())
+    ? parseProxyInput(proxyString, proxyScheme || 'http')
+    : null;
+  const parallelLimit = Math.min(8, Math.max(1, Math.floor(Number(parallel) || 1)));
+
+  job.state = 'running';
+  logJob(job, `📊 Reading pending "No Create" rows from Google Sheet [Without 2FA]...`);
+  if (baseProxy) {
+    const stickyActive = autoStickySession !== false && supportsStickySessionTag(baseProxy.username);
+    logJob(job, `🔒 Proxy active: ${baseProxy.scheme}://${baseProxy.host}:${baseProxy.port}${stickyActive ? ' [Unique Sticky IP per Browser]' : ''}`);
+  } else {
+    logJob(job, '🌐 No proxy specified — launching browsers with direct network.');
+  }
+
+  const pendingBgUpdates = [];
+  const queueSheetRowUpdate = (payload) => {
+    const p = updateSheetPageStatus(targetSheetUrl, payload)
+      .then((res) => {
+        if (res?.ok) {
+          logJob(job, payload.suspended
+            ? `🔴 Google Sheet [${res.tab || 'Without 2FA'}] Row #${res.row || payload.rowIndex} marked RED ("${payload.page}")!`
+            : `📤 Google Sheet [${res.tab || 'Without 2FA'}] Row #${res.row || payload.rowIndex} updated → Page: "${payload.page}"`);
+        } else if (!res?.skipped) {
+          logJob(job, `⚠️ Sheet update failed (Row #${payload.rowIndex}): ${res?.message || 'unknown error'}`);
+        }
+      })
+      .catch((e) => logJob(job, `⚠️ Sheet update error (Row #${payload.rowIndex}): ${e.message}`));
+    pendingBgUpdates.push(p);
+  };
+
+  try {
+    const pending = await fetchWithout2faPendingPages(targetSheetUrl);
+    const rows = Array.isArray(pending.rows) ? pending.rows : [];
+    if (!rows.length) {
+      logJob(job, `✅ Google Sheet [${pending.tab || 'Without 2FA'}]-এ কোনো "No Create" আইডি বাকি নেই।`);
+      job.state = 'completed';
+      job.completedAt = Date.now();
+      return;
+    }
+
+    const cleanNames = (Array.isArray(pageNames) ? pageNames : []).map(s => String(s || '').trim()).filter(Boolean);
+    const allSpintax = cleanNames.length > 0 && cleanNames.every(n => n.includes('{') && n.includes('}'));
+    const perIdTarget = Math.max(1, Number(maxPerProfile) || 1);
+    const namesQueue = [...cleanNames];
+    const spintaxTemplates = [...cleanNames];
+    let spintaxCursor = 0;
+    const takeNextPageName = () => {
+      if (namesQueue.length > 0) return namesQueue.shift();
+      if (allSpintax && spintaxTemplates.length > 0) {
+        const tpl = spintaxTemplates[spintaxCursor % spintaxTemplates.length];
+        spintaxCursor++;
+        return tpl;
+      }
+      return null;
+    };
+
+    const targetCount = allSpintax ? rows.length : Math.min(rows.length, Math.max(1, Math.ceil(cleanNames.length / perIdTarget)));
+    const workerCount = Math.min(parallelLimit, targetCount, rows.length);
+    job.total = targetCount;
+    job.current = 0;
+    logJob(job, `📋 Found ${rows.length} "No Create" account(s) in "${pending.tab || 'Without 2FA'}". Launching ${workerCount} parallel browser(s)...`);
+
+    const profilesDir = path.join(storageRoot, 'profiles');
+    fs.mkdirSync(profilesDir, { recursive: true });
+    const detectedVer = detectInstalledChromeVersion();
+    const rowsQueue = [...rows];
+    let activeWorkers = 0;
+
+    const worker = async (slotIndex) => {
+      if (slotIndex > 0) {
+        await new Promise((resolve) => {
+          const t = setTimeout(resolve, slotIndex * 1800);
+          job.controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+        });
+      }
+
+      const slotBounds = workerCount > 1
+        ? computeParallelWindowBounds(slotIndex, workerCount, screenBounds, { mobileCompact: false })
+        : null;
+
+      while (!job.controller.signal.aborted) {
+        const row = rowsQueue.shift();
+        if (!row) break;
+
+        const firstWantedName = takeNextPageName();
+        if (!firstWantedName) {
+          rowsQueue.unshift(row);
+          if (activeWorkers > 0) {
+            await new Promise(r => setTimeout(r, 800));
+            continue;
+          }
+          break;
+        }
+
+        activeWorkers++;
+        try {
+          job.current++;
+          const seqNo = job.current;
+          const uidLabel = row.uid || row.number || `Row ${row.rowIndex}`;
+          const slotTag = workerCount > 1 ? `[Slot ${slotIndex + 1}] ` : '';
+          logJob(job, `[${seqNo}/${job.total}] ${slotTag}🔑 Sheet Row #${row.rowIndex} · UID: ${row.uid || 'N/A'} (${row.number || 'No Number'}) — opening browser with Cookies...`);
+
+          const effectiveProxy = baseProxy
+            ? ((autoStickySession !== false && supportsStickySessionTag(baseProxy.username))
+                ? applyProxyStickySession(baseProxy, `pgs${slotIndex + 1}x` + crypto.randomBytes(3).toString('hex'))
+                : baseProxy)
+            : null;
+
+          const tempName = `pg-sheet-${crypto.randomBytes(4).toString('hex')}`;
+          const tempProfileFile = path.join(profilesDir, `${tempName}.json`);
+          const tempProfile = generateRandomProfile({ platforms: ['Windows'], locale: 'en-US' });
+          tempProfile.name = tempName;
+          tempProfile.createdAt = new Date().toISOString();
+          tempProfile.nativeGuestMode = true;
+          tempProfile.useGuestFlag = true;
+          tempProfile.hardwareAcceleration = 'default';
+          tempProfile.webgpu = 'on';
+          tempProfile.tlsFeaturesDisabled = false;
+          tempProfile.canvas = { mode: 'real' };
+          tempProfile.audioContext = { mode: 'real' };
+          tempProfile.clientRects = { mode: 'real' };
+          tempProfile.webrtc = effectiveProxy ? 'proxy-udp' : 'real';
+          tempProfile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detectedVer.full} Safari/537.36`;
+          tempProfile.skipUserAgentFlag = true;
+          tempProfile.skipCdpUaOverride = true;
+          tempProfile.importCookie = String(row.cookies || '').trim();
+          tempProfile.phone = String(row.number || '').trim();
+          tempProfile.uid = String(row.uid || '').trim();
+          tempProfile.password = String(row.pass || '').trim();
+          if (effectiveProxy) tempProfile.proxy = effectiveProxy;
+          fs.writeFileSync(tempProfileFile, JSON.stringify(tempProfile, null, 2));
+
+          const createdForRow = [];
+          let rowSuspended = false;
+          let rowErrorMsg = '';
+          let currentTargetName = firstWantedName;
+
+          const maxLoadRetries = baseProxy ? 1 : 0;
+          for (let loadTry = 0; loadTry <= maxLoadRetries; loadTry++) {
+            if (loadTry > 0) {
+              logJob(job, `🔄 ${slotTag}[Row #${row.rowIndex}] Slow/proxy load (${rowErrorMsg}) — retrying once with a fresh IP...`);
+              rowErrorMsg = '';
+              const freshProxy = (baseProxy && autoStickySession !== false && supportsStickySessionTag(baseProxy.username))
+                ? applyProxyStickySession(baseProxy, `pgs${slotIndex + 1}x` + crypto.randomBytes(3).toString('hex'))
+                : baseProxy;
+              if (freshProxy) tempProfile.proxy = freshProxy;
+              fs.writeFileSync(tempProfileFile, JSON.stringify(tempProfile, null, 2));
+            }
+
+            try {
+              for (let pNum = 0; pNum < perIdTarget; pNum++) {
+                if (pNum > 0) {
+                  currentTargetName = takeNextPageName();
+                  if (!currentTargetName) break;
+                }
+                const res = await createFacebookPage(tempName, {
+                  pageName: currentTargetName,
+                  category,
+                  bio,
+                  proxy: tempProfile.proxy || effectiveProxy,
+                  tileBounds: slotBounds,
+                  onLog: (m) => logJob(job, `${slotTag}[Row #${row.rowIndex}] ${m}`),
+                  signal: job.controller.signal
+                });
+                if (res && res.checkpoint) {
+                  rowSuspended = true;
+                  rowErrorMsg = res.error || 'Account suspended / checkpointed during Page creation.';
+                  if (!allSpintax && currentTargetName) namesQueue.unshift(currentTargetName);
+                  break;
+                }
+                if (res && res.success) {
+                  createdForRow.push(res.pageName);
+                  job.createdPages.push({
+                    pageName: res.pageName,
+                    category: res.category,
+                    pageId: res.pageId,
+                    profileName: `${row.uid || row.number} (Row #${row.rowIndex})`,
+                    createdAt: Date.now()
+                  });
+                  logJob(job, `✅ ${slotTag}[Row #${row.rowIndex}] Created Page "${res.pageName}" on UID ${row.uid || row.number}!`);
+                }
+              }
+            } catch (err) {
+              rowErrorMsg = err?.message || 'Page creation failed';
+              if (!allSpintax && currentTargetName) namesQueue.unshift(currentTargetName);
+              if (/checkpoint|confirm you're human|suspend|disabled|locked|confirm your identity|two_step_verification|two_factor/i.test(rowErrorMsg)) {
+                rowSuspended = true;
+              }
+            } finally {
+              logJob(job, `🔒 ${slotTag}Closing browser for Row #${row.rowIndex} (${uidLabel})...`);
+              await stopProfile(tempName).catch(() => {});
+            }
+
+            const isLoadRetryable = !rowSuspended && createdForRow.length === 0 && !job.controller.signal.aborted &&
+              /Could not find or fill Page Name|Could not find Category|timed out|ERR_|CDP|exited during startup/i.test(rowErrorMsg);
+            if (!isLoadRetryable || loadTry >= maxLoadRetries) break;
+            currentTargetName = takeNextPageName() || firstWantedName;
+          }
+          try { if (fs.existsSync(tempProfileFile)) fs.unlinkSync(tempProfileFile); } catch {}
+          try { enqueueBackgroundDataDelete?.(tempName); } catch {}
+
+          if (job.controller.signal.aborted) break;
+
+          if (createdForRow.length > 0) {
+            const finalPageNameStr = createdForRow.join(', ');
+            queueSheetRowUpdate({
+              rowIndex: row.rowIndex,
+              uid: row.uid,
+              number: row.number,
+              profileName: row.profileName,
+              page: finalPageNameStr,
+              suspended: false,
+              failed: false
+            });
+          } else if (rowSuspended) {
+            logJob(job, `⛔ ${slotTag}[Row #${row.rowIndex}] UID ${row.uid || row.number} SUSPENDED/CHECKPOINTED — marking Google Sheet row RED in background...`);
+            job.failedPages.push({
+              pageName: firstWantedName,
+              profileName: `${row.uid || row.number} (Row #${row.rowIndex})`,
+              error: rowErrorMsg || 'Suspended / Checkpoint',
+              failedAt: Date.now()
+            });
+            queueSheetRowUpdate({
+              rowIndex: row.rowIndex,
+              uid: row.uid,
+              number: row.number,
+              profileName: row.profileName,
+              page: 'Suspended',
+              suspended: true,
+              failed: true
+            });
+          } else {
+            const failInfo = classifySheetPageFailure(rowErrorMsg);
+            logJob(job, `⚠️ ${slotTag}[Row #${row.rowIndex}] Failed (${rowErrorMsg}) — updating Sheet status to "${failInfo.pageText}"...`);
+            job.failedPages.push({
+              pageName: firstWantedName,
+              profileName: `${row.uid || row.number} (Row #${row.rowIndex})`,
+              error: rowErrorMsg,
+              failedAt: Date.now()
+            });
+            queueSheetRowUpdate({
+              rowIndex: row.rowIndex,
+              uid: row.uid,
+              number: row.number,
+              profileName: row.profileName,
+              page: failInfo.pageText,
+              suspended: failInfo.suspended,
+              failed: true
+            });
+          }
+
+          const hasWorkLeft = rowsQueue.length > 0 && (allSpintax || namesQueue.length > 0);
+          if (hasWorkLeft && !job.controller.signal.aborted) {
+            const waitMs = createdForRow.length > 0
+              ? Math.max(3, Math.round((Number(delaySec) || 15) / workerCount)) * 1000
+              : 1500;
+            await new Promise((resolve) => {
+              const t = setTimeout(resolve, waitMs);
+              job.controller.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+            });
+          }
+        } finally {
+          activeWorkers--;
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: workerCount }, (_, slotIdx) => worker(slotIdx)));
+
+    await Promise.allSettled(pendingBgUpdates);
+    if (job.controller.signal.aborted) {
+      job.state = 'cancelled';
+    } else if (job.state !== 'cancelled') {
+      job.state = 'completed';
+      logJob(job, `✅ Without 2FA Sheet Batch completed! Created: ${job.createdPages.length}, Failed/Skipped: ${job.failedPages.length}.`);
+    }
+  } catch (fatalErr) {
+    await Promise.allSettled(pendingBgUpdates);
+    job.state = 'failed';
+    logJob(job, `❌ Fatal Sheet Page Creator error: ${fatalErr.message}`);
+  } finally {
+    job.completedAt = Date.now();
+  }
+}
+
 function startPageCreationJob(payload) {
   const jobId = 'page-job-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
   const job = newJob(jobId, payload);
   pageCreationJobs.set(jobId, job);
 
+  const runner = (payload?.sourceMode === 'sheet_without_2fa')
+    ? runSheetWithout2faPageCreation({ ...payload, jobId })
+    : runBatchPageCreation({ ...payload, jobId });
+
   // Run in background asynchronously
-  runBatchPageCreation({ ...payload, jobId }).catch((err) => {
+  runner.catch((err) => {
     console.error(`Page creation job ${jobId} failed:`, err);
   });
 

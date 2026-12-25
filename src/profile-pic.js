@@ -116,23 +116,36 @@ function restoreUnusedLocalPic(picked) {
   }
 }
 
+let _aiPortraitBlockedUntil = 0;
+
 /**
  * Downloads a fresh AI portrait as fallback when the local folder is empty or unset.
  */
 async function fetchAiPortraitFallback() {
+  if (Date.now() < _aiPortraitBlockedUntil) {
+    throw new Error('AI portrait endpoint unavailable (cooling down)');
+  }
   fs.mkdirSync(TEMP_PICS_DIR, { recursive: true });
   const outPath = path.join(TEMP_PICS_DIR, `ai_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.jpg`);
 
-  const res = await fetch(`https://thispersondoesnotexist.com/?v=${Date.now()}`, {
-    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0 Safari/537.36' },
-    signal: AbortSignal.timeout(15000)
-  });
+  let res;
+  try {
+    res = await fetch(`https://thispersondoesnotexist.com/?v=${Date.now()}`, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/134.0.0.0 Safari/537.36' },
+      signal: AbortSignal.timeout(4000)
+    });
+  } catch (err) {
+    _aiPortraitBlockedUntil = Date.now() + 5 * 60 * 1000;
+    throw new Error(`AI portrait request failed (${err?.message || 'timeout'})`);
+  }
   if (!res.ok) {
+    _aiPortraitBlockedUntil = Date.now() + 5 * 60 * 1000;
     throw new Error(`AI portrait download failed (HTTP ${res.status})`);
   }
   const buf = Buffer.from(await res.arrayBuffer());
   // Validate JPEG signature (FF D8) and reasonable file size
   if (buf.length < 5000 || buf[0] !== 0xff || buf[1] !== 0xd8) {
+    _aiPortraitBlockedUntil = Date.now() + 5 * 60 * 1000;
     throw new Error('AI portrait endpoint returned invalid image data');
   }
   fs.writeFileSync(outPath, buf);

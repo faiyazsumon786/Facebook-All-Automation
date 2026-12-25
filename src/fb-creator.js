@@ -1034,6 +1034,13 @@ async function fillNameFieldHuman(page, tag, value, { fastPaste = false } = {}) 
     if (typeof page.insertText === 'function') {
       await page.insertText(value);
       await page.waitForTimeout(60);
+      await page.evaluate(`((sel) => {
+        const el = document.querySelector(sel);
+        if (el) {
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      })(${JSON.stringify(selector)})`).catch(() => {});
     }
   } else {
     // Human-like mouse move, hover pause, click with subtle natural jitter, and typing
@@ -1641,6 +1648,19 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
   const rect = await page.evaluate(`((exactList, partialList) => {
     const onRegPath = /\\/reg(\\/|\\?|$)|\\/r\\.php/i.test(location.pathname || '');
     const els = Array.from(document.querySelectorAll('a[data-testid="open-registration-form-button"], a[href*="/r.php"], a[href*="/reg"], button[name="websubmit"], button[type="submit"], [role="button"], button, input[type="submit"], input[type="button"], a[role="button"]'));
+    const isClippedByAncestor = (el) => {
+      let anc = el.parentElement;
+      while (anc && anc !== document.body && anc !== document.documentElement) {
+        const ast = getComputedStyle(anc);
+        if (ast.display === 'none' || ast.visibility === 'hidden' || Number(ast.opacity) === 0) return true;
+        if (ast.overflow === 'hidden' || ast.overflowX === 'hidden' || ast.overflowY === 'hidden' || ast.overflow === 'clip') {
+          const ar = anc.getBoundingClientRect();
+          if (ar.width <= 2 || ar.height <= 2 || ar.right <= 2 || ar.left >= window.innerWidth - 2) return true;
+        }
+        anc = anc.parentElement;
+      }
+      return false;
+    };
     const matches = [];
     for (const el of els) {
       if (!el.offsetWidth || !el.offsetHeight || el.closest('[aria-hidden="true"], [hidden]')) continue;
@@ -1652,8 +1672,10 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
       }
       const r = el.getBoundingClientRect();
       if (r.width < 30 || r.height < 18) continue;
+      if (r.right <= 2 || r.left >= window.innerWidth - 2) continue;
       const st = getComputedStyle(el);
       if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) continue;
+      if (isClippedByAncestor(el)) continue;
       const txt = (el.innerText || el.textContent || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
       if (!txt) continue;
       const exactIdx = exactList.indexOf(txt);
@@ -1662,11 +1684,13 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
       const isPartial = partialIdx !== -1;
       if (isExact || isPartial) {
         const isActionBtn = el.matches('button, input[type="submit"], input[type="button"], [role="button"], a[data-testid="open-registration-form-button"]') ? 0 : 1;
+        const inVertView = (r.bottom > 0 && r.top < window.innerHeight) ? 0 : 1;
         matches.push({
           el,
           isExact,
           rankIdx: isExact ? exactIdx : partialIdx,
           isActionBtn,
+          inVertView,
           area: r.width * r.height
         });
       }
@@ -1676,13 +1700,23 @@ async function clickButtonByTexts(page, exactTexts = [], partialTexts = []) {
       (a.isExact !== b.isExact ? (a.isExact ? -1 : 1) : 0) ||
       (a.isActionBtn - b.isActionBtn) ||
       (a.rankIdx - b.rankIdx) ||
+      (a.inVertView - b.inVertView) ||
       (a.area - b.area)
     );
-    const target = matches[0].el;
-    target.setAttribute('data-fc-btn-target', '1');
-    target.scrollIntoView({ block: 'center', inline: 'center' });
-    const r = target.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (target.innerText || target.textContent || target.value || '').trim() };
+    for (const m of matches) {
+      const target = m.el;
+      target.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = target.getBoundingClientRect();
+      const cx = Math.max(4, Math.min(window.innerWidth - 4, r.left + r.width / 2));
+      const visTop = Math.max(0, r.top);
+      const visBottom = Math.min(window.innerHeight, r.bottom);
+      const cy = visBottom > visTop ? (visTop + (visBottom - visTop) / 2) : (r.top + r.height / 2);
+      if (r.right > 2 && r.left < window.innerWidth - 2 && visBottom > visTop && r.width >= 20 && r.height >= 16) {
+        target.setAttribute('data-fc-btn-target', '1');
+        return { x: cx, y: cy, text: (target.innerText || target.textContent || target.value || '').trim() };
+      }
+    }
+    return null;
   })(${JSON.stringify(exactTexts)}, ${JSON.stringify(partialTexts)})`).catch(() => null);
 
   if (!rect || rect.x <= 0) return null;
@@ -2690,6 +2724,59 @@ async function closeCreatorBrowser(page, connection, profileName) {
   }
 }
 
+const _bgDataDeleteQueue = [];
+const _bgDataDeleteSet = new Set();
+let _bgDataDeleteRunning = false;
+let _lastUncreatedCleanupAt = 0;
+
+function scheduleNextBgDataDelete(delayMs = 450) {
+  const t = setTimeout(() => {
+    void drainBgDataDeleteQueue();
+  }, delayMs);
+  t.unref?.();
+}
+
+async function drainBgDataDeleteQueue() {
+  if (_bgDataDeleteRunning) return;
+  _bgDataDeleteRunning = true;
+  const dirPath = _bgDataDeleteQueue.shift();
+  try {
+    if (!dirPath) return;
+    if (fs.existsSync(dirPath)) {
+      await fs.promises.rm(dirPath, {
+        recursive: true,
+        force: true,
+        maxRetries: 3,
+        retryDelay: 150
+      }).catch(() => {});
+    }
+  } catch {
+  } finally {
+    if (dirPath) _bgDataDeleteSet.delete(dirPath);
+    _bgDataDeleteRunning = false;
+    if (_bgDataDeleteQueue.length > 0) {
+      // Gentle pause between folders so UI, disk, and running browsers stay smooth even with hundreds queued
+      scheduleNextBgDataDelete(450);
+    }
+  }
+}
+
+function enqueueBackgroundDataDelete(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  const resolved = path.resolve(dirPath);
+  const dataRoot = path.resolve(storageRoot, 'data');
+  // Safety guard: never delete outside storageRoot/data
+  if (!resolved.startsWith(dataRoot + path.sep)) return false;
+  if (_bgDataDeleteSet.has(resolved)) return false;
+  if (!fs.existsSync(resolved)) return false;
+  _bgDataDeleteSet.add(resolved);
+  _bgDataDeleteQueue.push(resolved);
+  if (!_bgDataDeleteRunning && _bgDataDeleteQueue.length === 1) {
+    scheduleNextBgDataDelete(350);
+  }
+  return true;
+}
+
 async function deleteCreatorProfile(profileName, log = () => {}) {
   if (!profileName || typeof profileName !== 'string') return false;
   let removed = false;
@@ -2706,23 +2793,18 @@ async function deleteCreatorProfile(profileName, log = () => {}) {
   try { forgetUidCheck(profileName); } catch {}
 
   const dataDir = path.join(storageRoot, 'data', profileName);
-  if (fs.existsSync(dataDir)) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        fs.rmSync(dataDir, { recursive: true, force: true });
-        break;
-      } catch {
-        if (attempt === 0) await new Promise(r => setTimeout(r, 350));
-      }
-    }
-  }
+  enqueueBackgroundDataDelete(dataDir);
   if (removed) {
     log(`🗑️ Removed uncreated profile "${profileName}" from Profiles list.`);
   }
   return removed;
 }
 
-function cleanupUncreatedCreatorProfiles() {
+function cleanupUncreatedCreatorProfiles({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && now - _lastUncreatedCleanupAt < 60 * 1000) return [];
+  _lastUncreatedCleanupAt = now;
+
   const profilesDir = path.join(storageRoot, 'profiles');
   if (!fs.existsSync(profilesDir)) return [];
 
@@ -2763,9 +2845,7 @@ function cleanupUncreatedCreatorProfiles() {
       fs.unlinkSync(fullPath);
       try { forgetUidCheck(name); } catch {}
       const dataDir = path.join(storageRoot, 'data', name);
-      if (fs.existsSync(dataDir)) {
-        try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
-      }
+      enqueueBackgroundDataDelete(dataDir);
       removed.push(name);
     } catch {}
   }
@@ -2817,9 +2897,7 @@ function cleanupExpiredCreatorProfiles({ force = false, maxAgeMs = 24 * 60 * 60 
         fs.unlinkSync(fullPath);
         try { forgetUidCheck(name); } catch {}
         const dataDir = path.join(dataRootDir, name);
-        if (fs.existsSync(dataDir)) {
-          try { fs.rmSync(dataDir, { recursive: true, force: true }); } catch {}
-        }
+        enqueueBackgroundDataDelete(dataDir);
         deleted.push(name);
       } catch {}
     }
@@ -2838,10 +2916,9 @@ function cleanupExpiredCreatorProfiles({ force = false, maxAgeMs = 24 * 60 * 60 
         try {
           const st = fs.statSync(fullData);
           if (!st.isDirectory()) continue;
-          // Clean orphan data dirs older than 10 minutes
+          // Clean orphan data dirs older than 10 minutes quietly in background
           if ((now - (st.mtimeMs || st.birthtimeMs || 0)) >= 10 * 60 * 1000) {
-            fs.rmSync(fullData, { recursive: true, force: true });
-            orphansRemoved++;
+            if (enqueueBackgroundDataDelete(fullData)) orphansRemoved++;
           }
         } catch {}
       }
@@ -2849,7 +2926,7 @@ function cleanupExpiredCreatorProfiles({ force = false, maxAgeMs = 24 * 60 * 60 
   }
 
   if (deleted.length || orphansRemoved) {
-    console.log(`[AutoDelete24h] Cleaned ${deleted.length} expired (>24h) profile(s) & ${orphansRemoved} orphan data folder(s).`);
+    console.log(`[AutoDelete24h] Queued background delete for ${deleted.length} expired (>24h) profile(s) & ${orphansRemoved} orphan data folder(s).`);
   }
   return { ok: true, enabled, deleted, orphansRemoved };
 }
@@ -2864,7 +2941,7 @@ function startAutoDelete24hLoop(intervalMs = 10 * 60 * 1000) {
   }
   setTimeout(() => {
     try { cleanupExpiredCreatorProfiles(); } catch {}
-  }, 6000).unref?.();
+  }, 8000).unref?.();
   return _autoDelete24hTimer;
 }
 
@@ -2885,13 +2962,23 @@ async function saveAndSyncCreatorReport(sheetUrl, entry, log = () => {}) {
   return saved;
 }
 
-async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, uid = '', stage = 'Checkpoint', reason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").', page, connection, log }) {
+async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, uid = '', cookies = '', stage = 'Checkpoint', reason = 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").', page, connection, log }) {
   item.failStage = stage;
   item.failReason = reason;
-  log(`⛔ [${stage}] ${reason}${uid ? ` (UID: ${uid})` : ''} — closing browser "${finalName}" cleanly...`);
 
   const cleanNum = String(cleanPhone || '').replace(/^\+/, '');
-  const cleanUid = String(uid || item.uid || '').trim();
+  let cleanUid = String(uid || item.uid || '').trim();
+  let finalCookies = String(cookies || item.cookies || '').trim();
+  if (stage === 'Checkpoint' && page && (!finalCookies || !cleanUid)) {
+    const liveCk = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+    if (!cleanUid && liveCk?.uid) cleanUid = String(liveCk.uid).trim();
+    if (!finalCookies && liveCk?.cookies) finalCookies = String(liveCk.cookies).trim();
+  }
+  if (cleanUid) item.uid = cleanUid;
+  if (finalCookies) item.cookies = finalCookies;
+
+  log(`⛔ [${stage}] ${reason}${cleanUid ? ` (UID: ${cleanUid})` : ''} — closing browser "${finalName}" cleanly...`);
+
   const sheetUrl = job?.payload?.sheetUrl;
 
   if (stage === 'Checkpoint') {
@@ -2918,6 +3005,7 @@ async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, ui
       femaleName: item.femaleName,
       profileName: finalName,
       uid: cleanUid,
+      cookies: finalCookies,
       status: 'failed',
       stage,
       reason
@@ -3189,12 +3277,13 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
       page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job);
       await page.session?.send('Page.enable', {}, 3000).catch(() => {});
       await page.forceActive().catch(() => {});
+      await page.waitForTimeout(1200);
       const curFilterUrl = await page.evaluate(() => location.href, 2000).catch(() => '');
-      if (!curFilterUrl || !curFilterUrl.includes('facebook.com')) {
-        await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => {});
+      if (!curFilterUrl || (!curFilterUrl.includes('facebook.com') && !curFilterUrl.startsWith('chrome-error:'))) {
+        await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
       }
 
-      const ready = await waitForFilterPhoneInput(30000);
+      const ready = await waitForFilterPhoneInput(70000);
       if (!ready || ready.rateLimited) {
         const isRl = !!ready?.rateLimited;
         const msg = isRl
@@ -3266,8 +3355,8 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
             item.profileName = sessionName || '';
           } else if (needsPageReload || checkedInBrowser >= 10) {
             await page.evaluate('try { window.onbeforeunload = null; } catch {}').catch(() => {});
-            await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
-            const ready = await waitForFilterPhoneInput(18000);
+            await page.goto(FB_FILTER_REG_URL, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+            const ready = await waitForFilterPhoneInput(45000);
             if (!ready || ready.rateLimited) {
               lastFailureKind = ready?.rateLimited ? 'rate_limit' : 'timeout';
               lastFailureReason = ready?.rateLimited
@@ -3357,8 +3446,8 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
           if (el) el.dispatchEvent(new Event('blur', { bubbles: true }));
         })()`).catch(() => {});
 
-        // Poll Facebook blur validation (up to 2.8s normal, +1.2s if busy spinner active)
-        let checkDeadline = Date.now() + 2800;
+        // Poll Facebook blur validation (up to 3.8s normal, +1.2s if busy spinner active)
+        let checkDeadline = Date.now() + 3800;
         let extendedForBusy = false;
         let finalCheckState = null;
         while (Date.now() < checkDeadline) {
@@ -3911,14 +4000,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           // Clicking "OK" mid-wizard often leaves /reg/ on Phone/Gender instead of Name — clear beforeunload & reload fresh signup URL immediately.
           await page.evaluate('window.onbeforeunload = null; window.addEventListener("beforeunload", function(e){ e.stopImmediatePropagation(); }, true);', 1500).catch(() => {});
           await page.session?.send?.('Page.handleJavaScriptDialog', { accept: true }, 1500).catch(() => {});
-          await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+          await page.goto(targetSignupUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
           await page.waitForTimeout(350);
         }
       }
 
       log('Waiting for Facebook signup form (First name & Last name fields)...');
       const located = await waitForSignupForm(page, log, targetSignupUrl, {
-        timeoutMs: signupAttempt > 0 ? 18000 : 45000,
+        timeoutMs: signupAttempt > 0 ? 30000 : 75000,
         instantRateLimitExit: allowFreshBrowserRetry || !parsedProxy,
         job: { ...job, preOtpSignal: preOtpAbortCtrl.signal }
       });
@@ -4202,10 +4291,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         if (limitedMode && wizardStep > 0) {
           await page.waitForTimeout(350 + Math.floor(Math.random() * 250));
         }
-        const maxNextTries = wizardStep === 0 ? 25 : 7;
+        const maxNextTries = wizardStep === 0 ? 25 : 16;
         for (let t = 0; t < maxNextTries && !nextBtn; t++) {
           if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
           if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+          // On slow proxies, wait for next wizard screen to finish loading before pressing Next again
+          if (wizardStep > 0 && t > 0 && !ctrl.hasBirthday && !ctrl.hasGender && !ctrl.hasPhone && !ctrl.hasPassword) {
+            const refreshedCtrl = await detectSignupControls(page).catch(() => ({}));
+            if (refreshedCtrl.hasBirthday || refreshedCtrl.hasGender || refreshedCtrl.hasPhone || refreshedCtrl.hasPassword) {
+              ctrl = refreshedCtrl;
+              break;
+            }
+          }
           nextBtn = await clickButtonByTexts(page, ['next', 'continue'], ['next', 'continue']);
           if (!nextBtn) {
             if (t === 0 || t % 3 === 0) {
@@ -4225,6 +4322,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             await page.waitForTimeout(450);
           }
         }
+        if (wizardStep > 0 && !nextBtn && (ctrl.hasBirthday || ctrl.hasGender || ctrl.hasPhone || ctrl.hasPassword)) {
+          continue;
+        }
         if (!nextBtn && wizardStep === 0) {
           const stillOnName = await locateNameInputs(page);
           if (stillOnName && stillOnName.found && typeof page.keyboardPress === 'function') {
@@ -4235,19 +4335,54 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         if (!nextBtn) {
           const diag = await page.evaluate(`(() => {
             const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"]')).slice(0, 6)
-              .map(b => (b.innerText || b.textContent || b.value || '').trim()).filter(Boolean);
+              .map(b => {
+                const t = (b.innerText || b.textContent || b.value || '').trim();
+                const r = b.getBoundingClientRect();
+                const dis = b.disabled || b.getAttribute('aria-disabled') === 'true' ? ':dis' : '';
+                return t ? (t + '@' + Math.round(r.left) + ',' + Math.round(r.width) + dis) : '';
+              }).filter(Boolean);
             return { url: location.href, btns };
           })()`).catch(() => ({}));
           log(`⚠️ Wizard Next button not found on step ${wizardStep + 1} (url=${diag.url || ''}, btns=${JSON.stringify(diag.btns || [])})`);
           break;
         }
         log(`Mobile/wizard step: clicked "${nextBtn}" -> advancing...`);
-        await page.waitForTimeout(1150);
+        await page.waitForTimeout(1050);
         await dismissCookieBanner(page);
-        if (limitedMode && (!birthdayDone || !phoneDone || !passDone)) {
-          const nextCtrl = await detectSignupControls(page).catch(() => ({}));
-          if (!nextCtrl.hasBirthday && !nextCtrl.hasGender && !nextCtrl.hasPhone && !nextCtrl.hasPassword) {
-            await page.waitForTimeout(800);
+        if (!birthdayDone || !genderDone || !phoneDone || !passDone) {
+          const waitNextDeadline = Date.now() + (limitedMode ? 12000 : 6000);
+          while (Date.now() < waitNextDeadline) {
+            if (job?.controller?.signal?.aborted) throw new Error('Cancelled by user');
+            if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+            const flAdv = await handleFeatureLimitScreen(page, log, { instantExit: allowFreshBrowserRetry || !parsedProxy });
+            if (flAdv !== 'none') break;
+            const nextCtrl = await detectSignupControls(page).catch(() => ({}));
+            if (
+              (!birthdayDone && nextCtrl.hasBirthday) ||
+              (!genderDone && nextCtrl.hasGender) ||
+              (!phoneDone && nextCtrl.hasPhone) ||
+              (!passDone && nextCtrl.hasPassword)
+            ) {
+              break;
+            }
+            const nameStillPending = wizardStep === 0 ? await locateNameInputs(page).catch(() => null) : null;
+            const isBusyNow = await page.evaluate(`(() => {
+              const lower = (document.body?.innerText || '').toLowerCase();
+              if (/name polic|title or symbol|real name|couldn't create|unable to create|an error occurred|something went wrong|recently used|already in use|valid mobile|valid phone/i.test(lower)) return false;
+              if (lower.trim().length < 25) return true;
+              const hasProgress = Array.from(document.querySelectorAll('[role="progressbar"], [aria-busy="true"]')).some(el => {
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4 && getComputedStyle(el).display !== 'none';
+              });
+              if (hasProgress) return true;
+              return Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')).some(el => {
+                if (!el.offsetWidth || !el.offsetHeight) return false;
+                const txt = (el.innerText || el.value || '').trim().toLowerCase();
+                return (txt === 'next' || txt === 'continue') && (el.disabled || el.getAttribute('aria-disabled') === 'true');
+              });
+            })()`).catch(() => false);
+            if (!isBusyNow && (!nameStillPending || !nameStillPending.found)) break;
+            await page.waitForTimeout(500);
           }
         }
       }
@@ -4495,6 +4630,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             cleanPhone,
             finalName,
             uid: loginInfo.uid,
+            cookies: loginInfo.cookies || '',
             stage: 'Checkpoint',
             reason: 'Account hit Facebook Checkpoint on home/feed verification — skipped Sheet export & removed profile.',
             page,
@@ -4564,6 +4700,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             cleanPhone,
             finalName,
             uid: twofaRes.uid || loginInfo.uid,
+            cookies: twofaRes.cookies || loginInfo.cookies || '',
             stage: 'Checkpoint',
             reason: 'Account hit Facebook Checkpoint on profile page.',
             page,
@@ -4666,6 +4803,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
               cleanPhone,
               finalName,
               uid: finalUid,
+              cookies: finalCookies || '',
               stage: 'Checkpoint',
               reason: 'Account hit Facebook Checkpoint during Page creation — skipping Sheet sync & removing profile.',
               page,
@@ -4689,6 +4827,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             cleanPhone,
             finalName,
             uid: finalUid,
+            cookies: finalCookies || '',
             stage: 'Checkpoint',
             reason: 'Account hit Facebook Checkpoint right before export — skipped Without 2FA / Create ID & removed profile.',
             page,
@@ -4775,6 +4914,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
             cleanPhone,
             finalName,
             uid: loginInfo.uid || '',
+            cookies: loginInfo.cookies || '',
             stage: 'Checkpoint',
             reason: 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").',
             page,
@@ -4876,6 +5016,753 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         reason: item.failReason || err.message
       }, log);
     }
+  } finally {
+    job._preOtpControllers?.delete(preOtpAbortCtrl);
+    try { page?.session?.close?.(); } catch {}
+    try { connection?.browser?.session?.close?.(); } catch {}
+    if (finalName) {
+      activeCreatorProfiles.delete(finalName);
+      if (!keepProfile) {
+        item.profileName = null;
+        if (job.profileName === finalName) job.profileName = null;
+        await closeCreatorBrowser(null, null, finalName).catch(() => {});
+        await deleteCreatorProfile(finalName, log);
+      }
+    }
+  }
+}
+
+async function runSingleLoginConfirmItem(job, item, parsedProxy, {
+  slotIndex = 0,
+  parallelSlots = 1,
+  stickySessionsEnabled = false,
+  allowFreshBrowserRetry = false,
+  preOtpRetryCount = 0,
+  maxPreOtpRetries = 1
+} = {}) {
+  const {
+    platform = 'Windows',
+    browserProfileMode = 'guest',
+    alwaysRandomUa = true,
+    customUserAgent = '',
+    folder = 'General',
+    auto2fa = true,
+    autoExport = true,
+    autoProfilePic = false,
+    profilePicFolder = '',
+    aiPicFallback = true,
+    autoCreatePage = false,
+    sheetUrl = '',
+    screenBounds = null,
+    password = '',
+    loginPassword = ''
+  } = job.payload || {};
+
+  const prefix = job.total > 1 ? `[#${item.index}] ` : '';
+  const log = (msg) => logJob(job, `${prefix}${msg}`);
+  const rawCleanPhone = String(item.phone || '').trim();
+  const cleanPhone = (!rawCleanPhone.includes('@') && /^\d{11,15}$/.test(rawCleanPhone) && !/^0\d{10}$/.test(rawCleanPhone))
+    ? ('+' + rawCleanPhone)
+    : rawCleanPhone;
+  const cleanNumForSheet = cleanPhone.replace(/^\+/, '');
+  const cleanOtp = String(item.otp || '').trim();
+  const effectivePass = String(item.pass || loginPassword || password || 'Jahid@7').trim();
+  if (effectivePass) item.password = effectivePass;
+
+  let connection = null;
+  let page = null;
+  let finalName = null;
+  let keepProfile = false;
+  let otpSubmitted = false;
+  let activeItemProxy = null;
+  let resolvedProxyIp = '';
+  let reportEntrySaved = false;
+  const preOtpAbortCtrl = new AbortController();
+  if (!job._preOtpControllers) job._preOtpControllers = new Set();
+  job._preOtpControllers.add(preOtpAbortCtrl);
+
+  try {
+    item.state = 'running';
+    if (!cleanPhone) throw new Error('No phone number provided for Login & Confirm.');
+
+    const targetPlatform = ['Windows', 'macOS', 'Linux'].includes(platform) ? platform : 'Windows';
+    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || job.payload?.proxyString || parsedProxy.host || '') : null;
+    const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
+      ? inferredProxyGeo.locale
+      : 'en-US';
+    const useGuestBrowser = browserProfileMode !== 'fresh';
+    const profile = generateRandomProfile({ platforms: [targetPlatform], locale: matchedLocale });
+    profile.locale = matchedLocale;
+    profile.nativeGuestMode = true;
+    profile.useGuestFlag = useGuestBrowser;
+    profile.hardwareAcceleration = 'default';
+    profile.webgpu = 'on';
+    profile.tlsFeaturesDisabled = false;
+    profile.canvas = { mode: 'real' };
+    profile.audioContext = { mode: 'real' };
+    profile.clientRects = { mode: 'real' };
+    profile.webrtc = parsedProxy ? 'proxy-udp' : 'real';
+
+    if (targetPlatform === 'Windows') {
+      const detected = detectInstalledChromeVersion();
+      profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
+      profile.skipUserAgentFlag = true;
+      profile.skipCdpUaOverride = true;
+    } else if (alwaysRandomUa !== false || !customUserAgent.trim() || job.total > 1) {
+      profile.userAgent = generateRandomUserAgent(targetPlatform, { slotIndex });
+      profile.skipUserAgentFlag = true;
+    } else {
+      profile.userAgent = customUserAgent.trim();
+    }
+    item.userAgent = profile.userAgent;
+    job.userAgent = profile.userAgent;
+    log(`🔐 Login & Confirm Mode — UA (${targetPlatform}): ${profile.userAgent}`);
+
+    profile.folder = (typeof folder === 'string' && folder.trim()) ? folder.trim() : 'General';
+    const itemProxy = (parsedProxy && stickySessionsEnabled)
+      ? applyProxyStickySession(parsedProxy, `fblg${item.index}x${crypto.randomBytes(3).toString('hex')}`)
+      : parsedProxy;
+    activeItemProxy = itemProxy;
+    if (itemProxy) {
+      profile.proxy = itemProxy;
+      if (profile.webrtc === 'real') profile.webrtc = 'proxy-udp';
+      if (stickySessionsEnabled && itemProxy.username && itemProxy.username !== parsedProxy?.username) {
+        log(`🔒 Dedicated Sticky Proxy Session: ${itemProxy.username}`);
+      }
+    }
+
+    const profilesDir = path.join(storageRoot, 'profiles');
+    fs.mkdirSync(profilesDir, { recursive: true });
+    const existingNames = new Set(listProfiles());
+    const baseName = `fb-create-${crypto.randomBytes(3).toString('hex')}`;
+    finalName = baseName;
+    let idx = 2;
+    while (existingNames.has(finalName)) finalName = `${baseName}-${idx++}`;
+    profile.name = finalName;
+    profile.createdAt = new Date().toISOString();
+    profile.phone = cleanPhone;
+    profile.password = effectivePass;
+    numberNewProfile(profile, profilesDir);
+    activeCreatorProfiles.add(finalName);
+    const profileFile = path.join(profilesDir, finalName + '.json');
+    fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2));
+    item.profileName = finalName;
+    job.profileName = finalName;
+
+    const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: false });
+    await waitIfPaused(job);
+    if (job.controller.signal.aborted || job.stopRequested) throw new Error('Cancelled by user');
+
+    const FB_LOGIN_URL = 'https://www.facebook.com/login/';
+    log(`🚀 Launching Chrome → ${FB_LOGIN_URL} (${cleanPhone} · Pass: ${effectivePass}${cleanOtp ? ` · OTP: ${cleanOtp}` : ''})...`);
+    await startProfile(finalName, tileBounds
+      ? {
+          startMaximized: false,
+          ephemeralDebugPort: true,
+          windowOverride: { width: tileBounds.width, height: tileBounds.height },
+          windowPosition: { x: tileBounds.x, y: tileBounds.y },
+          openUrl: FB_LOGIN_URL
+        }
+      : { startMaximized: true, openUrl: FB_LOGIN_URL }
+    );
+    if (job.controller.signal.aborted) throw new Error('Cancelled by user');
+
+    const session = getSession(finalName);
+    if (!session || !session.cdpPort) throw new Error('Browser launched but CDP port unavailable');
+    if (itemProxy) {
+      inspectProxyLocation(itemProxy).then((loc) => {
+        if (loc?.ok && loc.ip) resolvedProxyIp = loc.ip;
+      }).catch(() => {});
+    }
+
+    connection = await connectOverCDP(session.cdpPort);
+    page = attachPauseGateToPage(connection.page || await connection.context.newPage(), job, preOtpAbortCtrl.signal);
+    await page.session?.send('Page.enable', {}, 3000).catch(() => {});
+    await page.forceActive().catch(() => {});
+    if (tileBounds && typeof page.setWindowBounds === 'function') {
+      await page.setWindowBounds({ left: tileBounds.x, top: tileBounds.y, width: tileBounds.width, height: tileBounds.height, windowState: 'normal' }).catch(() => {});
+    }
+
+    // Wait up to 60s for login inputs
+    const clickAllowAllCookiesModal = async () => {
+      const ckTarget = await page.evaluate(() => {
+        const txtAll = (document.body?.innerText || '').toLowerCase();
+        if (!txtAll.includes('allow the use of cookies')) return null;
+        const btns = Array.from(document.querySelectorAll('button, [role="button"], a, div[tabindex="0"]'));
+        const hits = [];
+        for (const el of btns) {
+          if (!el.offsetWidth || !el.offsetHeight) continue;
+          const t = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          if (t === 'allow all cookies' || t.includes('allow all cookies')) {
+            const r = el.getBoundingClientRect();
+            hits.push({ el, x: r.left + r.width / 2, y: r.top + r.height / 2, area: r.width * r.height });
+          }
+        }
+        if (!hits.length) return null;
+        hits.sort((a, b) => a.area - b.area);
+        hits[0].el.setAttribute('data-fc-allowck', '1');
+        return { x: hits[0].x, y: hits[0].y };
+      }, 3000).catch(() => null);
+      if (ckTarget) {
+        await page.mouseClick(ckTarget.x, ckTarget.y);
+        await page.waitForTimeout(250);
+        await page.evaluate(() => document.querySelector('[data-fc-allowck="1"]')?.click?.(), 2000).catch(() => {});
+        log('🍪 Clicked "Allow all cookies" on Facebook cookie popup...');
+        await page.waitForTimeout(900);
+        return true;
+      }
+      return false;
+    };
+
+    let formBoxes = null;
+    const formDeadline = Date.now() + 60000;
+    while (Date.now() < formDeadline) {
+      if (job.controller.signal.aborted || job.stopRequested) throw new Error('Cancelled by user');
+      if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+      await clickAllowAllCookiesModal();
+      const errCode = await page.evaluate(() => {
+        if (!location.href.startsWith('chrome-error://')) return null;
+        const m = (document.body?.innerText || '').match(/ERR_[A-Z0-9_]+/);
+        return m ? m[0] : 'CHROME_NETWORK_ERROR';
+      }, 2500).catch(() => null);
+      if (errCode) throw new Error(`Network/Proxy error (${errCode}) on facebook.com/login/`);
+
+      const hasInputs = await page.evaluate(() => {
+        const e = document.querySelector('input[name="email"], #email, input[type="text"]');
+        const p = document.querySelector('input[name="pass"], #pass, input[type="password"]');
+        return !!(e && p && e.offsetWidth > 20 && p.offsetWidth > 20);
+      }, 3000).catch(() => false);
+      if (hasInputs) {
+        await page.waitForTimeout(1400);
+        formBoxes = await page.evaluate(() => {
+          const e = document.querySelector('input[name="email"], #email, input[type="text"]');
+          const p = document.querySelector('input[name="pass"], #pass, input[type="password"]');
+          const all = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"], div[aria-label="Log in"], div[aria-label="Log In"]'));
+          const hits = [];
+          for (const el of all) {
+            const r = el.getBoundingClientRect();
+            if (r.width < 30 || r.height < 20 || r.y < 0 || r.y > window.innerHeight) continue;
+            const txt = (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            if (txt === 'log in' || txt === 'login' || el.name === 'login' || el.id === 'loginbutton') {
+              hits.push({ el, dis: !!(el.disabled || el.getAttribute('aria-disabled') === 'true'), x: r.left + r.width / 2, y: r.top + r.height / 2, area: r.width * r.height });
+            }
+          }
+          hits.sort((a, b) => (a.dis === b.dis ? b.area - a.area : (a.dis ? 1 : -1)));
+          const b = hits[0];
+          if (b) b.el.setAttribute('data-fc-loginbtn', '1');
+          const er = e?.getBoundingClientRect();
+          const pr = p?.getBoundingClientRect();
+          return {
+            email: er ? { x: er.left + er.width / 2, y: er.top + er.height / 2 } : null,
+            pass: pr ? { x: pr.left + pr.width / 2, y: pr.top + pr.height / 2 } : null,
+            btn: b ? { x: b.x, y: b.y } : null
+          };
+        }, 3000).catch(() => null);
+        if (formBoxes?.email && formBoxes?.pass && formBoxes?.btn) break;
+      }
+      await page.waitForTimeout(900);
+    }
+
+    if (!formBoxes?.email || !formBoxes?.pass || !formBoxes?.btn) {
+      throw new Error('Timed out waiting for Facebook login inputs on facebook.com/login/.');
+    }
+
+    const typeReactFieldSafely = async (selector, _unusedPt, val) => {
+      // Uses React's _valueTracker + HTMLInputElement setter + InputEvent so parallel Chrome windows never depend on OS foreground focus or suffer duplicate typing.
+      const res = await page.evaluate(`((sel, nextVal) => {
+        const el = document.querySelector(sel);
+        if (!el) return { ok: false, val: '' };
+        el.scrollIntoView({ block: 'center' });
+        el.focus();
+        const tracker = el._valueTracker;
+        if (tracker && typeof tracker.setValue === 'function') tracker.setValue('__force_diff__');
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(el, nextVal);
+        else el.value = nextVal;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, cancelable: true, inputType: 'insertText', data: nextVal }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        const r = el.getBoundingClientRect();
+        return { ok: el.value === nextVal, val: el.value, x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      })(${JSON.stringify(selector)}, ${JSON.stringify(val)})`, 3000).catch(() => ({ ok: false, val: '' }));
+      if (res?.ok) return true;
+      if (res?.x && res?.y) {
+        await page.mouseClick(res.x, res.y);
+        await page.waitForTimeout(80);
+        await page.keyboardType(val, 8);
+        await page.waitForTimeout(140);
+      }
+      const finalVal = await page.evaluate(`document.querySelector(${JSON.stringify(selector)})?.value || ''`, 2000).catch(() => '');
+      return finalVal === val;
+    };
+
+    log(`🔐 Login form ready — filling Number "${cleanPhone}" & Password ("${effectivePass}") → clicking "Log in"...`);
+    await typeReactFieldSafely('input[name="email"], #email, input[type="text"]', formBoxes.email, cleanPhone);
+    await page.waitForTimeout(140);
+    await typeReactFieldSafely('input[name="pass"], #pass, input[type="password"]', formBoxes.pass, effectivePass);
+    await page.waitForTimeout(220);
+    await page.mouseClick(formBoxes.btn.x, formBoxes.btn.y);
+    log('👆 Clicked "Log in" — waiting for cookie popup / confirmation screen...');
+
+    // Wait for confirmemail.php / logged-in feed / checkpoint / error
+    let otpEntered = false;
+    let loggedInOk = false;
+    let lastLoggedRoute = '';
+    let loginRetriedAt = Date.now();
+    let loginRetryDone = false;
+    const postLoginDeadline = Date.now() + 75000;
+    while (Date.now() < postLoginDeadline) {
+      if (job.controller.signal.aborted || job.stopRequested) throw new Error('Cancelled by user');
+      if (preOtpAbortCtrl.signal.aborted) throw new Error('AUTO_PAUSE_IP_CLOSE');
+      await page.waitForTimeout(1400);
+      await clickAllowAllCookiesModal();
+
+      const snap = await page.evaluate(() => {
+        const u = location.href;
+        const body = document.body?.innerText || '';
+        const lower = body.toLowerCase();
+        const emailVal = document.querySelector('input[name="email"], #email, input[type="text"]')?.value || '';
+        const passVal = document.querySelector('input[name="pass"], #pass, input[type="password"]')?.value || '';
+        const codeInp = Array.from(document.querySelectorAll('input')).find(el => {
+          if (!el.offsetWidth || !el.offsetHeight) return false;
+          const t = (el.getAttribute('type') || 'text').toLowerCase();
+          if (['hidden', 'submit', 'button', 'checkbox', 'radio'].includes(t)) return false;
+          const meta = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' ').toLowerCase();
+          return el.name === 'code' || el.name === 'n' || /code|otp|confirm/i.test(meta) || (/confirmemail|\/confirm/i.test(location.href) && t !== 'password');
+        });
+        let rc = null;
+        if (codeInp) {
+          codeInp.setAttribute('data-fc-otpinput', '1');
+          const r = codeInp.getBoundingClientRect();
+          rc = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+        const contBtn = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')).find(b => {
+          if (!b.offsetWidth || !b.offsetHeight) return false;
+          if (b.disabled || b.getAttribute('aria-disabled') === 'true') return false;
+          const t = (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          return ['continue', 'confirm', 'submit', 'next'].includes(t);
+        });
+        let brc = null;
+        if (contBtn) {
+          contBtn.setAttribute('data-fc-otpcont', '1');
+          const r = contBtn.getBoundingClientRect();
+          brc = { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (contBtn.innerText || contBtn.value || '').trim() };
+        }
+        const loginBtn = Array.from(document.querySelectorAll('button, [role="button"], div[aria-label="Log in"], div[aria-label="Log In"]')).find(b => {
+          const r = b.getBoundingClientRect();
+          if (r.width < 30 || r.height < 20) return false;
+          const t = (b.innerText || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+          return t === 'log in' || t === 'login';
+        });
+        const lbr = loginBtn ? loginBtn.getBoundingClientRect() : null;
+        return {
+          u,
+          body: body.replace(/\s+/g, ' ').trim(),
+          lower,
+          emailVal,
+          passVal,
+          rc,
+          brc,
+          loginBtnPt: lbr ? { x: lbr.left + lbr.width / 2, y: lbr.top + lbr.height / 2 } : null
+        };
+      }, 4000).catch(() => null);
+
+      const cRes = await page.session.send('Network.getCookies', {}, 3000).catch(() => ({ cookies: [] }));
+      const fbCk = (cRes.cookies || []).filter(c => c.domain && c.domain.includes('facebook.com'));
+      const cUser = fbCk.find(c => c.name === 'c_user')?.value || '';
+      const xs = fbCk.find(c => c.name === 'xs')?.value || '';
+      const cp = fbCk.find(c => c.name === 'checkpoint')?.value || '';
+      const cookieStr = fbCk.length ? (fbCk.map(c => `${c.name}=${c.value}`).join('; ') + ';') : '';
+
+      if (!snap) continue;
+      const normLower = snap.lower.replace(/[\u2018\u2019]/g, "'");
+      const routeShort = String(snap.u || '').split('?')[0];
+      if (routeShort && routeShort !== lastLoggedRoute && !/\/login\/?$/i.test(routeShort)) {
+        lastLoggedRoute = routeShort;
+        log(`📍 Page navigated → ${routeShort}${cUser ? ` (UID: ${cUser})` : ''}`);
+      }
+
+      if (cp || isCheckpointState(snap.u, normLower)) {
+        keepProfile = false;
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: cUser,
+          cookies: cookieStr,
+          stage: 'Checkpoint',
+          reason: 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").',
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
+      }
+
+      const hasLoginErr = !otpEntered && /isn't connected to an account|not connected to an account|wrong credentials|password that you've entered is incorrect|the password that you've entered is incorrect|incorrect password|doesn't match any account|find your account and log in|please enter your password/i.test(normLower);
+      if (hasLoginErr) {
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: cUser,
+          cookies: cookieStr,
+          stage: 'Login Failed',
+          reason: 'Incorrect phone number / password or account not found on Facebook login.',
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
+      }
+
+      if (!otpEntered && !loginRetryDone && Date.now() - loginRetriedAt > 14000 && /\/login\/?$/i.test(routeShort) && snap.loginBtnPt) {
+        loginRetryDone = true;
+        log('🔄 Still on login page after 14s — verifying fields & re-clicking "Log in"...');
+        if (snap.emailVal !== cleanPhone) {
+          await typeReactFieldSafely('input[name="email"], #email, input[type="text"]', formBoxes.email, cleanPhone);
+        }
+        if (snap.passVal !== effectivePass) {
+          await typeReactFieldSafely('input[name="pass"], #pass, input[type="password"]', formBoxes.pass, effectivePass);
+        }
+        await page.waitForTimeout(180);
+        await page.mouseClick(snap.loginBtnPt.x, snap.loginBtnPt.y);
+        continue;
+      }
+
+      if (!otpEntered && snap.rc && (normLower.includes('confirmation code') || normLower.includes('confirm your') || normLower.includes('enter the') || /confirmemail|\/confirm/i.test(snap.u))) {
+        if (!cleanOtp) {
+          throw new Error('Reached confirmemail.php OTP screen, but no OTP was provided for this number.');
+        }
+        log(`🔢 Confirmation screen loaded (UID: ${cUser || 'N/A'}) — typing OTP "${cleanOtp}"...`);
+        await typeReactFieldSafely('[data-fc-otpinput="1"]', snap.rc, cleanOtp);
+        await page.waitForTimeout(250);
+        otpSubmitted = true;
+
+        if (job.payload?.pauseAfterOtp === true) {
+          pauseFbCreatorJob(job.id, {
+            autoReason: `OTP "${cleanOtp}" বসানো হয়েছে — Continue দিন অথবা ▶️ Resume চাপুন!`,
+            autoType: 'otp_ready'
+          });
+          await waitIfPaused(job);
+          if (job.stopRequested || job.controller.signal.aborted) throw new Error('Cancelled by user');
+        }
+
+        if (snap.brc) {
+          await page.mouseClick(snap.brc.x, snap.brc.y);
+          log(`✅ Clicked "${snap.brc.text}" — waiting for Facebook confirmation result...`);
+        } else {
+          await page.keyboardPress('Enter').catch(() => {});
+          log('⏳ Pressed Enter on OTP — waiting for Facebook confirmation result...');
+        }
+        otpEntered = true;
+        continue;
+      }
+
+      if (otpEntered && (snap.lower.includes('is invalid') || snap.lower.includes('has expired') || snap.lower.includes('incorrect code') || snap.lower.includes("doesn't match") || snap.lower.includes('does not match'))) {
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: cUser,
+          cookies: cookieStr,
+          stage: 'OTP Invalid / Expired',
+          reason: `OTP "${cleanOtp}" is invalid, incorrect, or has expired.`,
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
+      }
+
+      if (cUser && xs && !/\/login|confirmemail|checkpoint/i.test(snap.u) && snap.body.length > 15) {
+        loggedInOk = true;
+        break;
+      }
+    }
+
+    if (!loggedInOk) {
+      const finCk = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+      await handleFatalFailureAndClose({
+        item,
+        job,
+        cleanPhone,
+        finalName,
+        uid: finCk.uid || '',
+        cookies: finCk.cookies || '',
+        stage: otpEntered ? 'OTP Verification' : 'Login Timeout',
+        reason: otpEntered
+          ? 'Stuck on confirmemail.php — number/OTP confirmation did not succeed.'
+          : 'Timed out waiting on facebook.com/login/.',
+        page,
+        connection,
+        log
+      });
+      page = null;
+      connection = null;
+      reportEntrySaved = true;
+      return;
+    }
+
+    // Confirmed & logged in! Run standard post-login Verification + 2FA/Pic/Page + Sheet Export
+    const shouldExport = autoExport !== false;
+    const shouldRun2fa = auto2fa !== false;
+    const hasPicFolder = !!(profilePicFolder && String(profilePicFolder).trim());
+    const shouldUploadPic = autoProfilePic !== false && (hasPicFolder || aiPicFallback !== false);
+
+    if (shouldExport) {
+      const loginInfo = await waitForLoggedInCookie(page, log, 60000, {
+        failFastOnCheckpoint: true,
+        auto2fa: shouldRun2fa
+      });
+      if (!loginInfo.ok || !loginInfo.uid) {
+        if (loginInfo.lastState === 'checkpoint') {
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: loginInfo.uid || '',
+            cookies: loginInfo.cookies || '',
+            stage: 'Checkpoint',
+            reason: 'Account blocked by Facebook Checkpoint ("Confirm you\'re human").',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
+        throw new Error('Account session could not be confirmed after login.');
+      }
+
+      keepProfile = true;
+      item.uid = loginInfo.uid;
+      job.uid = loginInfo.uid;
+      log(`✅ Logged in & confirmed inside Facebook (UID: ${loginInfo.uid})!`);
+      await dismissCookieBanner(page, log);
+      await dismissOnboardingNux(page, log).catch(() => {});
+      await clickButtonByTexts(page, ['not now'], ['not now']).catch(() => {});
+
+      const checkLivePageCheckpoint = async () => {
+        const curPage = await page.evaluate(() => ({
+          url: location.href,
+          lower: (document.body?.innerText || '').toLowerCase()
+        }), 3500).catch(() => ({ url: '', lower: '' }));
+        return isCheckpointState(curPage.url, curPage.lower);
+      };
+
+      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 25000 }).catch(() => {});
+      await page.waitForTimeout(shouldRun2fa ? 700 : 1200);
+      await dismissOnboardingNux(page, log).catch(() => {});
+      if (await checkLivePageCheckpoint()) {
+        keepProfile = false;
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: loginInfo.uid,
+          cookies: loginInfo.cookies || '',
+          stage: 'Checkpoint',
+          reason: 'Account hit Facebook Checkpoint on home/feed verification — skipped Sheet export & removed profile.',
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
+      }
+
+      let twofaRes = { ok: true, verified: true, twoFactorSecret: '', uid: loginInfo.uid, cookies: loginInfo.cookies };
+      if (shouldRun2fa) {
+        twofaRes = await enableTwoFactorAndExport(page, { password: effectivePass, log, signal: job.controller.signal });
+        if (twofaRes && twofaRes.checkpoint) {
+          keepProfile = false;
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: twofaRes.uid || loginInfo.uid,
+            cookies: twofaRes.cookies || loginInfo.cookies || '',
+            stage: 'Checkpoint',
+            reason: 'Account hit Facebook Checkpoint during 2FA setup.',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
+      } else {
+        log(`⚡ Without-2FA Mode active: ${shouldUploadPic ? 'uploading Profile Pic & exporting' : 'saving Cookies & exporting to Sheet'}...`);
+      }
+
+      let picRes = { ok: false, skipped: true };
+      if (shouldUploadPic) {
+        picRes = await maybeUploadProfilePicture(page, {
+          uid: twofaRes.uid || loginInfo.uid,
+          autoProfilePic,
+          profilePicFolder,
+          aiPicFallback,
+          log,
+          signal: job.controller.signal
+        });
+        if (picRes && picRes.checkpoint) {
+          keepProfile = false;
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: twofaRes.uid || loginInfo.uid,
+            cookies: twofaRes.cookies || loginInfo.cookies || '',
+            stage: 'Checkpoint',
+            reason: 'Account hit Facebook Checkpoint on profile page.',
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
+      }
+
+      const freshSession = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+      const finalUid = freshSession.uid || twofaRes.uid || loginInfo.uid;
+      const finalCookies = freshSession.cookies || twofaRes.cookies || loginInfo.cookies;
+      const finalSecret = twofaRes.twoFactorSecret || '';
+
+      let pageStatus = 'No Create';
+      if (autoCreatePage) {
+        try {
+          const pageRes = await createFacebookPageOnPage(page, { pageName: generateRandomPageName(), log, signal: job.controller.signal });
+          if (pageRes?.ok && pageRes.pageName) {
+            pageStatus = pageRes.pageName;
+            item.createdPageName = pageRes.pageName;
+          }
+        } catch {}
+      }
+
+      if (await checkLivePageCheckpoint()) {
+        keepProfile = false;
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: finalUid,
+          cookies: finalCookies || '',
+          stage: 'Checkpoint',
+          reason: 'Account hit Facebook Checkpoint right before export — skipped Without 2FA / Create ID & removed profile.',
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
+      }
+
+      try {
+        const updatedProf = JSON.parse(fs.readFileSync(profileFile, 'utf8'));
+        updatedProf.uid = finalUid;
+        updatedProf.phone = cleanNumForSheet;
+        updatedProf.password = effectivePass;
+        if (finalSecret) updatedProf.twoFactorSecret = finalSecret;
+        if (finalCookies) updatedProf.importCookie = finalCookies;
+        updatedProf.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: 'Login & Confirm Mode' };
+        fs.writeFileSync(profileFile, JSON.stringify(updatedProf, null, 2));
+      } catch {}
+
+      const record = {
+        number: cleanNumForSheet,
+        uid: finalUid,
+        pass: effectivePass,
+        twoFactor: finalSecret,
+        mode: shouldRun2fa && finalSecret ? 'with_2fa' : 'no_2fa',
+        cookies: finalCookies,
+        profileName: finalName,
+        page: pageStatus
+      };
+      const localSaved = saveAccountLocally(record);
+      log(`💾 Saved locally to ${path.basename(localSaved.csvPath)} (Number | UID | Pass | 2FA | Cookies | Page: ${pageStatus})`);
+
+      if (sheetUrl && sheetUrl.trim()) {
+        log('📤 Syncing account row to Live Google Sheet...');
+        const sheetRes = await pushToLiveSheet(sheetUrl, record);
+        if (sheetRes.ok) {
+          item.sheetSynced = true;
+          log(`✅ Live Google Sheet updated [${sheetRes.tab || (record.mode === 'no_2fa' ? 'Without 2FA' : 'Create ID')}]! (UID: ${finalUid})`);
+        } else {
+          log(`⚠️ Live Sheet sync error: ${sheetRes.message}`);
+        }
+      }
+
+      saveCreatorReportEntry({
+        number: cleanNumForSheet,
+        otp: item.otp,
+        femaleName: item.femaleName,
+        profileName: finalName,
+        uid: finalUid,
+        twoFactor: finalSecret,
+        cookies: finalCookies,
+        status: 'success',
+        stage: shouldRun2fa ? 'Login & 2FA' : 'Login (Without 2FA)',
+        reason: `Logged in & confirmed (UID ${finalUid}) & exported cleanly.`
+      });
+      reportEntrySaved = true;
+
+      await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+      page = null;
+      connection = null;
+    }
+
+    item.state = 'completed';
+    job.completed++;
+  } catch (err) {
+    const isCancel = job.controller.signal.aborted || job.stopRequested || /cancelled/i.test(err.message);
+    if (!isCancel && !otpSubmitted && !item.uid && allowFreshBrowserRetry && /proxy|tunnel|ERR_|timed out|CDP/i.test(String(err?.message || ''))) {
+      log(`🔄 Pre-OTP Login error (${err.message}) — retrying with NEW proxy IP (${preOtpRetryCount + 1}/${maxPreOtpRetries})...`);
+      await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+      page = null;
+      connection = null;
+      return 'fresh_retry_rate_limit';
+    }
+    log(`❌ Error: ${err.message}`);
+    item.state = isCancel ? 'cancelled' : 'failed';
+    item.error = err.message;
+    if (!isCancel) job.failed++;
+    await saveAndSyncCreatorReport(job?.payload?.sheetUrl, {
+      number: cleanNumForSheet,
+      otp: item.otp,
+      profileName: finalName || '',
+      uid: item.uid || '',
+      status: isCancel ? 'cancelled' : 'failed',
+      stage: item.failStage || 'Login & Confirm',
+      reason: item.failReason || err.message
+    }, log);
   } finally {
     job._preOtpControllers?.delete(preOtpAbortCtrl);
     try { page?.session?.close?.(); } catch {}
@@ -5180,7 +6067,8 @@ async function executeFbCreatorJob(job) {
                 await new Promise(r => setTimeout(r, 900));
               }
               const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
-              const outcome = await runSingleAccountItem(job, current, liveProxy, {
+              const runnerFn = job.payload?.loginConfirmMode === true ? runSingleLoginConfirmItem : runSingleAccountItem;
+              const outcome = await runnerFn(job, current, liveProxy, {
                 slotIndex,
                 parallelSlots: limit,
                 stickySessionsEnabled: liveSticky,
@@ -5236,15 +6124,22 @@ async function executeFbCreatorJob(job) {
 
 function buildCreatorQueueItem(acc, index) {
   let rawPhone = String(acc?.phone || '').trim();
+  let rawPass = String(acc?.pass || acc?.password || '').trim();
   let rawOtp = String(acc?.otp || '').trim();
   if (!rawOtp && /[|\t,:;/]/.test(rawPhone)) {
     const parts = rawPhone.split(/[|\t,:;/]+/).map(s => s.trim()).filter(Boolean);
     rawPhone = parts[0] || '';
-    rawOtp = (parts[1] || '').split(/\s+/)[0] || '';
+    if (parts.length >= 3) {
+      if (!rawPass) rawPass = parts[1] || '';
+      rawOtp = (parts[2] || '').split(/\s+/)[0] || '';
+    } else {
+      rawOtp = (parts[1] || '').split(/\s+/)[0] || '';
+    }
   }
   return {
     index,
     phone: rawPhone,
+    pass: rawPass,
     otp: rawOtp,
     profileName: null,
     uid: null,
@@ -5372,6 +6267,14 @@ function updateLiveFbCreatorJob(jobId, updates = {}) {
     if (typeof updates.limitedMode === 'boolean' && updates.limitedMode !== (job.payload.limitedMode === true)) {
       job.payload.limitedMode = updates.limitedMode;
       changedNotes.push(`Limited Mobile: ${updates.limitedMode ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.loginConfirmMode === 'boolean' && updates.loginConfirmMode !== (job.payload.loginConfirmMode === true)) {
+      job.payload.loginConfirmMode = updates.loginConfirmMode;
+      changedNotes.push(`Login & Confirm: ${updates.loginConfirmMode ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.loginPassword === 'string' && updates.loginPassword !== job.payload.loginPassword) {
+      job.payload.loginPassword = updates.loginPassword;
+      changedNotes.push('Login Password Updated');
     }
     if (typeof updates.pauseAfterOtp === 'boolean' && updates.pauseAfterOtp !== (job.payload.pauseAfterOtp === true)) {
       job.payload.pauseAfterOtp = updates.pauseAfterOtp;
@@ -5846,9 +6749,11 @@ module.exports = {
   parseProxyInput,
   supportsStickySessionTag,
   applyProxyStickySession,
+  computeParallelWindowBounds,
   cleanupUncreatedCreatorProfiles,
   cleanupExpiredCreatorProfiles,
   startAutoDelete24hLoop,
+  enqueueBackgroundDataDelete,
   generateRandomFemaleName,
   generateRandomMaleName,
   generateRandomBirthday,

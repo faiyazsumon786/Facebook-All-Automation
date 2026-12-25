@@ -1569,6 +1569,39 @@ if (window.fsApp?.integratedTitleBar) {
     <div class="fc-col">
       <div class="card" style="padding:18px;">
         <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
+          <svg class="icon proxy" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-proxy"/></svg>
+          Proxy Settings (ঐচ্ছিক)
+        </h3>
+
+        <div class="fc-proxy-row" style="margin-bottom:8px;">
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy Type</label>
+            <select id="pc-proxy-scheme">
+              <option value="http" selected>HTTP</option>
+              <option value="socks5">SOCKS5</option>
+              <option value="https">HTTPS</option>
+            </select>
+          </div>
+          <div style="min-width:0;">
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy String (<code>host:port:user:pass</code>)</label>
+            <div style="display:flex;gap:6px;min-width:0;">
+              <input type="text" id="pc-proxy-string" placeholder="host:port:username:password (খালি রাখলে প্রোফাইলের প্রক্সি/ডাইরেক্ট নেবে)" autocomplete="off" style="flex:1;min-width:0;font-family:monospace;font-size:12.5px;">
+              <button type="button" id="pc-proxy-check" class="btn-secondary" style="font-size:12px;padding:0 10px;flex-shrink:0;" title="Check live Proxy Country &amp; IP">🌍 Check IP</button>
+              <button type="button" id="pc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Clear proxy">Clear</button>
+            </div>
+          </div>
+        </div>
+        <div id="pc-proxy-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
+          No proxy set — will use each profile's saved proxy or direct network.
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;color:#93c5fd;margin-top:8px;">
+          <input type="checkbox" id="pc-sticky-session" checked>
+          <span>🔒 Auto Unique Sticky IP per Profile (<code>-session-xxx</code>) — প্রতিটি প্রোফাইলের জন্য আলাদা নতুন IP ব্যবহার করবে</span>
+        </label>
+      </div>
+
+      <div class="card" style="padding:18px;">
+        <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
           <svg class="icon" aria-hidden="true"><use href="#icon-create"/></svg>
           Page Information
         </h3>
@@ -1603,9 +1636,18 @@ if (window.fsApp?.integratedTitleBar) {
           <textarea id="pc-bio" rows="2" placeholder="Welcome to our page! Watch daily high quality reels & updates." style="width:100%;box-sizing:border-box;font-size:13px;padding:8px 10px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);resize:vertical;"></textarea>
         </div>
 
-        <div style="display:grid;grid-template-columns:1fr;gap:12px;margin-bottom:16px;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:16px;">
           <div>
-            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:13px;">Safety Delay Between Pages (seconds)</label>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:13px;">Parallel Browsers (Sheet Mode)</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" id="pc-parallel-less" class="btn-secondary" style="width:36px;height:36px;padding:0;font-size:16px;">−</button>
+              <input type="number" id="pc-parallel" value="2" min="1" max="8" style="flex:1;min-width:0;text-align:center;font-weight:700;padding:8px 6px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);">
+              <button type="button" id="pc-parallel-more" class="btn-secondary" style="width:36px;height:36px;padding:0;font-size:16px;">+</button>
+            </div>
+            <p class="muted" style="margin:4px 0 0 0;font-size:11px;">Without 2FA Sheet-এ একসাথে ২–৪টি ব্রাউজার চালানো সবচেয়ে সেফ।</p>
+          </div>
+          <div>
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:13px;">Safety Delay (seconds)</label>
             <input type="number" id="pc-delay" value="25" min="5" max="180" style="width:100%;box-sizing:border-box;padding:8px 12px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);">
             <p class="muted" style="margin:4px 0 0 0;font-size:11px;">Keeps profiles safe from Meta rate limits.</p>
           </div>
@@ -1620,16 +1662,43 @@ if (window.fsApp?.integratedTitleBar) {
 
     <!-- Right Profile Selector & Progress Column -->
     <div style="display:flex;flex-direction:column;gap:16px;">
-      <!-- Profile Checklist & Execution Settings -->
+      <!-- Profile / Sheet Source & Execution Settings -->
       <div class="card" style="padding:18px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
           <h3 style="margin:0;display:flex;align-items:center;gap:8px;">
             <svg class="icon" aria-hidden="true"><use href="#icon-profiles"/></svg>
-            Target Profiles
+            Account Source
           </h3>
           <span id="pc-selected-count" class="muted" style="font-size:12px;">0 of 0 selected</span>
         </div>
-        
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px;">
+          <label style="display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:var(--radius);border:1px solid var(--line);background:var(--field);cursor:pointer;font-size:12px;font-weight:600;">
+            <input type="radio" name="pc-source-mode" id="pc-source-profiles" value="profiles" checked>
+            <span>📁 Saved Profiles</span>
+          </label>
+          <label style="display:flex;align-items:center;gap:7px;padding:8px 10px;border-radius:var(--radius);border:1px solid rgba(20,184,166,0.38);background:rgba(20,184,166,0.08);cursor:pointer;font-size:12px;font-weight:600;color:#5eead4;">
+            <input type="radio" name="pc-source-mode" id="pc-source-sheet" value="sheet_without_2fa">
+            <span>📊 Without 2FA Sheet</span>
+          </label>
+        </div>
+
+        <div id="pc-sheet-panel" class="hidden" style="margin-bottom:12px;padding:10px;border-radius:var(--radius);background:rgba(15,118,110,0.1);border:1px solid rgba(20,184,166,0.3);">
+          <label style="display:block;font-weight:600;margin-bottom:5px;font-size:12px;color:#5eead4;">Live Google Sheet Web App URL (Without 2FA ট্যাব থেকে সিরিয়ালি "No Create" নেবে)</label>
+          <div style="display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;">
+            <input type="text" id="pc-sheet-url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" style="flex:1;min-width:150px;font-family:monospace;font-size:11.5px;padding:6px 8px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);">
+            <button type="button" id="pc-sheet-load-btn" class="btn-secondary" style="font-size:11.5px;padding:5px 10px;">🔄 Check No Create</button>
+            <button type="button" id="pc-show-sheet-script" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:5px 9px;color:#93c5fd;">📋 Script</button>
+          </div>
+          <div id="pc-sheet-pending-preview" style="max-height:140px;overflow-y:auto;font-size:11.5px;padding:8px;border-radius:var(--radius);background:#05070c;border:1px solid var(--line);color:#94a3b8;">
+            "🔄 Check No Create" চাপুন — <b>Without 2FA</b> ট্যাবের কয়টি আইডিতে <code>No Create</code> আছে দেখাবে।
+          </div>
+          <p class="muted" style="margin:7px 0 0 0;font-size:11px;line-height:1.45;">
+            সিরিয়ালি কুকিজ দিয়ে লগইন করে পেজ বানাবে → সফল হলে <b>Page</b> ঘরে পেজের নাম লিখবে; না হলে <b>Limit / Failed</b> স্ট্যাটাস দেবে; আর Suspend হলে পুরো রো <b>লাল (Red)</b> + <b>Suspended</b> করবে।
+          </p>
+        </div>
+
+        <div id="pc-profiles-panel">
         <div style="display:flex;gap:8px;margin-bottom:8px;">
           <input type="text" id="pc-profile-search" placeholder="Search profiles by name or UID..." style="flex:1;box-sizing:border-box;padding:6px 10px;font-size:12px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);">
           <select id="pc-folder-filter" style="max-width:130px;box-sizing:border-box;padding:6px 8px;font-size:12px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);">
@@ -1646,28 +1715,31 @@ if (window.fsApp?.integratedTitleBar) {
         <div id="pc-profile-list" style="max-height:190px;overflow-y:auto;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);padding:4px;">
           <p class="muted" style="padding:8px;">Loading profiles...</p>
         </div>
+        </div>
 
         <!-- Profile Execution Strategy (একটার পর একটা ট্রাই করার অপশন) -->
-        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
-          <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12px;color:var(--fg);">
-            Execution Strategy (প্রোফাইল ট্রাই করার পদ্ধতি)
-          </label>
-          <select id="pc-execution-mode" style="width:100%;box-sizing:border-box;padding:8px 10px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);font-size:12px;">
-            <option value="failover" selected>Sequential & Auto-Failover (একটার পর একটা · লিমিট আসলে পরেরটায় যাবে)</option>
-            <option value="round_robin">Round-Robin (ঘুরিয়ে ফিরিয়ে প্রতি প্রোফাইলে ১টি করে বানাবে)</option>
-            <option value="single_first">Single Profile (শুধুমাত্র প্রথম সিলেক্টেড প্রোফাইলে সব বানাবে)</option>
-          </select>
-          <p class="muted" id="pc-mode-desc" style="margin:5px 0 0 0;font-size:11px;line-height:1.4;">
-            প্রথমে ১ম প্রোফাইলে ট্রাই করবে। ফেসবুক লিমিট বা ব্লক দিলে স্বয়ংক্রিয়ভাবে পরবর্তী প্রোফাইলে ট্রাই করবে।
-          </p>
+        <div id="pc-strategy-wrap" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+          <div id="pc-execution-mode-wrap">
+            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12px;color:var(--fg);">
+              Execution Strategy (প্রোফাইল ট্রাই করার পদ্ধতি)
+            </label>
+            <select id="pc-execution-mode" style="width:100%;box-sizing:border-box;padding:8px 10px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);font-size:12px;">
+              <option value="failover" selected>Sequential & Auto-Failover (একটার পর একটা · লিমিট আসলে পরেরটায় যাবে)</option>
+              <option value="round_robin">Round-Robin (ঘুরিয়ে ফিরিয়ে প্রতি প্রোফাইলে ১টি করে বানাবে)</option>
+              <option value="single_first">Single Profile (শুধুমাত্র প্রথম সিলেক্টেড প্রোফাইলে সব বানাবে)</option>
+            </select>
+            <p class="muted" id="pc-mode-desc" style="margin:5px 0 0 0;font-size:11px;line-height:1.4;">
+              প্রথমে ১ম প্রোফাইলে ট্রাই করবে। ফেসবুক লিমিট বা ব্লক দিলে স্বয়ংক্রিয়ভাবে পরবর্তী প্রোফাইলে ট্রাই করবে।
+            </p>
+          </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px;align-items:center;">
             <div>
-              <label style="display:block;font-weight:600;margin-bottom:4px;font-size:11px;">Max Pages / Profile</label>
+              <label style="display:block;font-weight:600;margin-bottom:4px;font-size:11px;">Max Pages / ID</label>
               <input type="number" id="pc-max-per-profile" value="1" min="1" max="50" style="width:100%;box-sizing:border-box;padding:6px 8px;background:var(--field);border:1px solid var(--line);border-radius:var(--radius);color:var(--fg);font-size:12px;" title="প্রতি প্রোফাইলে সর্বোচ্চ কয়টি পেজ বানিয়ে পরেরটায় যাবে">
-              <small class="muted" style="font-size:10px;">প্রতি প্রোফাইলে সর্বোচ্চ পেজ (ডিফল্ট: ১)</small>
+              <small class="muted" style="font-size:10px;">প্রতি আইডিতে সর্বোচ্চ পেজ (ডিফল্ট: ১)</small>
             </div>
-            <div>
+            <div id="pc-auto-retry-wrap">
               <label style="display:flex;align-items:center;gap:6px;font-size:11px;font-weight:500;cursor:pointer;margin-top:12px;">
                 <input type="checkbox" id="pc-auto-retry-next" class="modern-check" checked>
                 <span>Auto-failover on Limit</span>
@@ -1898,6 +1970,23 @@ if (window.fsApp?.integratedTitleBar) {
             <button type="button" id="fc-refresh-ua" class="btn-ghost" style="font-size:11px;padding:2px 8px;border:1px solid var(--line);">↻ New UA</button>
           </div>
           <input type="text" id="fc-ua-preview" readonly style="font-family:monospace;font-size:11px;color:#93c5fd;padding:6px 8px;" placeholder="Random User-Agent will be generated automatically...">
+        </div>
+
+        <div class="fc-hover-card" style="margin-bottom:10px;padding:9px 12px;border-radius:var(--radius);background:rgba(245,158,11,0.09);border:1px solid rgba(245,158,11,0.34);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:700;font-size:12.5px;color:#fcd34d;">
+              <input type="checkbox" id="fc-login-confirm-mode">
+              <span>🔐 Login &amp; Confirm Mode (facebook.com/login/ — Number | Pass | OTP → Without 2FA / Checkpoint Sheet)</span>
+            </label>
+            <span class="fc-hover-hint">▾</span>
+          </div>
+          <div class="fc-hover-body">
+            <p class="muted" style="margin:4px 0 8px 24px;font-size:11px;line-height:1.45;">টিক দিলে ধাপ ২-এর <b>Number &amp; OTP List</b> (<code>Number OTP</code> বা <code>Number|OTP</code> অথবা <code>Number|Pass|OTP</code>) নিয়ে <code>facebook.com/login/</code>-এ লগইন করে <b>Allow all cookies</b> + <b>OTP</b> কনফার্ম করবে → সফল হলে <b>Without 2FA / Create ID</b> Sheet ও কনসোলে আপডেট দেবে, Checkpoint হলে কুকিজসহ <b>Checkpoint Id</b> Sheet-এ সেভ করবে।</p>
+            <div style="display:flex;align-items:center;gap:8px;margin:0 0 0 24px;flex-wrap:wrap;">
+              <label for="fc-login-password" style="font-size:11px;color:#fde68a;font-weight:600;white-space:nowrap;">Login Password:</label>
+              <input type="text" id="fc-login-password" value="Jahid@7" placeholder="Default: Jahid@7" autocomplete="off" style="flex:1;min-width:160px;font-size:11.5px;padding:5px 8px;">
+            </div>
+          </div>
         </div>
 
         <div class="fc-hover-card" style="margin-bottom:10px;padding:9px 12px;border-radius:var(--radius);background:rgba(16,185,129,0.08);border:1px solid rgba(16,185,129,0.28);">

@@ -200,8 +200,7 @@ async function dismissSaveDeviceWithNotNow(page, log) {
       attrName: 'data-fc-notnow'
     });
     if (!targetInfo) {
-      usedLabel = 'OK';
-      targetInfo = await clickOverlayActionTarget(page, {
+      const okTarget = await clickOverlayActionTarget(page, {
         exactTexts: ['ok', 'save', 'save info', 'yes'],
         partialTexts: ['save info'],
         hrefToken: 'save-device/save',
@@ -210,6 +209,10 @@ async function dismissSaveDeviceWithNotNow(page, log) {
         submitForm: attempt >= 1,
         attrName: 'data-fc-saveok'
       });
+      if (okTarget) {
+        usedLabel = 'OK';
+        targetInfo = okTarget;
+      }
     }
     if (attempt === 0 && targetInfo && typeof log === 'function') {
       log(`👆 Tapping "${usedLabel}" (${targetInfo.tag} @ ${Math.round(targetInfo.x)},${Math.round(targetInfo.y)})...`);
@@ -270,9 +273,11 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
   let confirmNoticed = false;
   let lastState = 'no_cookie';
   let lastUid = '';
+  let lastCookies = '';
 
   while (Date.now() < deadline) {
     const { uid, cookies } = await extractFacebookCookiesAndUid(page);
+    if (cookies) lastCookies = cookies;
     const state = await page.evaluate(() => ({
       url: location.href,
       lower: (document.body?.innerText || '').toLowerCase()
@@ -304,7 +309,7 @@ async function waitForLoggedInCookie(page, log, timeoutMs = 120000, opts = {}) {
         }
       }
       if (failFastOnCheckpoint && checkpointStreak >= 2) {
-        return { ok: false, uid: lastUid, cookies: '', lastState: 'checkpoint' };
+        return { ok: false, uid: lastUid, cookies: lastCookies, lastState: 'checkpoint' };
       }
       await page.waitForTimeout(1200);
       continue;
