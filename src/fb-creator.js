@@ -4729,8 +4729,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     const hasPicFolder = !!(profilePicFolder && String(profilePicFolder).trim());
     const shouldUploadPic = autoProfilePic !== false && (hasPicFolder || aiPicFallback !== false);
     if (shouldExport && (otpFinished || (phoneOk && passOk))) {
+      const effectiveSheetUrl = String(sheetUrl || loadSheetUrl() || '').trim();
       log(`Waiting for confirmed logged-in Facebook session before ${shouldRun2fa ? '2FA setup' : (shouldUploadPic ? 'Profile Pic & Export' : 'Sheet Export')}...`);
-      const cookieWaitTimeoutMs = (!otpFinished && item.otp) ? 8000 : 120000;
+      const cookieWaitTimeoutMs = (!otpFinished && item.otp) ? 45000 : 120000;
       const loginInfo = await waitForLoggedInCookie(page, log, cookieWaitTimeoutMs, {
         failFastOnCheckpoint: true,
         auto2fa: shouldRun2fa
@@ -4800,11 +4801,24 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           cookies: loginInfo.cookies
         };
         if (shouldRun2fa) {
-          twofaRes = await enableTwoFactorAndExport(page, {
-            password: cleanPassword,
-            log,
-            signal: job.controller.signal
-          });
+          try {
+            twofaRes = await enableTwoFactorAndExport(page, {
+              password: cleanPassword,
+              log,
+              signal: job.controller.signal
+            });
+          } catch (twofaErr) {
+            if (job.controller.signal.aborted || job.stopRequested) throw twofaErr;
+            log(`⚠️ 2FA step error (${twofaErr.message}) — saving confirmed account to Without 2FA & Sheet...`);
+            twofaRes = {
+              ok: false,
+              verified: false,
+              restricted: true,
+              twoFactorSecret: '',
+              uid: loginInfo.uid,
+              cookies: loginInfo.cookies
+            };
+          }
           if (twofaRes && twofaRes.checkpoint) {
             keepProfile = false;
             await handleFatalFailureAndClose({
@@ -4830,14 +4844,20 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
 
         let picRes = { ok: false, skipped: true };
         if (shouldUploadPic) {
-          picRes = await maybeUploadProfilePicture(page, {
-            uid: twofaRes.uid || loginInfo.uid,
-            autoProfilePic,
-            profilePicFolder,
-            aiPicFallback,
-            log,
-            signal: job.controller.signal
-          });
+          try {
+            picRes = await maybeUploadProfilePicture(page, {
+              uid: twofaRes.uid || loginInfo.uid,
+              autoProfilePic,
+              profilePicFolder,
+              aiPicFallback,
+              log,
+              signal: job.controller.signal
+            });
+          } catch (picErr) {
+            if (job.controller.signal.aborted || job.stopRequested) throw picErr;
+            log(`⚠️ Profile Pic step error (${picErr.message}) — continuing directly to save & Sheet export...`);
+            picRes = { ok: false, message: picErr.message };
+          }
         } else {
           log('⏭️ Profile Pic skipped (disabled or no folder selected) — proceeding directly to save & close browser...');
         }
@@ -5003,14 +5023,14 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         const localSaved = saveAccountLocally(record);
         log(`💾 Saved locally to ${path.basename(localSaved.csvPath)} (Number | UID | Pass | 2FA | Cookies | Page: ${pageStatus})`);
 
-        if (sheetUrl && sheetUrl.trim()) {
+        if (effectiveSheetUrl) {
           log('📤 Syncing account row to Live Google Sheet...');
-          const sheetRes = await pushToLiveSheet(sheetUrl, record);
+          const sheetRes = await pushToLiveSheet(effectiveSheetUrl, record);
           if (sheetRes.ok) {
             item.sheetSynced = true;
             log(`✅ Live Google Sheet updated [${sheetRes.tab || (record.mode === 'no_2fa' ? 'Without 2FA' : 'Create ID')}]! (UID: ${finalUid}, 2FA: ${finalSecret || 'N/A'}, Page: ${pageStatus})`);
           } else {
-            log(`⚠️ Live Sheet sync error: ${sheetRes.message} (data is safely saved in local CSV)`);
+            log(`⚠️ Live Sheet sync error: ${sheetRes.message} (saved locally — Auto-Sync will retry)`);
           }
         } else {
           log('ℹ️ Live Sheet URL not set — saved to local CSV only.');
@@ -5684,6 +5704,7 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
     const shouldUploadPic = autoProfilePic !== false && (hasPicFolder || aiPicFallback !== false);
 
     if (shouldExport) {
+      const effectiveSheetUrl = String(sheetUrl || loadSheetUrl() || '').trim();
       const loginInfo = await waitForLoggedInCookie(page, log, 60000, {
         failFastOnCheckpoint: true,
         auto2fa: shouldRun2fa
@@ -5753,7 +5774,13 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
 
       let twofaRes = { ok: true, verified: true, twoFactorSecret: '', uid: loginInfo.uid, cookies: loginInfo.cookies };
       if (shouldRun2fa) {
-        twofaRes = await enableTwoFactorAndExport(page, { password: effectivePass, log, signal: job.controller.signal });
+        try {
+          twofaRes = await enableTwoFactorAndExport(page, { password: effectivePass, log, signal: job.controller.signal });
+        } catch (twofaErr) {
+          if (job.controller.signal.aborted || job.stopRequested) throw twofaErr;
+          log(`⚠️ 2FA step error (${twofaErr.message}) — saving confirmed account to Without 2FA & Sheet...`);
+          twofaRes = { ok: false, verified: false, restricted: true, twoFactorSecret: '', uid: loginInfo.uid, cookies: loginInfo.cookies };
+        }
         if (twofaRes && twofaRes.checkpoint) {
           keepProfile = false;
           await handleFatalFailureAndClose({
@@ -5780,14 +5807,20 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
 
       let picRes = { ok: false, skipped: true };
       if (shouldUploadPic) {
-        picRes = await maybeUploadProfilePicture(page, {
-          uid: twofaRes.uid || loginInfo.uid,
-          autoProfilePic,
-          profilePicFolder,
-          aiPicFallback,
-          log,
-          signal: job.controller.signal
-        });
+        try {
+          picRes = await maybeUploadProfilePicture(page, {
+            uid: twofaRes.uid || loginInfo.uid,
+            autoProfilePic,
+            profilePicFolder,
+            aiPicFallback,
+            log,
+            signal: job.controller.signal
+          });
+        } catch (picErr) {
+          if (job.controller.signal.aborted || job.stopRequested) throw picErr;
+          log(`⚠️ Profile Pic step error (${picErr.message}) — continuing to save & Sheet export...`);
+          picRes = { ok: false, message: picErr.message };
+        }
         if (picRes && picRes.checkpoint) {
           keepProfile = false;
           await handleFatalFailureAndClose({
@@ -5871,9 +5904,9 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
       const localSaved = saveAccountLocally(record);
       log(`💾 Saved locally to ${path.basename(localSaved.csvPath)} (Number | UID | Pass | 2FA | Cookies | Page: ${pageStatus})`);
 
-      if (sheetUrl && sheetUrl.trim()) {
+      if (effectiveSheetUrl) {
         log('📤 Syncing account row to Live Google Sheet...');
-        const sheetRes = await pushToLiveSheet(sheetUrl, record);
+        const sheetRes = await pushToLiveSheet(effectiveSheetUrl, record);
         if (sheetRes.ok) {
           item.sheetSynced = true;
           log(`✅ Live Google Sheet updated [${sheetRes.tab || (record.mode === 'no_2fa' ? 'Without 2FA' : 'Create ID')}]! (UID: ${finalUid})`);
@@ -6866,6 +6899,7 @@ async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profi
  * Runs 2FA setup + Cookie/UID export + Live Google Sheet sync on an existing/open profile.
  */
 async function run2faAndExportForProfile(profileName, { sheetUrl = '', password = '', phone = '', auto2fa = true, autoProfilePic = false, profilePicFolder = '', aiPicFallback = true } = {}) {
+  const effectiveSheetUrl = String(sheetUrl || loadSheetUrl() || '').trim();
   const profile = loadProfile(profileName);
   const effectivePass = String(profile.password || password || '');
   const effectivePhone = String(phone || profile.phone || '').replace(/^\+/, '');
@@ -6940,7 +6974,7 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
     if (twofaRes.twoFactorSecret) profile.twoFactorSecret = twofaRes.twoFactorSecret;
     profile.importCookie = finalCookies;
     profile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: '2FA enabled via Accounts Center' };
-    profile.sheetSync = (sheetUrl && sheetUrl.trim())
+    profile.sheetSync = effectiveSheetUrl
       ? { status: 'pending', tab: '', error: 'Waiting for Google Sheet sync...', updatedAt: Date.now() }
       : { status: 'none', tab: '', error: '', updatedAt: Date.now() };
     fs.writeFileSync(profileFile, JSON.stringify(profile, null, 2));
@@ -6958,8 +6992,8 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
     saveAccountLocally(record);
 
     let sheetResult = null;
-    if (sheetUrl && sheetUrl.trim()) {
-      sheetResult = await pushToLiveSheet(sheetUrl, record);
+    if (effectiveSheetUrl) {
+      sheetResult = await pushToLiveSheet(effectiveSheetUrl, record);
     }
 
     if (twofaRes.verified && (!autoProfilePic || !picRes || picRes.skipped || picRes.ok)) {

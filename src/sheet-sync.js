@@ -69,7 +69,54 @@ function isTransientSheetNetworkError(msg) {
   if (/not bound to|who has access|invalid live sheet url|not found:\s*do(post|get)/i.test(lower)) {
     return false;
   }
-  return /(fetch failed|network|timeout|timed out|abort|etimedout|econn|enotfound|eai_again|socket|429|500|502|503|504|lock|too many times|service invoked)/i.test(lower);
+  return /(fetch failed|network|timeout|timed out|abort|etimedout|econn|enotfound|eai_again|socket|429|500|502|503|504|lock|too many times|service invoked|maximum execution|service timed out|unavailable)/i.test(lower);
+}
+
+let _sheetUploadQueue = Promise.resolve();
+const _inFlightAccountSyncKeys = new Set();
+
+function getAccountSyncKey(record) {
+  const uid = String(record?.uid || '').trim();
+  if (uid && uid.toUpperCase() !== 'N/A') return `uid:${uid}`;
+  const prof = String(record?.profileName || '').trim();
+  if (prof) return `prof:${prof}`;
+  const num = String(record?.number || '').replace(/\D+/g, '');
+  return num ? `num:${num}` : '';
+}
+
+function enqueueSheetPost(taskFn) {
+  const run = _sheetUploadQueue.then(() => taskFn());
+  _sheetUploadQueue = run.catch(() => {});
+  return run;
+}
+
+async function postAppsScriptJsonWithRetry(url, payload, { timeoutMs = 35000, maxAttempts = 3 } = {}) {
+  let lastErrMsg = 'Empty response from Apps Script';
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify(payload),
+        redirect: 'follow',
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const text = await res.text().catch(() => '');
+      const check = parseAppsScriptResponse(res, text);
+      if (check.ok) return check;
+      lastErrMsg = check.message || 'Apps Script error';
+      if (!isTransientSheetNetworkError(lastErrMsg) || attempt >= maxAttempts) {
+        return { ok: false, message: lastErrMsg };
+      }
+    } catch (err) {
+      lastErrMsg = err?.message || 'Network error while syncing sheet';
+      if (!isTransientSheetNetworkError(lastErrMsg) || attempt >= maxAttempts) {
+        return { ok: false, message: lastErrMsg };
+      }
+    }
+    await new Promise(r => setTimeout(r, attempt * 1500));
+  }
+  return { ok: false, message: lastErrMsg };
 }
 
 function updateProfileSheetStatus(profileName, uid, statusObj) {
@@ -297,7 +344,7 @@ function upsertRow_(sheet, matchRow, rowValues) {
 
 function doPost(e) {
   var lock = LockService.getScriptLock();
-  lock.waitLock(15000);
+  lock.waitLock(30000);
   try {
     var payload = JSON.parse(e.postData.contents || "{}");
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -504,6 +551,21 @@ function doPost(e) {
     }
     var hdrInfo = getHeaderMap_(targetSheet);
     var hasStandardHeaders = Boolean(hdrInfo.map.number && hdrInfo.map.uid && hdrInfo.map.pass);
+    if (!hasStandardHeaders && targetSheet.getLastRow() >= 1) {
+      var expectedHeaders = isPhoneId ? accountHeadersPhoneId : (isWithout2fa ? accountHeadersNo2fa : accountHeadersWith2fa);
+      var row1Preview = targetSheet.getRange(1, 1, 1, Math.min(3, Math.max(3, expectedHeaders.length))).getValues()[0];
+      var row1First3Empty = !String(row1Preview[0] || "").trim() && !String(row1Preview[1] || "").trim() && !String(row1Preview[2] || "").trim();
+      if (row1First3Empty) {
+        for (var hi = 0; hi < expectedHeaders.length; hi++) {
+          var cellVal = String(targetSheet.getRange(1, hi + 1).getValue() || "").trim();
+          if (!cellVal) {
+            targetSheet.getRange(1, hi + 1).setValue(expectedHeaders[hi]).setFontWeight("bold");
+          }
+        }
+        hdrInfo = getHeaderMap_(targetSheet);
+        hasStandardHeaders = Boolean(hdrInfo.map.number && hdrInfo.map.uid && hdrInfo.map.pass);
+      }
+    }
     if (!isPhoneId && hasStandardHeaders && !hdrInfo.map.page && targetSheet.getLastRow() >= 1) {
       var pageCol = hdrInfo.count + 1;
       targetSheet.getRange(1, pageCol).setValue("Page").setFontWeight("bold");
@@ -784,50 +846,45 @@ async function pushToLiveSheet(webhookUrl, record) {
     page: String(record.page || record.pageStatus || 'No Create')
   };
 
+  const syncKey = getAccountSyncKey(record);
+  if (syncKey) _inFlightAccountSyncKeys.add(syncKey);
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-      redirect: 'follow',
-      signal: AbortSignal.timeout(25000)
-    });
+    return await enqueueSheetPost(async () => {
+      const check = await postAppsScriptJsonWithRetry(url, payload, { timeoutMs: 35000, maxAttempts: 3 });
+      if (!check.ok) {
+        const errMsg = check.message || 'Apps Script error';
+        markLocalAccountSyncFailed(record, errMsg);
+        updateProfileSheetStatus(record.profileName, record.uid, {
+          status: isTransientSheetNetworkError(errMsg) ? 'pending' : 'failed',
+          error: errMsg,
+          updatedAt: Date.now()
+        });
+        return { ok: false, message: errMsg };
+      }
 
-    const text = await res.text().catch(() => '');
-    const check = parseAppsScriptResponse(res, text);
-    if (!check.ok) {
-      const errMsg = check.message || 'Apps Script error';
-      markLocalAccountSyncFailed(record, errMsg);
+      const defaultTab = modeVal === 'phone_id'
+        ? 'Phone ID'
+        : (modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID');
+      const targetTab = check.parsed?.tab || defaultTab;
+      const needsScriptUpdate = (modeVal === 'phone_id' && targetTab !== 'Phone ID');
+
+      // Mark matching local record & profile as synced
+      markLocalAccountSynced(record, targetTab);
       updateProfileSheetStatus(record.profileName, record.uid, {
-        status: isTransientSheetNetworkError(errMsg) ? 'pending' : 'failed',
-        error: errMsg,
+        status: 'synced',
+        tab: targetTab,
+        error: '',
         updatedAt: Date.now()
       });
-      return { ok: false, message: errMsg };
-    }
 
-    const defaultTab = modeVal === 'phone_id'
-      ? 'Phone ID'
-      : (modeVal === 'no_2fa' ? 'Without 2FA' : 'Create ID');
-    const targetTab = check.parsed?.tab || defaultTab;
-    const needsScriptUpdate = (modeVal === 'phone_id' && targetTab !== 'Phone ID');
-
-    // Mark matching local record & profile as synced
-    markLocalAccountSynced(record, targetTab);
-    updateProfileSheetStatus(record.profileName, record.uid, {
-      status: 'synced',
-      tab: targetTab,
-      error: '',
-      updatedAt: Date.now()
+      return {
+        ok: true,
+        tab: targetTab,
+        needsScriptUpdate,
+        row: check.parsed?.row || null,
+        message: `Saved to Live Google Sheet (${targetTab})`
+      };
     });
-
-    return {
-      ok: true,
-      tab: targetTab,
-      needsScriptUpdate,
-      row: check.parsed?.row || null,
-      message: `Saved to Live Google Sheet (${targetTab})`
-    };
   } catch (err) {
     const errMsg = err.message || 'Network error while syncing sheet';
     markLocalAccountSyncFailed(record, errMsg);
@@ -837,6 +894,8 @@ async function pushToLiveSheet(webhookUrl, record) {
       updatedAt: Date.now()
     });
     return { ok: false, message: errMsg };
+  } finally {
+    if (syncKey) _inFlightAccountSyncKeys.delete(syncKey);
   }
 }
 
@@ -949,15 +1008,9 @@ async function pushReportToLiveSheet(webhookUrl, entry) {
   };
 
   try {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
-      redirect: 'follow',
-      signal: AbortSignal.timeout(15000)
-    });
-    const text = await res.text().catch(() => '');
-    const check = parseAppsScriptResponse(res, text);
+    const check = await enqueueSheetPost(() =>
+      postAppsScriptJsonWithRetry(url, payload, { timeoutMs: 25000, maxAttempts: 2 })
+    );
     if (!check.ok) return { ok: false, message: check.message };
 
     // Mark local report entry as synced so bulk "Sync Saved" won't push duplicates
@@ -1007,6 +1060,11 @@ async function syncLocalAccountsToSheet(webhookUrl, { accountsOnly = false, stop
 
   for (const item of list) {
     if (item.sheetSynced) {
+      skipped++;
+      continue;
+    }
+    const itemKey = getAccountSyncKey(item);
+    if (itemKey && _inFlightAccountSyncKeys.has(itemKey)) {
       skipped++;
       continue;
     }
