@@ -299,6 +299,14 @@ function generateRandomPassword() {
   return `${stem}${sym}${num}${c1}${c2}`;
 }
 
+const DUP_UID_FALLBACK_PASSWORD = 'Sumaiya@88';
+
+function resolveDuplicateUidFallbackPassword(previousPassword = '', fallbackPassword = DUP_UID_FALLBACK_PASSWORD) {
+  const prev = String(previousPassword || '').trim();
+  const target = String(fallbackPassword || DUP_UID_FALLBACK_PASSWORD).trim() || DUP_UID_FALLBACK_PASSWORD;
+  return prev === target ? generateRandomPassword() : target;
+}
+
 function generateRandomBirthday(options = {}) {
   const rawMin = Number(options?.minYear);
   const rawMax = Number(options?.maxYear);
@@ -3914,7 +3922,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       payload: job.payload,
       limitedMode,
       prevName,
-      retryAttempt: preOtpRetryCount
+      retryAttempt: preOtpRetryCount + (item._dupUidRetryDone ? 1 : 0)
     });
     const targetGender = identity.gender;
     const targetGenderLabel = identity.genderLabel;
@@ -4094,7 +4102,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     }
 
     // 5-11. Signup Form, Wizard & OTP Submission (auto-rotates IP in fresh browser on any pre-OTP block/rate-limit)
-    const cleanPassword = randomPassword ? generateRandomPassword() : String(password || '');
+    const overridePass = String(item._dupUidOverridePassword || '').trim();
+    const cleanPassword = overridePass || (randomPassword ? generateRandomPassword() : String(password || ''));
     if (cleanPassword) item.password = cleanPassword;
     let phoneOk = false;
     let passOk = false;
@@ -4744,6 +4753,17 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         const dupUidCheck = claimUniqueUidForNumber(loginInfo.uid, cleanPhone, finalName);
         if (dupUidCheck.duplicate) {
           keepProfile = false;
+          if (!item._dupUidRetryDone && cleanPhone && !job.controller.signal.aborted && !job.stopRequested) {
+            const altPass = resolveDuplicateUidFallbackPassword(cleanPassword, DUP_UID_FALLBACK_PASSWORD);
+            item._dupUidRetryDone = true;
+            item._dupUidOverridePassword = altPass;
+            reportEntrySaved = true;
+            log(`🔄 [Duplicate UID] Facebook logged into existing UID ${loginInfo.uid} (already used by ${dupUidCheck.existingNumber}) — closing browser "${finalName}" and retrying SAME number (${cleanPhone}) & SAME OTP (${item.otp || 'N/A'}) with alternate password "${altPass}"...`);
+            await closeCreatorBrowser(page, connection, finalName).catch(() => {});
+            page = null;
+            connection = null;
+            return 'retry_duplicate_uid_alt_pass';
+          }
           await handleFatalFailureAndClose({
             item,
             job,
@@ -6314,10 +6334,12 @@ async function executeFbCreatorJob(job) {
           activeWorkers++;
           try {
             const maxPreOtpRetries = 1;
-            for (let ipAttempt = 0; ipAttempt <= maxPreOtpRetries; ipAttempt++) {
+            let ipAttempt = 0;
+            let dupUidRetryCount = 0;
+            while (!job.stopRequested && !job.controller.signal.aborted) {
               const stepPausedMs = await waitIfPaused(job);
               if (job.stopRequested || job.controller.signal.aborted) {
-                if (ipAttempt > 0) {
+                if (ipAttempt > 0 || dupUidRetryCount > 0) {
                   current.state = 'cancelled';
                   current.error = 'Cancelled before fresh-browser retry.';
                 }
@@ -6328,10 +6350,11 @@ async function executeFbCreatorJob(job) {
                 await waitIfPaused(job);
                 if (job.stopRequested || job.controller.signal.aborted) break;
               }
-              if (ipAttempt > 0) {
+              if (ipAttempt > 0 || dupUidRetryCount > 0) {
                 current.state = 'queued';
                 current.profileName = null;
                 current.uid = null;
+                current.cookies = null;
                 current.failStage = null;
                 current.failReason = null;
                 current.error = null;
@@ -6353,15 +6376,22 @@ async function executeFbCreatorJob(job) {
                 current.state = 'queued';
                 current.profileName = null;
                 current.uid = null;
+                current.cookies = null;
                 current.failStage = null;
                 current.failReason = null;
                 current.error = null;
                 pendingItems.unshift(current);
                 break;
               }
-              if (outcome !== 'fresh_retry_rate_limit') {
-                break;
+              if (outcome === 'fresh_retry_rate_limit' && ipAttempt < maxPreOtpRetries) {
+                ipAttempt++;
+                continue;
               }
+              if (outcome === 'retry_duplicate_uid_alt_pass' && dupUidRetryCount < 1) {
+                dupUidRetryCount++;
+                continue;
+              }
+              break;
             }
           } finally {
             activeWorkers--;
@@ -7082,6 +7112,8 @@ module.exports = {
   enqueueBackgroundDataDelete,
   generateRandomFemaleName,
   generateRandomMaleName,
+  generateRandomPassword,
+  resolveDuplicateUidFallbackPassword,
   resolveTargetGender,
   resolveCreatorNameAndGender,
   generateRandomBirthday,
