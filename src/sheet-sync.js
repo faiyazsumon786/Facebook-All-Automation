@@ -8,6 +8,7 @@ const LOCAL_CSV = path.join(DATA_DIR, 'created-accounts.csv');
 const LOCAL_PHONE_CSV = path.join(DATA_DIR, 'phone-created-accounts.csv');
 const LOCAL_JSON = path.join(DATA_DIR, 'created-accounts.json');
 const REPORTS_JSON = path.join(DATA_DIR, 'fb-creator-reports.json');
+const SETTLED_NUMBERS_JSON = path.join(DATA_DIR, 'settled-numbers.json');
 const SHEET_CONFIG_JSON = path.join(DATA_DIR, 'sheet-config.json');
 
 function writeJsonAtomic(filePath, value) {
@@ -244,6 +245,31 @@ const GOOGLE_APPS_SCRIPT_CODE = `function doGet(e) {
         .setMimeType(ContentService.MimeType.JSON);
     }
     var action = (e && e.parameter && e.parameter.action) ? String(e.parameter.action).toLowerCase() : "";
+    if (action === "list_settled_numbers") {
+      var settledTabs = [
+        findSheetFlexible_(ss, ["Create ID", "Created Accounts"]),
+        findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]),
+        findSheetFlexible_(ss, ["Phone ID", "Phone Id", "Phone Accounts"]),
+        findSheetFlexible_(ss, ["Checkpoint Id", "Checkpoint ID", "Checkpoint"]),
+        findSheetFlexible_(ss, ["Failed Number", "Failed Numbers", "Number Problem"])
+      ];
+      var numMap = {};
+      for (var st = 0; st < settledTabs.length; st++) {
+        var tab = settledTabs[st];
+        if (!tab || tab.getLastRow() < 2) continue;
+        var tHdr = getHeaderMap_(tab);
+        var nCol = tHdr.map.number || 1;
+        var tVals = tab.getRange(2, nCol, tab.getLastRow() - 1, 1).getValues();
+        for (var tv = 0; tv < tVals.length; tv++) {
+          var d = String(tVals[tv][0] || "").replace(/[^0-9]/g, "");
+          if (d.length >= 8) numMap[d] = 1;
+        }
+      }
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, numbers: Object.keys(numMap) }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === "list_no_page") {
       var no2faTab = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
       if (!no2faTab || no2faTab.getLastRow() < 2) {
@@ -894,6 +920,7 @@ function saveAccountLocally(record) {
   }
   writeJsonAtomic(LOCAL_JSON, list);
   writeAccountsCsvFromList(list);
+  recordSettledNumbers([{ number: rowObj.number, category: 'success' }]);
 
   return {
     csvPath: rowObj.mode === 'phone_id' ? LOCAL_PHONE_CSV : LOCAL_CSV,
@@ -1430,9 +1457,104 @@ function saveCreatorReportEntry(entry) {
     list.unshift(record);
     if (list.length > 500) list.length = 500;
     fs.writeFileSync(REPORTS_JSON, JSON.stringify(list, null, 2), 'utf8');
+    if (record.status === 'success' || record.category === 'checkpoint' || record.category === 'number_problem') {
+      recordSettledNumbers([{ number: record.number, category: record.category || record.status }]);
+    }
     return record;
   } catch {
     return null;
+  }
+}
+
+function recordSettledNumbers(entries = []) {
+  try {
+    const cleanMap = {};
+    if (fs.existsSync(SETTLED_NUMBERS_JSON)) {
+      const parsed = JSON.parse(fs.readFileSync(SETTLED_NUMBERS_JSON, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        Object.assign(cleanMap, parsed);
+      }
+    }
+    let changed = false;
+    for (const ent of entries) {
+      const d = normalizePhoneDigitsOnly(ent?.number || ent);
+      if (d.length < 8) continue;
+      const cat = String(ent?.category || 'settled');
+      if (!cleanMap[d]) {
+        cleanMap[d] = cat;
+        changed = true;
+      }
+    }
+    if (changed) {
+      writeJsonAtomic(SETTLED_NUMBERS_JSON, cleanMap);
+    }
+  } catch {}
+}
+
+function loadSettledPhoneDigits() {
+  const digitsSet = new Set();
+  const addNum = (val) => {
+    const d = normalizePhoneDigitsOnly(val);
+    if (d.length >= 8) digitsSet.add(d);
+  };
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const accs = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(accs)) {
+        for (const a of accs) addNum(a?.number);
+      }
+    }
+  } catch {}
+  try {
+    if (fs.existsSync(PROFILES_DIR)) {
+      for (const f of fs.readdirSync(PROFILES_DIR)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const p = JSON.parse(fs.readFileSync(path.join(PROFILES_DIR, f), 'utf8'));
+          if (p?.uid && p?.phone) addNum(p.phone);
+        } catch {}
+      }
+    }
+  } catch {}
+  try {
+    if (fs.existsSync(SETTLED_NUMBERS_JSON)) {
+      const sMap = JSON.parse(fs.readFileSync(SETTLED_NUMBERS_JSON, 'utf8'));
+      if (sMap && typeof sMap === 'object') {
+        for (const k of Object.keys(sMap)) addNum(k);
+      }
+    }
+  } catch {}
+  for (const r of loadCreatorReports()) {
+    if (!r) continue;
+    const cat = r.category || classifyCreatorReport(r);
+    if (r.status === 'success' || cat === 'checkpoint' || cat === 'number_problem') {
+      addNum(r.number);
+    }
+  }
+  return Array.from(digitsSet);
+}
+
+async function fetchSheetSettledPhoneDigits(webhookUrl = '') {
+  const url = String(webhookUrl || loadSheetUrl() || '').trim();
+  if (!url || !/^https?:\/\//i.test(url)) return [];
+  try {
+    const sep = url.includes('?') ? '&' : '?';
+    const r1 = await fetch(`${url}${sep}action=list_settled_numbers`, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15000)
+    });
+    const t1 = await r1.text().catch(() => '');
+    const p1 = JSON.parse(t1);
+    if (p1?.ok && Array.isArray(p1.numbers)) {
+      return p1.numbers;
+    }
+  } catch {}
+  try {
+    const pending = await fetchWithout2faPendingPages(url);
+    return (pending?.rows || []).map(r => normalizePhoneDigitsOnly(r?.number)).filter(d => d.length >= 8);
+  } catch {
+    return [];
   }
 }
 
@@ -1558,6 +1680,8 @@ module.exports = {
   runPendingAutoSheetSyncOnce,
   startAutoSheetSyncLoop,
   loadCreatorReports,
+  loadSettledPhoneDigits,
+  fetchSheetSettledPhoneDigits,
   saveCreatorReportEntry,
   clearCreatorReports,
   fetchWithout2faPendingPages,

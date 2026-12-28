@@ -72,6 +72,8 @@ const {
   startAutoSheetSyncLoop,
   loadLocalAccounts,
   loadCreatorReports,
+  loadSettledPhoneDigits,
+  fetchSheetSettledPhoneDigits,
   clearCreatorReports,
   fetchWithout2faPendingPages
 } = require('./sheet-sync');
@@ -861,7 +863,16 @@ async function handleApi(req, res, url) {
     }
 
     if (url.pathname === '/api/fb-creator/reports' && req.method === 'GET') {
-      return send(res, 200, { ok: true, reports: loadCreatorReports() });
+      const syncSheet = url.searchParams.get('syncSheet') === '1';
+      const localDigits = loadSettledPhoneDigits();
+      let merged = localDigits;
+      if (syncSheet) {
+        const sheetDigits = await fetchSheetSettledPhoneDigits().catch(() => []);
+        if (sheetDigits.length) {
+          merged = Array.from(new Set([...localDigits, ...sheetDigits]));
+        }
+      }
+      return send(res, 200, { ok: true, reports: loadCreatorReports(), settledNumbers: merged });
     }
 
     if (url.pathname === '/api/fb-creator/reports/xlsx' && req.method === 'GET') {
@@ -878,7 +889,7 @@ async function handleApi(req, res, url) {
 
     if (url.pathname === '/api/fb-creator/reports/clear' && req.method === 'POST') {
       clearCreatorReports();
-      return send(res, 200, { ok: true });
+      return send(res, 200, { ok: true, settledNumbers: loadSettledPhoneDigits() });
     }
 
     if (url.pathname === '/api/fb-creator/run-2fa' && req.method === 'POST') {

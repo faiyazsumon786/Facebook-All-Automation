@@ -65,6 +65,7 @@
   let clearedLogOffset = 0;
   let lastPolledLogCount = 0;
   let cachedReports = [];
+  let cachedSettledNumbers = [];
   let lastReportSettledCount = -1;
   const consumedItemIndices = new Set();
   let sessionUsedCount = 0;
@@ -201,12 +202,19 @@
 
   function getKnownSettledPhoneDigits() {
     const settled = new Set();
-    if (!Array.isArray(cachedReports)) return settled;
-    for (const r of cachedReports) {
-      if (!r) continue;
-      if (r.status === 'success' || isNumberProblemReport(r) || isCheckpointReport(r)) {
-        const d = normalizePhoneDigits(r.number);
+    if (Array.isArray(cachedSettledNumbers)) {
+      for (const rawNum of cachedSettledNumbers) {
+        const d = normalizePhoneDigits(rawNum);
         if (d.length >= 8) settled.add(d);
+      }
+    }
+    if (Array.isArray(cachedReports)) {
+      for (const r of cachedReports) {
+        if (!r) continue;
+        if (r.status === 'success' || isNumberProblemReport(r) || isCheckpointReport(r)) {
+          const d = normalizePhoneDigits(r.number);
+          if (d.length >= 8) settled.add(d);
+        }
       }
     }
     return settled;
@@ -283,7 +291,7 @@
       const parts = [];
       if (res.removedInvalid > 0) parts.push(`${res.removedInvalid} invalid`);
       if (res.removedDuplicate > 0) parts.push(`${res.removedDuplicate} duplicate`);
-      if (res.removedKnownBad > 0) parts.push(`${res.removedKnownBad} already in report`);
+      if (res.removedKnownBad > 0) parts.push(`${res.removedKnownBad} already created/checkpoint`);
       lastFilterSummary = `🧹 Auto-filtered (${parts.join(' · ')})`;
       if (window.toast) window.toast(`${lastFilterSummary} — ${res.keptCount} valid left`);
     } else {
@@ -1880,12 +1888,18 @@
     }).join('');
   }
 
-  async function loadFcReports() {
+  async function loadFcReports({ syncSheet = false } = {}) {
     try {
-      const res = await apiGet('/fb-creator/reports');
+      const res = await apiGet(`/fb-creator/reports${syncSheet ? '?syncSheet=1' : ''}`);
       if (res?.ok && Array.isArray(res.reports)) {
         cachedReports = res.reports;
+        if (Array.isArray(res.settledNumbers)) {
+          cachedSettledNumbers = res.settledNumbers;
+        }
         renderFcReports();
+        if ($('fc-auto-filter')?.checked !== false && $('fc-phone-otp-list')?.value.trim() && !activeJobId) {
+          applySmartNumberFilter({ reason: 'load', quietIfClean: true });
+        }
       }
     } catch {}
   }
@@ -1996,6 +2010,9 @@
       const res = await apiPost('/fb-creator/reports/clear', {});
       if (res?.ok) {
         cachedReports = [];
+        if (Array.isArray(res.settledNumbers)) {
+          cachedSettledNumbers = res.settledNumbers;
+        }
         renderFcReports();
         if (window.toast) window.toast('Cleared all report history!');
       }
@@ -2166,7 +2183,14 @@
         }
       });
 
-      $('fc-phone-filter')?.addEventListener('click', () => {
+      $('fc-phone-filter')?.addEventListener('click', async () => {
+        const btn = $('fc-phone-filter');
+        if (btn) { btn.disabled = true; btn.textContent = '⏳ Filtering...'; }
+        try {
+          await loadFcReports({ syncSheet: true });
+        } finally {
+          if (btn) { btn.disabled = false; btn.textContent = '🧹 Filter Bad'; }
+        }
         applySmartNumberFilter({ reason: 'manual', quietIfClean: false });
       });
 
