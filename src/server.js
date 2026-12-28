@@ -803,7 +803,11 @@ async function handleApi(req, res, url) {
     if (url.pathname === '/api/fb-creator/check-proxy' && req.method === 'POST') {
       try {
         const body = await readBody(req);
-        const parsed = parseProxyInput(body.proxyString || '', body.proxyScheme || 'http');
+        const firstLine = String(body.proxyString || '')
+          .split(/\r?\n/)
+          .map(s => s.trim())
+          .find(s => s && !s.startsWith('#')) || '';
+        const parsed = parseProxyInput(firstLine, body.proxyScheme || 'http');
         if (!parsed) return send(res, 400, { error: 'Enter a valid proxy first' });
         const geo = await inspectProxyLocation(parsed);
         return send(res, 200, geo);
@@ -970,6 +974,11 @@ async function handleApi(req, res, url) {
           sheetUrl: body.sheetUrl || '',
           customFirstName: body.customFirstName || '',
           customLastName: body.customLastName || '',
+          customNames: Array.isArray(body.customNames) ? body.customNames : [],
+          repeatCustomNames: body.repeatCustomNames !== false,
+          genderMode: ['auto', 'female', 'male', 'random'].includes(String(body.genderMode || '').toLowerCase())
+            ? String(body.genderMode).toLowerCase()
+            : 'auto',
           phone: body.phone || '',
           otp: body.otp || '',
           accounts: Array.isArray(body.accounts) ? body.accounts : null,
@@ -1020,7 +1029,12 @@ async function handleApi(req, res, url) {
       warmupFirst: typeof body.warmupFirst === 'boolean' ? body.warmupFirst : undefined,
       randomPassword: typeof body.randomPassword === 'boolean' ? body.randomPassword : undefined,
       password: typeof body.password === 'string' ? body.password : undefined,
-      accounts: Array.isArray(body.accounts) ? body.accounts : undefined
+      accounts: Array.isArray(body.accounts) ? body.accounts : undefined,
+      customNames: Array.isArray(body.customNames) ? body.customNames : undefined,
+      repeatCustomNames: typeof body.repeatCustomNames === 'boolean' ? body.repeatCustomNames : undefined,
+      genderMode: ['auto', 'female', 'male', 'random'].includes(String(body.genderMode || '').toLowerCase())
+        ? String(body.genderMode).toLowerCase()
+        : undefined
     });
 
     if (url.pathname === '/api/fb-creator/resume' && req.method === 'POST') {

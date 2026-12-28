@@ -353,6 +353,95 @@ function generateRandomMaleName() {
   return generateRandomPersonName('male');
 }
 
+function resolveTargetGender(genderMode = 'auto', defaultAutoGender = 'female') {
+  const mode = String(genderMode || 'auto').toLowerCase();
+  if (mode === 'male') return 'male';
+  if (mode === 'female') return 'female';
+  if (mode === 'random') return Math.random() < 0.5 ? 'male' : 'female';
+  if (defaultAutoGender === 'random') return Math.random() < 0.5 ? 'male' : 'female';
+  return String(defaultAutoGender || '').toLowerCase() === 'male' ? 'male' : 'female';
+}
+
+function cleanCustomNameLine(rawName) {
+  let s = String(rawName || '').replace(/[\t\u00A0\u3000]+|\s+/g, ' ').trim();
+  if (!s) return '';
+  s = s.replace(/^\s*(?:[#•*\-–—]+|\[\s*\d+\s*\]|\(?\s*\d+\s*(?:\\?\.|[)\]:\-–—])+)\s*/u, '');
+  s = s.replace(/[\s\\,;:"'`]+$/gu, '').replace(/\.+$/g, '').trim();
+  s = s.replace(/^[\s\\,;:"'`]+/u, '').trim();
+  // Support names in every Unicode script/language worldwide
+  if (!s || !/\p{L}/u.test(s)) return '';
+  return s;
+}
+
+function splitFullNameParts(rawName, fallbackGender = 'female') {
+  const cleaned = cleanCustomNameLine(rawName);
+  if (!cleaned) return null;
+  const parts = cleaned.split(' ');
+  const firstName = parts[0];
+  let lastName = parts.slice(1).join(' ').trim();
+  if (!lastName) {
+    lastName = generateRandomPersonName(fallbackGender).lastName;
+  }
+  return { firstName, lastName, fullName: `${firstName} ${lastName}` };
+}
+
+function resolveCreatorNameAndGender({
+  itemIndex = 1,
+  payload = {},
+  limitedMode = false,
+  defaultAutoGender = null,
+  prevName = '',
+  retryAttempt = 0
+} = {}) {
+  const fallbackAuto = defaultAutoGender || (limitedMode ? 'male' : 'female');
+  const gender = resolveTargetGender(payload?.genderMode, fallbackAuto);
+  const customNames = Array.isArray(payload?.customNames)
+    ? payload.customNames.map(cleanCustomNameLine).filter(Boolean)
+    : [];
+  const repeatCustomNames = payload?.repeatCustomNames !== false;
+  const idx0 = Math.max(0, (Number(itemIndex) || 1) - 1);
+
+  let chosenName = null;
+  let usedCustomName = false;
+
+  if (customNames.length > 0) {
+    let pickIdx = -1;
+    const effectiveIdx = idx0 + Math.max(0, Number(retryAttempt) || 0);
+    if (repeatCustomNames) {
+      pickIdx = effectiveIdx % customNames.length;
+    } else if (idx0 < customNames.length) {
+      pickIdx = effectiveIdx < customNames.length ? effectiveIdx : idx0;
+    }
+    if (pickIdx >= 0 && customNames[pickIdx]) {
+      chosenName = splitFullNameParts(customNames[pickIdx], gender);
+      usedCustomName = !!chosenName;
+    }
+  }
+
+  if (!chosenName) {
+    let generated = generateRandomPersonName(gender);
+    for (let nTry = 0; nTry < 4 && prevName && generated.fullName === prevName; nTry++) {
+      generated = generateRandomPersonName(gender);
+    }
+    chosenName = generated;
+  }
+
+  const customFirst = String(payload?.customFirstName || '').trim();
+  const customLast = String(payload?.customLastName || '').trim();
+  const firstName = customFirst || chosenName.firstName;
+  const lastName = customLast || chosenName.lastName;
+  const fullName = `${firstName} ${lastName}`;
+
+  return {
+    gender,
+    genderLabel: gender === 'male' ? 'Male' : 'Female',
+    firstName,
+    lastName,
+    fullName,
+    usedCustomName
+  };
+}
+
 /**
  * Parses proxy strings in formats:
  * - host:port:username:password
@@ -415,6 +504,52 @@ function parseProxyInput(rawInput, defaultScheme = 'http') {
     port,
     username: username || undefined,
     password: password || undefined
+  };
+}
+
+function parseProxyList(rawInput, defaultScheme = 'http') {
+  const lines = String(rawInput || '')
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(s => s && !s.startsWith('#'));
+  if (!lines.length) return [];
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    try {
+      const parsed = parseProxyInput(lines[i], defaultScheme);
+      if (parsed) {
+        parsed.raw = lines[i];
+        out.push(parsed);
+      }
+    } catch (err) {
+      throw new Error(`Proxy Line ${i + 1}: ${err.message}`);
+    }
+  }
+  return out;
+}
+
+async function buildProxyPoolWithSticky(proxyList, autoSticky = true, logFn = () => {}) {
+  const list = Array.isArray(proxyList) ? proxyList : [];
+  if (!list.length) {
+    return { pool: [], parsedProxy: null, stickySessionsEnabled: false };
+  }
+  const probeCache = new Map();
+  for (const p of list) {
+    if (autoSticky !== false && supportsStickySessionTag(p.username)) {
+      const hostKey = `${p.scheme}://${p.host}:${p.port}`;
+      if (!probeCache.has(hostKey)) {
+        const probe = await probeStickyProxySupport(p, logFn);
+        probeCache.set(hostKey, !!probe.enabled);
+      }
+      p._stickyEnabled = probeCache.get(hostKey);
+    } else {
+      p._stickyEnabled = false;
+    }
+  }
+  return {
+    pool: list,
+    parsedProxy: list[0],
+    stickySessionsEnabled: !!list[0]._stickyEnabled
   };
 }
 
@@ -3005,6 +3140,7 @@ async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, ui
       femaleName: item.femaleName,
       profileName: finalName,
       uid: cleanUid,
+      pass: String(item.password || '').trim(),
       cookies: finalCookies,
       status: 'failed',
       stage,
@@ -3238,9 +3374,12 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
       profile.clientRects = { mode: 'real' };
       profile.userAgent = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${detected.full} Safari/537.36`;
 
-      const slotProxy = (parsedProxy && stickySessionsEnabled)
-        ? applyProxyStickySession(parsedProxy, `flt${slotIndex + 1}x${crypto.randomBytes(3).toString('hex')}`)
-        : parsedProxy;
+      const { parsedProxy: slotLiveProxy, stickySessionsEnabled: slotLiveSticky, proxyIndex: slotProxyIdx, poolSize: slotPoolSize } = await pickNextRuntimeProxy(job);
+      const effectiveProxy = slotLiveProxy || parsedProxy;
+      const effectiveSticky = slotLiveProxy ? slotLiveSticky : stickySessionsEnabled;
+      const slotProxy = (effectiveProxy && effectiveSticky)
+        ? applyProxyStickySession(effectiveProxy, `flt${slotIndex + 1}x${crypto.randomBytes(3).toString('hex')}`)
+        : effectiveProxy;
       if (slotProxy) {
         profile.proxy = slotProxy;
         profile.webrtc = 'proxy-udp';
@@ -3259,7 +3398,8 @@ async function runFilterWorkerSlot(job, parsedProxy, { slotIndex = 0, parallelSl
       fs.writeFileSync(path.join(profilesDir, sessionName + '.json'), JSON.stringify(profile, null, 2));
 
       const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: false });
-      log(`🌐 Launching Filter Guest Chrome${tileBounds ? ` [${tileBounds.width}x${tileBounds.height}]` : ''} → ${FB_FILTER_REG_URL}`);
+      const proxyBadge = (slotProxy && slotPoolSize > 1) ? ` [Proxy ${slotProxyIdx}/${slotPoolSize}: ${slotProxy.host}:${slotProxy.port}]` : '';
+      log(`🌐 Launching Filter Guest Chrome${proxyBadge}${tileBounds ? ` [${tileBounds.width}x${tileBounds.height}]` : ''} → ${FB_FILTER_REG_URL}`);
       await startProfile(sessionName, tileBounds
         ? {
             startMaximized: false,
@@ -3619,7 +3759,7 @@ function attachPauseGateToPage(page, job, extraSignal = null) {
   return page;
 }
 
-async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true, preOtpRetryCount = 0, maxPreOtpRetries = 1 } = {}) {
+async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, parallelSlots = 1, stickySessionsEnabled = false, allowFreshBrowserRetry = true, preOtpRetryCount = 0, maxPreOtpRetries = 1, proxyIndex = 0, poolSize = 0 } = {}) {
   const {
     platform = 'Windows',
     browserProfileMode = 'guest',
@@ -3671,7 +3811,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           ? (Math.random() > 0.3 ? 'Windows' : 'Android')
           : (['Windows', 'macOS', 'Linux', 'Android', 'iPhone'].includes(platform) ? platform : 'Windows'));
 
-    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || job.payload?.proxyString || parsedProxy.host || '') : null;
+    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.raw || parsedProxy.username || parsedProxy.host || job.payload?.proxyString || '') : null;
     const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
       ? inferredProxyGeo.locale
       : 'en-US';
@@ -3734,6 +3874,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       profile.proxy = itemProxy;
       // Never leak real local/ISP IP via WebRTC when running behind a proxy
       if (profile.webrtc === 'real') profile.webrtc = 'proxy-udp';
+      if (poolSize > 1) {
+        log(`🌐 Using Proxy [${proxyIndex}/${poolSize}]: ${itemProxy.scheme}://${itemProxy.host}:${itemProxy.port}`);
+      }
       if (stickySessionsEnabled && itemProxy.username && itemProxy.username !== parsedProxy?.username) {
         log(`🔒 Dedicated Sticky Proxy Session: ${itemProxy.username}`);
       }
@@ -3759,25 +3902,31 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
     job.profileName = finalName;
     log(`Created temporary session profile "${finalName}" (will be saved only if account confirms).`);
 
-    // 3. Generate Random Name & Birthday (Limited Mobile: Male + <1990; Desktop: Female + 1997-2002)
-    const targetGender = limitedMode ? 'male' : 'female';
+    // 3. Resolve Name (Custom Name List w/ Repeat or Random Fallback) & Gender + Birthday
     const prevName = String(item.femaleName || '').trim();
     const prevBirthday = String(item.birthday || '').trim();
-    let generatedName = generateRandomPersonName(targetGender);
-    for (let nTry = 0; nTry < 4 && prevName && `${generatedName.firstName} ${generatedName.lastName}` === prevName; nTry++) {
-      generatedName = generateRandomPersonName(targetGender);
-    }
-    const firstName = (customFirstName && customFirstName.trim()) ? customFirstName.trim() : generatedName.firstName;
-    const lastName = (customLastName && customLastName.trim()) ? customLastName.trim() : generatedName.lastName;
+    const identity = resolveCreatorNameAndGender({
+      itemIndex: item.index,
+      payload: job.payload,
+      limitedMode,
+      prevName,
+      retryAttempt: preOtpRetryCount
+    });
+    const targetGender = identity.gender;
+    const targetGenderLabel = identity.genderLabel;
+    const usedCustomName = identity.usedCustomName;
+    const firstName = identity.firstName;
+    const lastName = identity.lastName;
     let birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
     for (let bTry = 0; bTry < 4 && prevBirthday && birthday.display === prevBirthday; bTry++) {
       birthday = generateRandomBirthday(limitedMode ? { minYear: 1980, maxYear: 1989 } : undefined);
     }
     item.femaleName = `${firstName} ${lastName}`;
     item.birthday = birthday.display;
+    item.gender = targetGenderLabel;
     job.femaleName = item.femaleName;
     job.birthday = birthday.display;
-    job.gender = 'Female';
+    job.gender = targetGenderLabel;
 
     const isMobileCompact = targetPlatform === 'iPhone' || targetPlatform === 'Android' || limitedMode;
     const tileBounds = computeParallelWindowBounds(slotIndex, parallelSlots, screenBounds, { mobileCompact: isMobileCompact });
@@ -4035,7 +4184,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
       }
 
       // 6. Fast-paste Name (plus natural pause before Next in Limited Mode so FB doesn't trigger speed block)
-      log(`Fast-pasting ${targetGender} name: "${firstName} ${lastName}"...`);
+      log(`Fast-pasting ${usedCustomName ? 'custom' : targetGender} name: "${firstName} ${lastName}" (${targetGenderLabel})...`);
       const fnOk = await fillNameFieldHuman(page, 'first', firstName, { fastPaste: true });
       await page.waitForTimeout(limitedMode ? 220 : 80);
       const lnOk = await fillNameFieldHuman(page, 'last', lastName, { fastPaste: true });
@@ -4569,7 +4718,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         } else if (!cleanPhone) {
           keepProfile = true;
         }
-        log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "Female"${!cleanPhone ? ' (No phone number provided — Browser left OPEN for manual entry)' : '. Browser left OPEN'}.`);
+        log(`✅ Done! Filled Name "${firstName} ${lastName}", Birthday "${birthday.display}", Gender "${targetGenderLabel}"${!cleanPhone ? ' (No phone number provided — Browser left OPEN for manual entry)' : '. Browser left OPEN'}.`);
       }
       break;
     }
@@ -4868,7 +5017,9 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         }
 
         const issueNotes = [];
-        if (shouldRun2fa && (!finalSecret || !twofaRes.verified)) issueNotes.push('2FA incomplete');
+        if (shouldRun2fa && (!finalSecret || !twofaRes.verified)) {
+          issueNotes.push(twofaRes.restricted ? '2FA blocked by Meta on new session (saved to Without 2FA)' : '2FA incomplete');
+        }
         if (autoProfilePic && picRes && !picRes.skipped && !picRes.ok) {
           issueNotes.push(`Profile pic: ${picRes.message || 'not uploaded'}`);
         }
@@ -4884,6 +5035,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           femaleName: item.femaleName,
           profileName: finalName,
           uid: finalUid,
+          pass: String(cleanPassword || item.password || '').trim(),
           twoFactor: finalSecret,
           goodProxyString: stickyProxyStr,
           proxyIp: resolvedProxyIp,
@@ -4895,9 +5047,12 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         });
         reportEntrySaved = true;
 
-        if (!issueNotes.length) {
+        const onlyRestricted2fa = issueNotes.length === 1 && shouldRun2fa && twofaRes.restricted;
+        if (!issueNotes.length || onlyRestricted2fa) {
           const doneLabel = shouldRun2fa
-            ? (picRes?.skipped ? '2FA & Export (Profile Pic skipped)' : 'Profile pic & 2FA')
+            ? (onlyRestricted2fa
+                ? 'Account saved to Without 2FA (Meta blocked 2FA on new session)'
+                : (picRes?.skipped ? '2FA & Export (Profile Pic skipped)' : 'Profile pic & 2FA'))
             : (picRes?.skipped ? 'Account & Export (No 2FA / No Profile Pic)' : 'Profile pic & Export (No 2FA)');
           log(`🔒 ${doneLabel}${item.createdPageName ? ` + Page "${item.createdPageName}"` : ''} finished cleanly — closing browser "${finalName}"...`);
           await closeCreatorBrowser(page, connection, finalName);
@@ -4943,6 +5098,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           femaleName: item.femaleName,
           profileName: finalName,
           uid: loginInfo.uid || '',
+          pass: String(cleanPassword || item.password || '').trim(),
           status: 'failed',
           stage: item.failStage,
           reason: exactReason
@@ -4964,6 +5120,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         femaleName: item.femaleName,
         profileName: finalName,
         uid: item.uid || '',
+        pass: String(cleanPassword || item.password || '').trim(),
         twoFactor: item.twoFactorSecret || '',
         status: item.failReason ? 'failed' : 'partial',
         stage: item.failStage || 'Browser Open',
@@ -5038,7 +5195,9 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
   stickySessionsEnabled = false,
   allowFreshBrowserRetry = false,
   preOtpRetryCount = 0,
-  maxPreOtpRetries = 1
+  maxPreOtpRetries = 1,
+  proxyIndex = 0,
+  poolSize = 0
 } = {}) {
   const {
     platform = 'Windows',
@@ -5086,7 +5245,7 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
     if (!cleanPhone) throw new Error('No phone number provided for Login & Confirm.');
 
     const targetPlatform = ['Windows', 'macOS', 'Linux'].includes(platform) ? platform : 'Windows';
-    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.username || job.payload?.proxyString || parsedProxy.host || '') : null;
+    const inferredProxyGeo = parsedProxy ? inferCountryFromProxy(parsedProxy.raw || parsedProxy.username || parsedProxy.host || job.payload?.proxyString || '') : null;
     const matchedLocale = (inferredProxyGeo?.locale && /^en-(GB|US|AU|CA|IE|NZ)$/i.test(inferredProxyGeo.locale))
       ? inferredProxyGeo.locale
       : 'en-US';
@@ -5126,6 +5285,9 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
     if (itemProxy) {
       profile.proxy = itemProxy;
       if (profile.webrtc === 'real') profile.webrtc = 'proxy-udp';
+      if (poolSize > 1) {
+        log(`🌐 Using Proxy [${proxyIndex}/${poolSize}]: ${itemProxy.scheme}://${itemProxy.host}:${itemProxy.port}`);
+      }
       if (stickySessionsEnabled && itemProxy.username && itemProxy.username !== parsedProxy?.username) {
         log(`🔒 Dedicated Sticky Proxy Session: ${itemProxy.username}`);
       }
@@ -5726,6 +5888,7 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
         femaleName: item.femaleName,
         profileName: finalName,
         uid: finalUid,
+        pass: String(effectivePass || item.password || '').trim(),
         twoFactor: finalSecret,
         cookies: finalCookies,
         status: 'success',
@@ -5759,6 +5922,7 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
       otp: item.otp,
       profileName: finalName || '',
       uid: item.uid || '',
+      pass: String(effectivePass || item.password || '').trim(),
       status: isCancel ? 'cancelled' : 'failed',
       stage: item.failStage || 'Login & Confirm',
       reason: item.failReason || err.message
@@ -5796,12 +5960,25 @@ async function executeFbCreatorJob(job) {
     job.runtimeProxyString = String(proxyString || '').trim();
     job.runtimeProxyScheme = proxyScheme || 'http';
     job.runtimeAutoSticky = autoStickySession !== false;
-    if (proxyString && proxyString.trim()) {
-      parsedProxy = parseProxyInput(proxyString, proxyScheme);
-      logJob(job, `Proxy configured: ${parsedProxy.scheme}://${parsedProxy.host}:${parsedProxy.port}${parsedProxy.username ? ' (authenticated)' : ''}`);
-      if (autoStickySession !== false && supportsStickySessionTag(parsedProxy.username)) {
-        const probe = await probeStickyProxySupport(parsedProxy, (m) => logJob(job, m));
-        stickySessionsEnabled = !!probe.enabled;
+    job.runtimeProxyPool = [];
+    job.runtimeProxyCursor = 0;
+    if (job.runtimeProxyString) {
+      const proxyList = parseProxyList(job.runtimeProxyString, job.runtimeProxyScheme);
+      if (proxyList.length === 1) {
+        const res = await buildProxyPoolWithSticky(proxyList, autoStickySession, (m) => logJob(job, m));
+        job.runtimeProxyPool = res.pool;
+        parsedProxy = res.parsedProxy;
+        stickySessionsEnabled = res.stickySessionsEnabled;
+        logJob(job, `Proxy configured: ${parsedProxy.scheme}://${parsedProxy.host}:${parsedProxy.port}${parsedProxy.username ? ' (authenticated)' : ''}`);
+      } else if (proxyList.length > 1) {
+        const res = await buildProxyPoolWithSticky(proxyList, autoStickySession, (m) => logJob(job, m));
+        job.runtimeProxyPool = res.pool;
+        parsedProxy = res.parsedProxy;
+        stickySessionsEnabled = res.stickySessionsEnabled;
+        const stickyCount = res.pool.filter(p => p._stickyEnabled).length;
+        logJob(job, `🔒 Multiple Proxies configured: ${res.pool.length} proxies (rotating per browser/account${stickyCount ? ` · Sticky IP on ${stickyCount}/${res.pool.length}` : ''})`);
+      } else {
+        logJob(job, 'No proxy specified — launching with direct network.');
       }
     } else {
       logJob(job, 'No proxy specified — launching with direct network.');
@@ -5920,7 +6097,7 @@ async function executeFbCreatorJob(job) {
       };
 
       const runSlotItem = async (slotIndex, current) => {
-        const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
+        const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await pickNextRuntimeProxy(job);
         const dev = devices[slotIndex];
         const devUseFbLite = dev.isRealDevice
           ? (job.payload?.realPhoneApp !== 'fbx')
@@ -5936,6 +6113,8 @@ async function executeFbCreatorJob(job) {
           stickySessionsEnabled: liveSticky,
           applyProxyStickySession,
           generateRandomPersonName,
+          resolveCreatorNameAndGender,
+          resolveTargetGender,
           generateRandomBirthday,
           generateRandomPassword,
           waitIfPaused,
@@ -5994,13 +6173,25 @@ async function executeFbCreatorJob(job) {
           }
         }
       } else {
+        let activeMumuWorkers = 0;
         const worker = async (slotIndex) => {
           while (!job.stopRequested && !job.controller.signal.aborted) {
             await waitIfPaused(job);
             if (job.stopRequested || job.controller.signal.aborted) break;
             const current = pendingItems.shift();
-            if (!current) break;
-            await runSlotItem(slotIndex, current);
+            if (!current) {
+              if (activeMumuWorkers > 0) {
+                await new Promise(r => setTimeout(r, 600));
+                continue;
+              }
+              break;
+            }
+            activeMumuWorkers++;
+            try {
+              await runSlotItem(slotIndex, current);
+            } finally {
+              activeMumuWorkers = Math.max(0, activeMumuWorkers - 1);
+            }
           }
         };
 
@@ -6066,7 +6257,7 @@ async function executeFbCreatorJob(job) {
                 current.error = null;
                 await new Promise(r => setTimeout(r, 900));
               }
-              const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky } = await syncJobRuntimeConfig(job);
+              const { parsedProxy: liveProxy, stickySessionsEnabled: liveSticky, proxyIndex, poolSize } = await pickNextRuntimeProxy(job);
               const runnerFn = job.payload?.loginConfirmMode === true ? runSingleLoginConfirmItem : runSingleAccountItem;
               const outcome = await runnerFn(job, current, liveProxy, {
                 slotIndex,
@@ -6074,7 +6265,9 @@ async function executeFbCreatorJob(job) {
                 stickySessionsEnabled: liveSticky,
                 allowFreshBrowserRetry: ipAttempt < maxPreOtpRetries,
                 preOtpRetryCount: ipAttempt,
-                maxPreOtpRetries
+                maxPreOtpRetries,
+                proxyIndex,
+                poolSize
               });
               if (outcome === 'auto_pause_requeue') {
                 current.state = 'queued';
@@ -6167,18 +6360,26 @@ async function syncJobRuntimeConfig(job) {
       job.runtimeProxyScheme = pending.proxyScheme || 'http';
       job.runtimeAutoSticky = pending.autoStickySession !== false;
       if (!job.runtimeProxyString) {
+        job.runtimeProxyPool = [];
+        job.runtimeProxyCursor = 0;
         job.runtimeParsedProxy = null;
         job.runtimeStickyEnabled = false;
         logJob(job, '🔄 [Live Proxy Updated] Proxy cleared — using Direct Network!');
       } else {
         try {
-          const nextParsed = parseProxyInput(job.runtimeProxyString, job.runtimeProxyScheme);
-          job.runtimeParsedProxy = nextParsed;
-          job.runtimeStickyEnabled = false;
-          logJob(job, `🔄 [Live Proxy Updated] ${nextParsed.scheme}://${nextParsed.host}:${nextParsed.port}${nextParsed.username ? ` (${nextParsed.username})` : ''}`);
-          if (job.runtimeAutoSticky && supportsStickySessionTag(nextParsed.username)) {
-            const probe = await probeStickyProxySupport(nextParsed, (m) => logJob(job, m));
-            job.runtimeStickyEnabled = !!probe.enabled;
+          const nextList = parseProxyList(job.runtimeProxyString, job.runtimeProxyScheme);
+          const built = await buildProxyPoolWithSticky(nextList, job.runtimeAutoSticky, (m) => logJob(job, m));
+          job.runtimeProxyPool = built.pool;
+          job.runtimeProxyCursor = 0;
+          job.runtimeParsedProxy = built.parsedProxy;
+          job.runtimeStickyEnabled = built.stickySessionsEnabled;
+          if (built.pool.length > 1) {
+            logJob(job, `🔄 [Live Proxy Updated] Pool of ${built.pool.length} proxies (rotating per browser/account)`);
+          } else if (built.parsedProxy) {
+            const p = built.parsedProxy;
+            logJob(job, `🔄 [Live Proxy Updated] ${p.scheme}://${p.host}:${p.port}${p.username ? ` (${p.username})` : ''}`);
+          } else {
+            logJob(job, '🔄 [Live Proxy Updated] No proxies found — using Direct Network!');
           }
         } catch (err) {
           logJob(job, `⚠️ [Live Proxy] Invalid proxy ignored: ${err.message}`);
@@ -6187,11 +6388,35 @@ async function syncJobRuntimeConfig(job) {
     }
     return {
       parsedProxy: job.runtimeParsedProxy || null,
-      stickySessionsEnabled: !!job.runtimeStickyEnabled
+      stickySessionsEnabled: !!job.runtimeStickyEnabled,
+      pool: Array.isArray(job.runtimeProxyPool) ? job.runtimeProxyPool : []
     };
   });
   job._liveSyncPromise = run.catch(() => {});
   return run;
+}
+
+async function pickNextRuntimeProxy(job) {
+  await syncJobRuntimeConfig(job);
+  const pool = Array.isArray(job?.runtimeProxyPool) ? job.runtimeProxyPool : [];
+  if (!pool.length) {
+    return {
+      parsedProxy: job?.runtimeParsedProxy || null,
+      stickySessionsEnabled: !!job?.runtimeStickyEnabled,
+      proxyIndex: job?.runtimeParsedProxy ? 1 : 0,
+      poolSize: job?.runtimeParsedProxy ? 1 : 0
+    };
+  }
+  const cursor = Number(job.runtimeProxyCursor) || 0;
+  const idx = cursor % pool.length;
+  job.runtimeProxyCursor = (idx + 1) % pool.length;
+  const chosen = pool[idx];
+  return {
+    parsedProxy: chosen,
+    stickySessionsEnabled: !!chosen._stickyEnabled,
+    proxyIndex: idx + 1,
+    poolSize: pool.length
+  };
 }
 
 function updateLiveFbCreatorJob(jobId, updates = {}) {
@@ -6215,7 +6440,7 @@ function updateLiveFbCreatorJob(jobId, updates = {}) {
     if (nextProxyStr !== curProxyStr || nextScheme !== curScheme || nextAutoSticky !== curAutoSticky) {
       let valid = true;
       if (nextProxyStr) {
-        try { parseProxyInput(nextProxyStr, nextScheme); } catch { valid = false; }
+        try { parseProxyList(nextProxyStr, nextScheme); } catch { valid = false; }
       }
       if (valid) {
         job._pendingLiveProxy = {
@@ -6250,7 +6475,8 @@ function updateLiveFbCreatorJob(jobId, updates = {}) {
     }
     if (addedCount > 0) {
       job.total = job.items.length;
-      logJob(job, `➕ [Live Queue Updated] Added ${addedCount} new number(s) while paused (Total: ${job.total}).`);
+      const modeHint = job.paused ? 'while paused' : 'to live running queue';
+      logJob(job, `➕ [Live Queue Updated] Added ${addedCount} new number(s) ${modeHint} (Total: ${job.total}).`);
     }
   }
 
@@ -6296,6 +6522,22 @@ function updateLiveFbCreatorJob(jobId, updates = {}) {
       job.payload.password = updates.password;
       if (!changedNotes.some(n => n.startsWith('Random Pass'))) changedNotes.push('Password Updated');
     }
+    if (Array.isArray(updates.customNames)) {
+      const nextNames = updates.customNames.map(s => String(s || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+      const prevNames = Array.isArray(job.payload.customNames) ? job.payload.customNames : [];
+      if (JSON.stringify(nextNames) !== JSON.stringify(prevNames)) {
+        job.payload.customNames = nextNames;
+        changedNotes.push(`Custom Names: ${nextNames.length || 'Random'}`);
+      }
+    }
+    if (typeof updates.repeatCustomNames === 'boolean' && updates.repeatCustomNames !== (job.payload.repeatCustomNames !== false)) {
+      job.payload.repeatCustomNames = updates.repeatCustomNames;
+      changedNotes.push(`Repeat Names: ${updates.repeatCustomNames ? 'On' : 'Off'}`);
+    }
+    if (typeof updates.genderMode === 'string' && ['auto', 'female', 'male', 'random'].includes(updates.genderMode) && updates.genderMode !== (job.payload.genderMode || 'auto')) {
+      job.payload.genderMode = updates.genderMode;
+      changedNotes.push(`Gender: ${updates.genderMode}`);
+    }
     if (changedNotes.length > 0) {
       logJob(job, `🔄 [Live Settings Updated] Next browser(s) will use → ${changedNotes.join(' · ')}`);
     }
@@ -6309,7 +6551,7 @@ function startFbCreatorJob(payload) {
     saveSheetUrl(payload.sheetUrl);
   }
   if (payload?.proxyString && payload.proxyString.trim()) {
-    parseProxyInput(payload.proxyString, payload.proxyScheme || 'http');
+    parseProxyList(payload.proxyString, payload.proxyScheme || 'http');
   }
 
   const rawAccounts = Array.isArray(payload?.accounts) && payload.accounts.length
@@ -6372,6 +6614,7 @@ function getFbCreatorJob(jobId) {
     _pendingLiveProxy,
     _liveSyncPromise,
     runtimeParsedProxy,
+    runtimeProxyPool,
     ...safe
   } = job;
   return safe;
@@ -6747,8 +6990,10 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
 
 module.exports = {
   parseProxyInput,
+  parseProxyList,
   supportsStickySessionTag,
   applyProxyStickySession,
+  pickNextRuntimeProxy,
   computeParallelWindowBounds,
   cleanupUncreatedCreatorProfiles,
   cleanupExpiredCreatorProfiles,
@@ -6756,6 +7001,8 @@ module.exports = {
   enqueueBackgroundDataDelete,
   generateRandomFemaleName,
   generateRandomMaleName,
+  resolveTargetGender,
+  resolveCreatorNameAndGender,
   generateRandomBirthday,
   startFbCreatorJob,
   getFbCreatorJob,

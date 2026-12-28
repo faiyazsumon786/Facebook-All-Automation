@@ -978,6 +978,7 @@ async function clearFbxWeb(adbPath, serial, dispId, nodes = []) {
 async function runSingleMuMuAccount(job, item, device, deps) {
   const {
     generateRandomPassword,
+    resolveTargetGender,
     parsedProxy = null,
     stickySessionsEnabled = false,
     applyProxyStickySession = null,
@@ -1341,13 +1342,17 @@ async function runSingleMuMuAccount(job, item, device, deps) {
           await new Promise(r => setTimeout(r, 1200));
           continue;
         }
-        const chosenGender = Math.random() < 0.5 ? 'female' : 'male';
+        const chosenGender = typeof resolveTargetGender === 'function'
+          ? resolveTargetGender(job.payload?.genderMode, 'random')
+          : (Math.random() < 0.5 ? 'female' : 'male');
+        const chosenGenderLabel = chosenGender === 'male' ? 'Male' : 'Female';
         const gNode = findBestNode(nodes, { classes: ['RadioButton'], exactTexts: [chosenGender], minY: contentMinY, maxY: contentMaxY })
           || findBestNode(nodes, { exactTexts: [chosenGender], minY: contentMinY, maxY: contentMaxY });
         if (gNode) {
           await tapMuMuNode(adbPath, serial, dispId, gNode);
           genderDone = true;
-          log(`Selected random gender (${chosenGender}) → tapping "Next"...`);
+          item.gender = chosenGenderLabel;
+          log(`Selected gender (${chosenGenderLabel}) → tapping "Next"...`);
           await new Promise(r => setTimeout(r, 250));
           const nxt = findBestNode(nodes, { classes: ['Button'], exactTexts: ['next', 'continue'], minY: contentMinY, maxY: contentMaxY });
           if (nxt) await tapMuMuNode(adbPath, serial, dispId, nxt);
@@ -1445,6 +1450,7 @@ async function runSingleMuMuAccount(job, item, device, deps) {
         femaleName: item.femaleName,
         profileName: item.profileName,
         uid: detectedUid,
+        pass: String(cleanPassword || item.password || '').trim(),
         twoFactor: '',
         status: 'failed',
         stage: 'Checkpoint',
@@ -1819,6 +1825,7 @@ async function runSingleMuMuAccount(job, item, device, deps) {
         femaleName: item.femaleName || `${isRealDevice ? 'Phone' : 'MuMu'} (${devName})`,
         profileName: item.profileName || `${isRealDevice ? 'adb' : 'mumu'}-${devName}`,
         uid: item.uid || '',
+        pass: String(cleanPassword || item.password || '').trim(),
         twoFactor: '',
         status: isCancel ? 'cancelled' : 'failed',
         stage: stageLabel,

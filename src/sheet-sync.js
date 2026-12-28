@@ -309,7 +309,7 @@ function doPost(e) {
     var accountHeadersNo2fa = ["Number", "UID", "Pass", "Cookies", "Profile", "Created At", "Page"];
     var accountHeadersPhoneId = ["Number", "UID", "Pass"];
     var reportHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Stage", "Reason", "Profile", "Time"];
-    var checkpointHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Cookies", "Stage", "Reason", "Profile", "Time"];
+    var checkpointHeaders = ["Number", "OTP", "Number|OTP", "Name", "UID", "Pass", "Cookies", "Stage", "Reason", "Profile", "Time"];
 
     if (action === "update_page") {
       var upSheet = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]) || findSheetFlexible_(ss, ["Create ID", "Created Accounts"]) || ss.getSheets()[0];
@@ -418,6 +418,15 @@ function doPost(e) {
         repSheet = getOrCreateTargetSheet_(ss, ["Failed Number", "Failed Numbers", "Number Problem"], "Failed Number", reportHeaders, "#b45309");
       }
       var repHdr = getHeaderMap_(repSheet);
+      if (cat === "checkpoint" && !repHdr.map.pass) {
+        var nextPassCol = Math.max(1, repHdr.count) + 1;
+        var passHdrCell = repSheet.getRange(1, nextPassCol);
+        passHdrCell.setValue("Pass");
+        passHdrCell.setFontWeight("bold");
+        passHdrCell.setBackground("#c2410c");
+        passHdrCell.setFontColor("#ffffff");
+        repHdr = getHeaderMap_(repSheet);
+      }
       if (cat === "checkpoint" && !repHdr.map.cookies) {
         var nextCkCol = Math.max(1, repHdr.count) + 1;
         var ckHdrCell = repSheet.getRange(1, nextCkCol);
@@ -427,6 +436,7 @@ function doPost(e) {
         ckHdrCell.setFontColor("#ffffff");
         repHdr = getHeaderMap_(repSheet);
       }
+      var passVal = String(payload.pass || "");
       var cookiesVal = String(payload.cookies || "");
       var repRow = [];
       if (repHdr.count > 0 && repHdr.map.number && repHdr.map.uid) {
@@ -436,6 +446,7 @@ function doPost(e) {
           numberotp: pair,
           name: String(payload.femaleName || ""),
           uid: uidVal,
+          pass: passVal,
           cookies: cookiesVal,
           stage: String(payload.stage || ""),
           reason: String(payload.reason || ""),
@@ -449,7 +460,7 @@ function doPost(e) {
         }
       } else {
         repRow = (cat === "checkpoint")
-          ? [num, otp, pair, String(payload.femaleName || ""), uidVal, cookiesVal, String(payload.stage || ""), String(payload.reason || ""), String(payload.profileName || ""), tsVal]
+          ? [num, otp, pair, String(payload.femaleName || ""), uidVal, passVal, cookiesVal, String(payload.stage || ""), String(payload.reason || ""), String(payload.profileName || ""), tsVal]
           : [num, otp, pair, String(payload.femaleName || ""), uidVal, String(payload.stage || ""), String(payload.reason || ""), String(payload.profileName || ""), tsVal];
       }
       var uidColIdx = repHdr.map.uid || 5;
@@ -929,6 +940,7 @@ async function pushReportToLiveSheet(webhookUrl, entry) {
     otp: String(entry.otp || ''),
     femaleName: String(entry.femaleName || ''),
     uid: String(entry.uid || ''),
+    pass: String(entry.pass || entry.password || ''),
     cookies: String(entry.cookies || ''),
     stage: String(entry.stage || ''),
     reason: String(entry.reason || ''),
@@ -1233,6 +1245,7 @@ function saveCreatorReportEntry(entry) {
       femaleName: String(entry.femaleName || '').trim(),
       profileName: String(entry.profileName || '').trim(),
       uid: String(entry.uid || '').trim(),
+      pass: String(entry.pass || entry.password || '').trim(),
       twoFactor: String(entry.twoFactor || '').trim(),
       cookies: String(entry.cookies || '').trim(),
       goodProxyString: String(entry.goodProxyString || '').trim(),

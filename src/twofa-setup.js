@@ -470,23 +470,31 @@ async function typeIntoInput(page, selector, value) {
 async function extract2faSecretFromDom(page) {
   return page.evaluate(`(() => {
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
-    const root = dialogs.length ? dialogs[dialogs.length - 1] : document;
+    const root = dialogs.length ? dialogs[dialogs.length - 1] : document.body || document;
     const candidates = [];
     const nodes = Array.from(root.querySelectorAll('span, div, code, p, strong, b'));
     for (const el of nodes) {
       if (!el.offsetWidth || !el.offsetHeight) continue;
-      // Only inspect compact leaf-like elements
-      if (el.children.length > 2) continue;
-      const raw = (el.innerText || el.textContent || '').trim();
-      if (!raw || raw.length < 16 || raw.length > 64) continue;
-      const compact = raw.replace(/\\s+/g, '');
-      // Base32 2FA keys are 16, 24, or 32 characters [A-Z2-7] (often grouped in 4s with spaces)
-      if (/^[A-Z2-7]{16}$|^[A-Z2-7]{24}$|^[A-Z2-7]{32}$/.test(compact)) {
-        // Ensure it looks like a key (has digits 2-7 or grouped in 4s, not an English word)
-        const hasGroupedSpaces = /^(?:[A-Z2-7]{4}\\s+){3,7}[A-Z2-7]{4}$/.test(raw);
+      if (el.children.length > 4) continue;
+      let raw = (el.innerText || el.textContent || '').trim();
+      if (!raw || raw.length < 16 || raw.length > 96) continue;
+      raw = raw.replace(/\\b(?:copy\\s*key|setup\\s*key|secret\\s*key|copy)\\b/gi, '').trim();
+      const compact = raw.replace(/\\s+/g, '').toUpperCase();
+      if (/^[A-Z2-7]{16,64}$/.test(compact) && (compact.length % 4 === 0 || [16, 20, 24, 26, 32].includes(compact.length))) {
+        const hasGroupedSpaces = /^(?:[A-Z2-7]{4}\\s+){3,15}[A-Z2-7]{2,4}$/.test(raw.toUpperCase());
         const hasDigitsAndLetters = /[A-Z]/.test(compact) && /[2-7]/.test(compact);
         if (hasGroupedSpaces || hasDigitsAndLetters) {
-          candidates.push({ key: compact, raw, score: (hasGroupedSpaces ? 10 : 0) + compact.length });
+          candidates.push({ key: compact, score: (hasGroupedSpaces ? 20 : 0) + compact.length });
+        }
+      }
+    }
+    if (!candidates.length) {
+      const fullText = (root.innerText || '').toUpperCase();
+      const grpMatches = fullText.match(/(?:[A-Z2-7]{4}[\\s-]+){3,15}[A-Z2-7]{2,4}/g) || [];
+      for (const gm of grpMatches) {
+        const compact = gm.replace(/[^A-Z2-7]/g, '');
+        if (compact.length >= 16 && compact.length <= 64 && /[A-Z]/.test(compact) && /[2-7]/.test(compact)) {
+          candidates.push({ key: compact, score: 15 + compact.length });
         }
       }
     }
@@ -539,10 +547,16 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       const visibleInputs = Array.from(scopeRoot.querySelectorAll('input')).filter(el => {
         const t = (el.getAttribute('type') || 'text').toLowerCase();
         if (['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'password', 'search'].includes(t)) return false;
+        const placeholder = (el.getAttribute('placeholder') || el.getAttribute('aria-label') || '').toLowerCase();
+        if (placeholder.includes('search')) return false;
         return el.offsetWidth > 30 && el.offsetHeight > 16;
       });
-      return { url, lower, hasDialog: !!activeDialog, hasPasswordInput, visibleTextInputsCount: visibleInputs.length };
-    })()`, 6000).catch(() => ({ url: '', lower: '', hasDialog: false, hasPasswordInput: false, visibleTextInputsCount: 0 }));
+      const hasCodeInput = visibleInputs.some(el => {
+        const meta = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), el.getAttribute('maxlength'), el.getAttribute('inputmode')].join(' ').toLowerCase();
+        return /code|otp|6|numeric|digit|confirm|verif/.test(meta) || visibleInputs.length === 1;
+      });
+      return { url, lower, hasDialog: !!activeDialog, hasPasswordInput, hasCodeInput, visibleTextInputsCount: visibleInputs.length };
+    })()`, 6000).catch(() => ({ url: '', lower: '', hasDialog: false, hasPasswordInput: false, hasCodeInput: false, visibleTextInputsCount: 0 }));
 
     // 0. If Facebook redirected to confirmemail.php before account confirmation settled, wait cleanly instead of racing 2FA
     if (/confirmemail/i.test(screen.url)) {
@@ -552,6 +566,18 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       }
       await page.waitForTimeout(2000);
       continue;
+    }
+
+    // 0a. Fast-exit if Meta restricts adding 2FA on a brand-new session/device
+    if (
+      screen.lower.includes("you can't make this change at the moment") ||
+      screen.lower.includes("you can’t make this change at the moment") ||
+      screen.lower.includes("can't make this change right now") ||
+      screen.lower.includes('use a device you')
+    ) {
+      log('⚠️ Accounts Center blocked 2FA setup on new device/session ("You can\'t make this change at the moment").');
+      const { uid, cookies } = await extractFacebookCookiesAndUid(page).catch(() => ({ uid: '', cookies: '' }));
+      return { ok: false, verified: false, restricted: true, twoFactorSecret, uid, cookies };
     }
 
     // 0b. Abort cleanly if Facebook pushed account onto a checkpoint during 2FA navigation
@@ -628,8 +654,15 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
             }
           }
         }
-      } else if (screen.lower.includes("can't scan") || screen.lower.includes('trouble scanning') || screen.lower.includes('set up manually')) {
-        const revealBtn = await clickCenterButton(page, [], ["can't scan", 'trouble scanning', 'set up manually']);
+      } else if (
+        screen.lower.includes("can't scan") ||
+        screen.lower.includes("cant scan") ||
+        screen.lower.includes('trouble scanning') ||
+        screen.lower.includes('set up manually') ||
+        screen.lower.includes('enter setup key') ||
+        screen.lower.includes('enter this key')
+      ) {
+        const revealBtn = await clickCenterButton(page, [], ["can't scan", 'cant scan', 'trouble scanning', 'set up manually', 'setup key', 'enter this key']);
         if (revealBtn) {
           await page.waitForTimeout(1500);
           continue;
@@ -642,9 +675,9 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
       twoFactorSecret &&
       !twoFactorVerified &&
       !screen.hasPasswordInput &&
-      screen.visibleTextInputsCount === 0 &&
+      !screen.hasCodeInput &&
       (Date.now() - lastEnterCodeAt > 3500) &&
-      (screen.lower.includes('enter code') || screen.lower.includes('instructions for setup') || screen.lower.includes('copy key'))
+      (screen.lower.includes('enter code') || screen.lower.includes('instructions for setup') || screen.lower.includes('copy key') || screen.lower.includes('next'))
     ) {
       const enterCodeBtn = await clickCenterButton(page, ['enter code', 'next', 'continue'], ['enter code', 'next', 'continue']);
       if (enterCodeBtn) {
@@ -659,7 +692,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
     const hasTotpError = /didn't work|invalid|incorrect|try again|expired|wrong code/i.test(screen.lower);
     const readyForTotp = twoFactorSecret &&
       !screen.hasPasswordInput &&
-      screen.visibleTextInputsCount > 0 &&
+      screen.hasCodeInput &&
       (totpAttempts === 0 || (totpAttempts < 2 && (hasTotpError || Date.now() - lastTotpSubmitAt > 10000))) &&
       (
         screen.visibleTextInputsCount === 1 ||
@@ -722,7 +755,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
     if (
       !twoFactorSecret &&
       !screen.hasPasswordInput &&
-      screen.visibleTextInputsCount === 0 &&
+      !screen.hasCodeInput &&
       (Date.now() - lastGetStartedAt > 4000) &&
       (
         screen.lower.includes('get started') ||
@@ -743,7 +776,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
     if (
       !twoFactorSecret &&
       !screen.hasPasswordInput &&
-      screen.visibleTextInputsCount === 0 &&
+      !screen.hasCodeInput &&
       (Date.now() - lastAppMethodAt > 5000) &&
       (screen.lower.includes('authentication app') || screen.lower.includes('authenticator app')) &&
       !screen.lower.includes('set up extra protection')
@@ -805,7 +838,7 @@ async function enableTwoFactorAndExport(page, { password = '', log = () => {}, s
         for (const el of els) {
           if (!el.offsetWidth || !el.offsetHeight) continue;
           const r = el.getBoundingClientRect();
-          if (r.width < 160 || r.height < 42 || r.height > 120) continue;
+          if (r.width < 120 || r.height < 36 || r.height > 165) continue;
           // Exclude left sidebar nav items
           if (!dialogs.length && r.left < 240 && window.innerWidth > 900) continue;
           const t = (el.innerText || '').toLowerCase();

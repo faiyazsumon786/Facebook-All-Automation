@@ -35,7 +35,10 @@
     autoPic: 'reels-fc-auto-pic',
     picFolder: 'reels-fc-pic-folder',
     aiPicFallback: 'reels-fc-ai-pic-fallback',
-    autoCreatePage: 'reels-fc-auto-create-page'
+    autoCreatePage: 'reels-fc-auto-create-page',
+    customNames: 'reels-fc-custom-names',
+    repeatCustomNames: 'reels-fc-repeat-custom-names',
+    genderMode: 'reels-fc-gender-mode'
   };
 
   async function apiGet(subPath) {
@@ -124,7 +127,25 @@
     }
     const username = parts.length >= 3 ? parts[2].trim() : '';
     const password = parts.length >= 4 ? parts.slice(3).join(':').trim() : '';
-    return { scheme, host, port, username, password };
+    return { scheme, host, port, username, password, raw };
+  }
+
+  function parseProxyListPreview(rawInput, defaultScheme = 'http') {
+    const lines = String(rawInput || '')
+      .split(/\r?\n/)
+      .map(s => s.trim())
+      .filter(s => s && !s.startsWith('#'));
+    if (!lines.length) return { empty: true, list: [] };
+
+    const list = [];
+    for (let i = 0; i < lines.length; i++) {
+      const parsed = parseProxyPreview(lines[i], defaultScheme);
+      if (parsed.error) {
+        return { error: `Line ${i + 1}: ${parsed.error}`, errorLine: i + 1, list };
+      }
+      list.push(parsed);
+    }
+    return { list, first: list[0], count: list.length };
   }
 
   function parseSingleLine(line, autoPlus = true) {
@@ -285,6 +306,72 @@
     return accounts;
   }
 
+  function cleanCustomNameLine(rawLine) {
+    let s = String(rawLine || '').replace(/[\t\u00A0\u3000]+|\s+/g, ' ').trim();
+    if (!s) return '';
+    // Strip leading list/serial markers: "1.", "1\.", "1)", "1-", "1:", "[1]", "#1", "-", "*", "•"
+    s = s.replace(/^\s*(?:[#•*\-–—]+|\[\s*\d+\s*\]|\(?\s*\d+\s*(?:\\?\.|[)\]:\-–—])+)\s*/u, '');
+    // Strip trailing markdown/CSV escapes & punctuation like ",\", "\", ",", ";"
+    s = s.replace(/[\s\\,;:"'`]+$/gu, '').replace(/\.+$/g, '').trim();
+    s = s.replace(/^[\s\\,;:"'`]+/u, '').trim();
+    // Accept any language/script worldwide as long as it contains at least one Unicode letter (\p{L})
+    if (!s || !/\p{L}/u.test(s)) return '';
+    return s;
+  }
+
+  function parseCustomNamesList(rawText) {
+    return String(rawText || '')
+      .split(/\r?\n/)
+      .map(cleanCustomNameLine)
+      .filter(Boolean);
+  }
+
+  function getSelectedGenderMode() {
+    const checked = document.querySelector('input[name="fc-gender-mode"]:checked');
+    const val = checked ? String(checked.value || '').toLowerCase() : 'auto';
+    return ['auto', 'female', 'male', 'random'].includes(val) ? val : 'auto';
+  }
+
+  function updateCustomNamesPreview() {
+    const previewEl = $('fc-names-preview');
+    const genderHintEl = $('fc-gender-hint');
+    const names = parseCustomNamesList($('fc-custom-names')?.value || '');
+    const repeatOn = $('fc-repeat-names')?.checked !== false;
+    const genderMode = getSelectedGenderMode();
+    const accountCount = parseBulkAccounts($('fc-phone-otp-list')?.value || '', $('fc-auto-plus')?.checked !== false).length;
+
+    if (previewEl) {
+      if (!names.length) {
+        previewEl.innerHTML = genderMode === 'male'
+          ? 'Empty (0 names) — অটো Random <b>👨 Male</b> নাম দিয়ে অ্যাকাউন্ট তৈরি হবে।'
+          : (genderMode === 'female'
+              ? 'Empty (0 names) — অটো Random <b>👩 Female</b> নাম দিয়ে অ্যাকাউন্ট তৈরি হবে।'
+              : 'Empty (0 names) — অটো Random নাম দিয়ে অ্যাকাউন্ট তৈরি হবে।');
+      } else {
+        const repeatBadge = repeatOn
+          ? (accountCount > names.length
+              ? ` · <b style="color:#4ade80;">♻️ ${accountCount}টি অ্যাকাউন্টের জন্য Repeat হবে</b>`
+              : ` · <span style="color:#93c5fd;">♻️ Repeat ON (কম হলে প্রথম থেকে আবার নেবে)</span>`)
+          : (accountCount > names.length
+              ? ` · <span style="color:#fbbf24;">⚠️ ${names.length}টির পর বাকি ${accountCount - names.length}টিতে অটো Random নাম নেবে</span>`
+              : ` · <span style="color:var(--muted);">Repeat OFF (নাম শেষ হলে অটো Random)</span>`);
+        previewEl.innerHTML = `📝 Custom Names: <b style="color:#34d399;">${names.length}</b>টি · ১ম: <code>${escapeHtml(names[0])}</code>${repeatBadge}`;
+      }
+    }
+
+    if (genderHintEl) {
+      if (genderMode === 'male') {
+        genderHintEl.innerHTML = '👨 <b>Male</b> সিলেক্টেড: সব আইডি <b>Male</b> জেন্ডারে খুলবে (নাম খালি থাকলে Male র‍্যান্ডম নাম নেবে)।';
+      } else if (genderMode === 'female') {
+        genderHintEl.innerHTML = '👩 <b>Female</b> সিলেক্টেড: সব আইডি <b>Female</b> জেন্ডারে খুলবে (নাম খালি থাকলে Female র‍্যান্ডম নাম নেবে)।';
+      } else if (genderMode === 'random') {
+        genderHintEl.innerHTML = '🔀 <b>Mix (M/F)</b> সিলেক্টেড: প্রতি আইডিতে র‍্যান্ডমভাবে <b>Male</b> বা <b>Female</b> হবে।';
+      } else {
+        genderHintEl.innerHTML = '<b>Auto</b>: মোড অনুযায়ী ডিফল্ট জেন্ডার (Limited: Male / Desktop: Female)। নির্দিষ্ট <b>Female</b> বা <b>Male</b> সিলেক্ট করলে সব আইডি ওই জেন্ডারেই খুলবে।';
+      }
+    }
+  }
+
   function updateCredPreview() {
     const previewEl = $('fc-cred-preview');
     if (!previewEl) return;
@@ -364,10 +451,11 @@
   async function checkLiveProxyCountry(force = false) {
     const raw = $('fc-proxy-string')?.value.trim() || '';
     const scheme = $('fc-proxy-scheme')?.value || 'http';
-    const parsed = parseProxyPreview(raw, scheme);
-    if (parsed.empty || parsed.error) return;
+    const parsedList = parseProxyListPreview(raw, scheme);
+    if (parsedList.empty || parsedList.error || !parsedList.first) return;
+    const targetRaw = parsedList.first.raw;
 
-    const cacheKey = `${scheme}://${raw}`;
+    const cacheKey = `${scheme}://${targetRaw}`;
     if (!force && proxyGeoCache.key === cacheKey && proxyGeoCache.status === 'done') return;
 
     proxyGeoCache = { key: cacheKey, status: 'loading', data: null };
@@ -379,13 +467,15 @@
       btn.textContent = '⏳ Checking...';
     }
     try {
-      const res = await apiPost('/fb-creator/check-proxy', { proxyString: raw, proxyScheme: scheme });
-      if ($('fc-proxy-string')?.value.trim() === raw) {
+      const res = await apiPost('/fb-creator/check-proxy', { proxyString: targetRaw, proxyScheme: scheme });
+      const curList = parseProxyListPreview($('fc-proxy-string')?.value || '', scheme);
+      if (curList.first?.raw === targetRaw) {
         proxyGeoCache = { key: cacheKey, status: 'done', data: res };
         updateProxyPreview();
       }
     } catch (err) {
-      if ($('fc-proxy-string')?.value.trim() === raw) {
+      const curList = parseProxyListPreview($('fc-proxy-string')?.value || '', scheme);
+      if (curList.first?.raw === targetRaw) {
         proxyGeoCache = { key: cacheKey, status: 'done', data: { ok: false, error: err.message } };
         updateProxyPreview();
       }
@@ -402,53 +492,57 @@
     if (!previewEl) return;
     const raw = $('fc-proxy-string')?.value || '';
     const scheme = $('fc-proxy-scheme')?.value || 'http';
-    const res = parseProxyPreview(raw, scheme);
+    const parsedList = parseProxyListPreview(raw, scheme);
 
-    if (res.empty) {
+    if (parsedList.empty) {
       proxyGeoCache = { key: '', status: '', data: null };
       previewEl.style.color = 'var(--muted)';
       previewEl.style.borderColor = 'var(--line)';
       previewEl.innerHTML = 'No proxy set — browser will launch using your direct network connection.';
       return;
     }
-    if (res.error) {
+    if (parsedList.error) {
       proxyGeoCache = { key: '', status: '', data: null };
       previewEl.style.color = '#f87171';
       previewEl.style.borderColor = 'rgba(244,63,94,0.4)';
-      previewEl.innerHTML = `⚠️ ${escapeHtml(res.error)}`;
+      previewEl.innerHTML = `⚠️ ${escapeHtml(parsedList.error)}`;
       return;
     }
 
+    const res = parsedList.first;
+    const count = parsedList.count || 1;
     previewEl.style.color = '#34d399';
     previewEl.style.borderColor = 'rgba(16,185,129,0.35)';
     const authLabel = res.username ? `User: <b>${escapeHtml(res.username)}</b> · Pass: <b>••••</b>` : 'No Auth';
-    const isRotating = /-rotate\b/i.test(res.username || raw);
-    const cacheKey = `${scheme}://${raw.trim()}`;
+    const isRotating = parsedList.list.some(p => /-rotate\b/i.test(p.username || p.raw || ''));
+    const cacheKey = `${scheme}://${res.raw}`;
     const liveData = proxyGeoCache.key === cacheKey ? proxyGeoCache.data : null;
     const isChecking = proxyGeoCache.key === cacheKey && proxyGeoCache.status === 'loading';
 
-    const hintCode = extractCountryCodeFromProxy(res, raw);
+    const hintCode = extractCountryCodeFromProxy(res, res.raw);
     const hintCountry = formatCountryFromCode(hintCode);
 
     let countryLine = '';
+    const checkPrefix = count > 1 ? 'Proxy #1 Country' : 'Proxy Country';
     if (liveData && liveData.ok && liveData.countryCode) {
       const liveBadge = formatCountryFromCode(liveData.countryCode);
       const cityPart = liveData.city ? ` · ${escapeHtml(liveData.city)}` : '';
       const ipPart = liveData.ip ? ` · IP: <code style="color:#93c5fd;">${escapeHtml(liveData.ip)}</code>` : '';
-      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 Proxy Country: <b style="color:#f8fafc;">${escapeHtml(liveBadge ? liveBadge.label : liveData.countryCode)}</b>${cityPart}${ipPart}</div>`;
+      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 ${checkPrefix}: <b style="color:#f8fafc;">${escapeHtml(liveBadge ? liveBadge.label : liveData.countryCode)}</b>${cityPart}${ipPart}</div>`;
     } else if (hintCountry) {
       const liveCheckingTag = isChecking ? ' <span style="color:#94a3b8;">(checking live IP...)</span>' : '';
-      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 Proxy Country: <b style="color:#f8fafc;">${escapeHtml(hintCountry.label)}</b>${liveCheckingTag}</div>`;
+      countryLine = `<div style="margin-top:5px;color:#60a5fa;font-size:11.5px;">🌍 ${checkPrefix}: <b style="color:#f8fafc;">${escapeHtml(hintCountry.label)}</b>${liveCheckingTag}</div>`;
     } else if (isChecking) {
-      countryLine = `<div style="margin-top:5px;color:#93c5fd;font-size:11.5px;">⏳ Detecting proxy country &amp; IP...</div>`;
+      countryLine = `<div style="margin-top:5px;color:#93c5fd;font-size:11.5px;">⏳ Detecting ${checkPrefix.toLowerCase()} &amp; IP...</div>`;
     } else if (liveData && !liveData.ok) {
       countryLine = `<div style="margin-top:5px;color:#fbbf24;font-size:11.5px;">⚠️ Country check: ${escapeHtml(liveData.error || 'Could not verify live IP')}</div>`;
     } else {
-      countryLine = `<div style="margin-top:5px;color:#94a3b8;font-size:11.5px;">🌍 Proxy Country: <i>Click "🌍 Check IP" to detect country</i></div>`;
+      countryLine = `<div style="margin-top:5px;color:#94a3b8;font-size:11.5px;">🌍 ${checkPrefix}: <i>Click "🌍 Check IP" to detect country</i></div>`;
       // Auto-detect once when proxy has no country tag in username/host
       clearTimeout(proxyGeoTimer);
       proxyGeoTimer = setTimeout(() => {
-        if ($('fc-proxy-string')?.value.trim() === raw.trim()) {
+        const cur = parseProxyListPreview($('fc-proxy-string')?.value || '', scheme);
+        if (cur.first?.raw === res.raw) {
           checkLiveProxyCountry(false);
         }
       }, 650);
@@ -457,7 +551,11 @@
     const rotateWarn = isRotating
       ? `<div style="margin-top:4px;color:#fbbf24;font-size:11px;">⚠️ Tip: <code>-rotate</code> প্রক্সিতে প্রতি কানেকশনে IP বদলায়। Checkpoint কমাতে সম্ভব হলে Sticky Session প্রক্সি ব্যবহার করুন।</div>`
       : '';
-    previewEl.innerHTML = `✅ Valid ${escapeHtml(res.scheme.toUpperCase())} Proxy → Host: <b>${escapeHtml(res.host)}</b> · Port: <b>${escapeHtml(res.port)}</b> · ${authLabel}${countryLine}${rotateWarn}`;
+    if (count > 1) {
+      previewEl.innerHTML = `✅ <b>${count} Proxies Loaded</b> (প্রতি ব্রাউজার / অ্যাকাউন্টে পর্যায়ক্রমে ঘুরিয়ে ব্যবহার করবে) · ১ম: <b>${escapeHtml(res.scheme.toUpperCase())}</b> <code>${escapeHtml(res.host)}:${escapeHtml(res.port)}</code>${countryLine}${rotateWarn}`;
+    } else {
+      previewEl.innerHTML = `✅ Valid ${escapeHtml(res.scheme.toUpperCase())} Proxy → Host: <b>${escapeHtml(res.host)}</b> · Port: <b>${escapeHtml(res.port)}</b> · ${authLabel}${countryLine}${rotateWarn}`;
+    }
   }
 
   function updateParallel(val) {
@@ -682,6 +780,25 @@
       if ($('fc-auto-create-page') && savedAutoCreatePage !== null) {
         $('fc-auto-create-page').checked = savedAutoCreatePage === 'true';
       }
+
+      const savedCustomNames = localStorage.getItem(STORAGE_KEYS.customNames);
+      if ($('fc-custom-names') && savedCustomNames !== null) {
+        const cleanedSaved = parseCustomNamesList(savedCustomNames).join('\n');
+        $('fc-custom-names').value = cleanedSaved;
+        if (cleanedSaved !== savedCustomNames) {
+          try { localStorage.setItem(STORAGE_KEYS.customNames, cleanedSaved); } catch {}
+        }
+      }
+      const savedRepeatNames = localStorage.getItem(STORAGE_KEYS.repeatCustomNames);
+      if ($('fc-repeat-names') && savedRepeatNames !== null) {
+        $('fc-repeat-names').checked = savedRepeatNames === 'true';
+      }
+      const savedGenderMode = localStorage.getItem(STORAGE_KEYS.genderMode);
+      const validGender = ['auto', 'female', 'male', 'random'].includes(savedGenderMode) ? savedGenderMode : 'auto';
+      const genderRadio = $(`fc-gender-${validGender}`);
+      if (genderRadio) genderRadio.checked = true;
+      updateCustomNamesPreview();
+
       updateCreatorModeHint();
     } catch {}
   }
@@ -756,6 +873,9 @@
     const rawList = $('fc-phone-otp-list')?.value || '';
     const autoPlus = $('fc-auto-plus')?.checked !== false;
     const accounts = parseBulkAccounts(rawList, autoPlus);
+    const customNames = parseCustomNamesList($('fc-custom-names')?.value || '');
+    const repeatCustomNames = $('fc-repeat-names')?.checked !== false;
+    const genderMode = getSelectedGenderMode();
     return {
       proxyString,
       proxyScheme,
@@ -770,23 +890,43 @@
       pauseAfterOtp: $('fc-pause-after-otp')?.checked === true,
       randomPassword,
       password,
-      accounts
+      accounts,
+      customNames,
+      repeatCustomNames,
+      genderMode
     };
   }
 
   let liveSyncTimer = null;
-  function scheduleLivePausedSync() {
-    if (!activeJobId || !isJobPaused) return;
+  async function syncLiveQueueNow({ showAddedToast = false } = {}) {
+    if (!activeJobId) return null;
+    try {
+      const res = await apiPost('/fb-creator/update-live', {
+        id: activeJobId,
+        ...buildLiveJobUpdates()
+      });
+      if (showAddedToast && res?.ok && res.addedCount > 0 && window.toast) {
+        window.toast(`➕ ${res.addedCount}টি নতুন নাম্বার রানিং কিউতে যোগ হয়েছে! (মোট: ${res.total})`);
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  function scheduleLiveQueueSync({ allowWhileRunning = false, showAddedToast = false } = {}) {
+    if (!activeJobId) return;
+    if (!isJobPaused && !allowWhileRunning) return;
     if (liveSyncTimer) clearTimeout(liveSyncTimer);
-    liveSyncTimer = setTimeout(async () => {
-      if (!activeJobId || !isJobPaused) return;
-      try {
-        await apiPost('/fb-creator/update-live', {
-          id: activeJobId,
-          ...buildLiveJobUpdates()
-        });
-      } catch {}
-    }, 380);
+    liveSyncTimer = setTimeout(() => {
+      if (!activeJobId) return;
+      if (!isJobPaused && !allowWhileRunning) return;
+      syncLiveQueueNow({ showAddedToast });
+    }, 350);
+  }
+
+  function scheduleLivePausedSync() {
+    scheduleLiveQueueSync({ allowWhileRunning: false });
   }
 
   function hideIpAutoPauseBanner() {
@@ -954,7 +1094,7 @@
     }
 
     if (proxyString) {
-      const check = parseProxyPreview(proxyString, proxyScheme);
+      const check = parseProxyListPreview(proxyString, proxyScheme);
       if (check.error) {
         if (window.toast) window.toast('Invalid proxy: ' + check.error, true);
         $('fc-proxy-string')?.focus();
@@ -1050,7 +1190,10 @@
         autoProfilePic,
         profilePicFolder,
         aiPicFallback,
-        autoCreatePage: $('fc-auto-create-page')?.checked === true
+        autoCreatePage: $('fc-auto-create-page')?.checked === true,
+        customNames: parseCustomNamesList($('fc-custom-names')?.value || ''),
+        repeatCustomNames: $('fc-repeat-names')?.checked !== false,
+        genderMode: getSelectedGenderMode()
       };
       lastReportSettledCount = 0;
       consumedItemIndices.clear();
@@ -1721,6 +1864,7 @@
             ${r.otp ? ` <span style="color:#fbbf24;">(OTP: ${escapeHtml(r.otp)})</span>` : ''}
             ${r.femaleName ? ` · <span style="color:#93c5fd;">${escapeHtml(r.femaleName)}</span>` : ''}
             ${r.uid ? ` · <span style="color:#34d399;">UID: ${escapeHtml(r.uid)}</span>` : ''}
+            ${r.pass ? ` · <span style="color:#c084fc;">Pass: <code>${escapeHtml(r.pass)}</code></span>` : ''}
           </div>
           <span style="background:${badgeBg};color:${badgeColor};padding:1px 7px;border-radius:5px;font-weight:600;font-size:10.5px;">${badgeLabel}</span>
         </div>
@@ -1820,13 +1964,14 @@
       const s = String(v ?? '');
       return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
     };
-    const header = ['Time', 'Number', 'OTP', 'Name', 'UID', '2FA', 'Cookies', 'Status', 'Stage', 'Reason', 'Profile'].join(',');
+    const header = ['Time', 'Number', 'OTP', 'Name', 'UID', 'Pass', '2FA', 'Cookies', 'Status', 'Stage', 'Reason', 'Profile'].join(',');
     const rows = visible.map(r => [
       esc(r.timestamp),
       esc(r.number),
       esc(r.otp),
       esc(r.femaleName),
       esc(r.uid),
+      esc(r.pass),
       esc(r.twoFactor),
       esc(r.cookies),
       esc(r.status),
@@ -1886,6 +2031,37 @@
 
       $('fc-proxy-check')?.addEventListener('click', () => checkLiveProxyCountry(true));
 
+      $('fc-proxy-load-txt')?.addEventListener('click', () => {
+        $('fc-proxy-file')?.click();
+      });
+      $('fc-proxy-file')?.addEventListener('change', async (e) => {
+        const file = e.target?.files?.[0];
+        if (!file) return;
+        try {
+          const raw = await file.text();
+          const cleanedLines = raw.replace(/^\uFEFF/, '').split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+          const joined = cleanedLines.join('\n');
+          if ($('fc-proxy-string')) {
+            $('fc-proxy-string').value = joined;
+            try { localStorage.setItem(STORAGE_KEYS.proxyString, joined); } catch {}
+          }
+          updateProxyPreview();
+          scheduleLivePausedSync();
+          if (window.toast) {
+            window.toast(
+              cleanedLines.length
+                ? `📂 "${file.name}" থেকে ${cleanedLines.length}টি প্রক্সি লোড হয়েছে!`
+                : `⚠️ "${file.name}" ফাইলে কোনো প্রক্সি পাওয়া যায়নি।`,
+              cleanedLines.length === 0
+            );
+          }
+        } catch (err) {
+          if (window.toast) window.toast(`❌ ফাইল পড়তে সমস্যা হয়েছে: ${err.message}`, true);
+        } finally {
+          e.target.value = '';
+        }
+      });
+
       $('fc-proxy-clear')?.addEventListener('click', () => {
         if ($('fc-proxy-string')) {
           $('fc-proxy-string').value = '';
@@ -1918,14 +2094,76 @@
         lastFilterSummary = '';
         try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, e.target.value); } catch {}
         updateCredPreview();
+        if (activeJobId) {
+          scheduleLiveQueueSync({ allowWhileRunning: true, showAddedToast: true });
+        }
       });
 
       $('fc-phone-otp-list')?.addEventListener('paste', () => {
-        setTimeout(() => {
+        setTimeout(async () => {
           if ($('fc-auto-filter')?.checked !== false) {
             applySmartNumberFilter({ reason: 'paste', quietIfClean: true });
           }
-        }, 0);
+          if (activeJobId) {
+            await syncLiveQueueNow({ showAddedToast: true });
+          }
+        }, 20);
+      });
+
+      $('fc-phone-load-txt')?.addEventListener('click', () => {
+        $('fc-phone-file')?.click();
+      });
+      $('fc-phone-file')?.addEventListener('change', async (e) => {
+        const file = e.target?.files?.[0];
+        if (!file) return;
+        try {
+          const raw = await file.text();
+          const newLines = raw
+            .replace(/^\uFEFF/, '')
+            .split(/\r?\n/)
+            .map(s => s.trim())
+            .filter(Boolean);
+          const ta = $('fc-phone-otp-list');
+          if (ta) {
+            const existingRaw = String(ta.value || '').trim();
+            const merged = (activeJobId && existingRaw)
+              ? `${existingRaw}\n${newLines.join('\n')}`
+              : newLines.join('\n');
+            ta.value = merged;
+            if (!activeJobId) sessionUsedCount = 0;
+            lastFilterSummary = '';
+            try { localStorage.setItem(STORAGE_KEYS.phoneOtpList, merged); } catch {}
+          }
+          if ($('fc-auto-filter')?.checked !== false) {
+            applySmartNumberFilter({ reason: 'paste', quietIfClean: true });
+          } else {
+            updateCredPreview();
+          }
+          updateCustomNamesPreview();
+          if (activeJobId) {
+            const res = await syncLiveQueueNow({ showAddedToast: false });
+            if (window.toast) {
+              if (res?.ok && res.addedCount > 0) {
+                window.toast(`📂 "${file.name}" থেকে ${res.addedCount}টি নতুন নাম্বার রানিং কিউতে যোগ হয়েছে! (মোট: ${res.total})`);
+              } else if (newLines.length > 0) {
+                window.toast(`ℹ️ "${file.name}" লোড হয়েছে — কোনো নতুন ডুপ্লিকেট-মুক্ত নাম্বার পাওয়া যায়নি।`);
+              } else {
+                window.toast(`⚠️ "${file.name}" ফাইলে কোনো নাম্বার পাওয়া যায়নি।`, true);
+              }
+            }
+          } else if (window.toast) {
+            window.toast(
+              newLines.length
+                ? `📂 "${file.name}" থেকে ${newLines.length}টি নাম্বার লাইন লোড হয়েছে!`
+                : `⚠️ "${file.name}" ফাইলে কোনো নাম্বার পাওয়া যায়নি।`,
+              newLines.length === 0
+            );
+          }
+        } catch (err) {
+          if (window.toast) window.toast(`❌ ফাইল পড়তে সমস্যা হয়েছে: ${err.message}`, true);
+        } finally {
+          e.target.value = '';
+        }
       });
 
       $('fc-phone-filter')?.addEventListener('click', () => {
@@ -2307,6 +2545,74 @@
         updateCreatorModeHint();
       });
 
+      $('fc-custom-names')?.addEventListener('input', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.customNames, e.target.value); } catch {}
+        updateCustomNamesPreview();
+      });
+      $('fc-custom-names')?.addEventListener('paste', () => {
+        setTimeout(() => {
+          const ta = $('fc-custom-names');
+          if (!ta) return;
+          const rawVal = String(ta.value || '');
+          const cleaned = parseCustomNamesList(rawVal).join('\n');
+          if (cleaned !== rawVal.trim()) {
+            ta.value = cleaned;
+            try { localStorage.setItem(STORAGE_KEYS.customNames, cleaned); } catch {}
+          }
+          updateCustomNamesPreview();
+          scheduleLivePausedSync();
+        }, 0);
+      });
+      $('fc-names-load-txt')?.addEventListener('click', () => {
+        $('fc-names-file')?.click();
+      });
+      $('fc-names-file')?.addEventListener('change', async (e) => {
+        const file = e.target?.files?.[0];
+        if (!file) return;
+        try {
+          const raw = await file.text();
+          const cleaned = parseCustomNamesList(raw.replace(/^\uFEFF/, '')).join('\n');
+          if ($('fc-custom-names')) {
+            $('fc-custom-names').value = cleaned;
+            try { localStorage.setItem(STORAGE_KEYS.customNames, cleaned); } catch {}
+          }
+          updateCustomNamesPreview();
+          scheduleLivePausedSync();
+          const loadedCount = cleaned ? cleaned.split('\n').length : 0;
+          if (window.toast) {
+            window.toast(
+              loadedCount
+                ? `📂 "${file.name}" থেকে ${loadedCount}টি নাম লোড হয়েছে!`
+                : `⚠️ "${file.name}" ফাইলে কোনো নাম পাওয়া যায়নি।`,
+              loadedCount === 0
+            );
+          }
+        } catch (err) {
+          if (window.toast) window.toast(`❌ ফাইল পড়তে সমস্যা হয়েছে: ${err.message}`, true);
+        } finally {
+          e.target.value = '';
+        }
+      });
+      $('fc-repeat-names')?.addEventListener('change', (e) => {
+        try { localStorage.setItem(STORAGE_KEYS.repeatCustomNames, e.target.checked); } catch {}
+        updateCustomNamesPreview();
+      });
+      $('fc-names-clear')?.addEventListener('click', () => {
+        if ($('fc-custom-names')) {
+          $('fc-custom-names').value = '';
+          try { localStorage.setItem(STORAGE_KEYS.customNames, ''); } catch {}
+        }
+        updateCustomNamesPreview();
+      });
+      document.querySelectorAll('input[name="fc-gender-mode"]').forEach((r) => {
+        r.addEventListener('change', () => {
+          try { localStorage.setItem(STORAGE_KEYS.genderMode, getSelectedGenderMode()); } catch {}
+          updateCustomNamesPreview();
+          scheduleLivePausedSync();
+        });
+      });
+      $('fc-phone-otp-list')?.addEventListener('input', updateCustomNamesPreview);
+
       $('btn-test-sheet')?.addEventListener('click', testSheetConnection);
       $('btn-sync-sheet')?.addEventListener('click', syncSavedAccountsToSheet);
       $('btn-show-sheet-script')?.addEventListener('click', showAppsScriptModal);
@@ -2409,7 +2715,7 @@
         'fc-proxy-string', 'fc-proxy-scheme', 'fc-sticky-session',
         'fc-platform', 'fc-pause-after-otp', 'fc-login-confirm-mode', 'fc-login-password', 'fc-limited-mode', 'fc-limited-resend-otp',
         'fc-warmup-first', 'fc-random-password', 'fc-password',
-        'fc-phone-otp-list'
+        'fc-phone-otp-list', 'fc-custom-names', 'fc-repeat-names'
       ].forEach((elId) => {
         const el = $(elId);
         if (!el) return;

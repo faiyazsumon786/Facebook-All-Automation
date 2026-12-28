@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { storageRoot } = require('./storage');
 
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.jfif']);
 const TEMP_PICS_DIR = path.join(storageRoot, 'data', 'temp-pics');
 
 function isImageFile(fileName) {
@@ -15,7 +15,7 @@ function isImageFile(fileName) {
  * Inspects a folder for available unused profile pictures (ignoring `used/` subfolder).
  */
 function inspectPicFolder(folderPath) {
-  const clean = String(folderPath || '').trim();
+  const clean = String(folderPath || '').trim().replace(/^["']+|["']+$/g, '').trim();
   if (!clean) {
     return { exists: false, folderPath: '', count: 0, usedCount: 0 };
   }
@@ -58,7 +58,7 @@ function inspectPicFolder(folderPath) {
  * so parallel browsers never reuse or collide on the same photo.
  */
 function claimRandomLocalPic(picFolder) {
-  const clean = String(picFolder || '').trim();
+  const clean = String(picFolder || '').trim().replace(/^["']+|["']+$/g, '').trim();
   if (!clean) return null;
   const resolved = path.resolve(clean);
   if (!fs.existsSync(resolved)) return null;
@@ -186,8 +186,10 @@ async function pickAndPrepareProfilePic({ picFolder = '', aiFallback = true, log
   }
 }
 
-async function clickFirstMatchingElement(page, { exactTexts = [], partialTexts = [], selectors = '[role="button"], button, [role="menuitem"], a', scopeDialog = true }) {
+async function clickFirstMatchingElement(page, { exactTexts = [], partialTexts = [], selectors = '[role="button"], button, [role="menuitem"], a, [tabindex="0"]', scopeDialog = true }) {
   const rect = await page.evaluate(`((exactList, partialList, sel, useDialog) => {
+    const prev = document.querySelector('[data-fc-pic-btn="1"]');
+    if (prev) prev.removeAttribute('data-fc-pic-btn');
     const dialogs = useDialog
       ? Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100)
       : [];
@@ -210,24 +212,33 @@ async function clickFirstMatchingElement(page, { exactTexts = [], partialTexts =
     if (!matches.length) return null;
     matches.sort((a, b) => (a.isExact === b.isExact ? a.area - b.area : (a.isExact ? -1 : 1)));
     const target = matches[0].el;
+    target.setAttribute('data-fc-pic-btn', '1');
     target.scrollIntoView({ block: 'center' });
     const r = target.getBoundingClientRect();
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, text: (target.getAttribute('aria-label') || target.innerText || '').trim() };
   })(${JSON.stringify(exactTexts)}, ${JSON.stringify(partialTexts)}, ${JSON.stringify(selectors)}, ${!!scopeDialog})`).catch(() => null);
 
   if (!rect || rect.x <= 0) return null;
-  if (typeof page.mouseMove === 'function') {
-    await page.mouseMove(rect.x, rect.y);
-    await page.waitForTimeout(120);
+  if (typeof page.touchTap === 'function') {
+    await page.touchTap(rect.x, rect.y).catch(() => {});
+    await page.waitForTimeout(80);
   }
-  await page.mouseClick(rect.x, rect.y);
+  if (typeof page.mouseMove === 'function') {
+    await page.mouseMove(rect.x, rect.y).catch(() => {});
+    await page.waitForTimeout(80);
+  }
+  await page.mouseClick(rect.x, rect.y).catch(() => {});
+  await page.evaluate(() => {
+    const b = document.querySelector('[data-fc-pic-btn="1"]');
+    if (b) { b.removeAttribute('data-fc-pic-btn'); }
+  }, 1500).catch(() => {});
   return rect.text || 'Button';
 }
 
 async function findAndClickProfileAvatarTrigger(page) {
   const rect = await page.evaluate(`(() => {
-    const exactList = ['update profile picture', 'add profile picture', 'choose profile picture', 'profile picture actions', 'edit profile picture'];
-    const partialList = ['update profile picture', 'add profile picture', 'choose profile picture', 'profile picture actions', 'change profile picture', 'edit profile picture', 'upload profile picture'];
+    const exactList = ['update profile picture', 'add profile picture', 'choose profile picture', 'profile picture actions', 'edit profile picture', 'change profile picture'];
+    const partialList = ['update profile picture', 'add profile picture', 'choose profile picture', 'profile picture actions', 'change profile picture', 'edit profile picture', 'upload profile picture', 'add photo'];
 
     const els = Array.from(document.querySelectorAll('[role="button"], a, button, div[aria-label], svg[aria-label]'));
     const labelMatches = [];
@@ -235,8 +246,8 @@ async function findAndClickProfileAvatarTrigger(page) {
     for (const el of els) {
       if (!el.offsetWidth && !el.getBoundingClientRect().width) continue;
       const r = el.getBoundingClientRect();
-      if (r.width < 22 || r.height < 22 || r.width > 300 || r.height > 300) continue;
-      if (r.top < 70 || r.top > 760) continue;
+      if (r.width < 22 || r.height < 22 || r.width > 340 || r.height > 340) continue;
+      if (r.top < 40 || r.top > 820) continue;
 
       const childLabel = el.querySelector('[aria-label]')?.getAttribute('aria-label') || '';
       const rawLabel = el.getAttribute('aria-label') || childLabel || el.innerText || '';
@@ -248,7 +259,7 @@ async function findAndClickProfileAvatarTrigger(page) {
       if (isExact || isPartial) {
         const clickable = el.closest('[role="button"], a, button') || el;
         const cr = clickable.getBoundingClientRect();
-        if (cr.width >= 22 && cr.height >= 22 && cr.width <= 300) {
+        if (cr.width >= 22 && cr.height >= 22 && cr.width <= 340) {
           labelMatches.push({ el: clickable, isExact, area: cr.width * cr.height, label: rawLabel.trim() });
         }
       }
@@ -263,27 +274,29 @@ async function findAndClickProfileAvatarTrigger(page) {
       return { x: r.left + r.width / 2, y: r.top + r.height * 0.68, text: labelMatches[0].label || 'Profile picture button' };
     }
 
-    // Geometric anchor via profile <h1> name: avatar circle sits immediately to the left of <h1>
+    // Geometric anchor via profile <h1> name: desktop sits left of <h1>, mobile centers above <h1>
     const mainRoot = document.querySelector('[role="main"]') || document.body;
     const h1 = mainRoot.querySelector('h1');
     const h1Rect = h1 ? h1.getBoundingClientRect() : null;
+    const isNarrowMobile = window.innerWidth <= 700;
 
     const avatarBoxes = Array.from(mainRoot.querySelectorAll('[role="button"], a, div[tabindex="0"]')).filter(el => {
       const r = el.getBoundingClientRect();
-      if (r.width < 110 || r.width > 220 || r.height < 110 || r.height > 220) return false;
-      if (Math.abs(r.width - r.height) > 20) return false;
-      if (r.top < 120 || r.top > 600) return false;
+      const minSide = isNarrowMobile ? 76 : 110;
+      if (r.width < minSide || r.width > 230 || r.height < minSide || r.height > 230) return false;
+      if (Math.abs(r.width - r.height) > 22) return false;
+      if (r.top < 70 || r.top > 640) return false;
       const lbl = (el.getAttribute('aria-label') || '').toLowerCase();
       if (lbl.includes('cover')) return false;
-      if (h1Rect && h1Rect.width > 0) {
-        // Must sit to the left of or overlapping the left side of the profile name heading
+      if (!isNarrowMobile && h1Rect && h1Rect.width > 0) {
         if (r.left >= h1Rect.right) return false;
       }
+      if (isNarrowMobile && h1Rect && h1Rect.top > 0 && r.top > h1Rect.bottom + 10) return false;
       return !!(el.querySelector('svg, image, img'));
     });
 
     if (avatarBoxes.length) {
-      avatarBoxes.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+      avatarBoxes.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
       const av = avatarBoxes[0];
       av.scrollIntoView({ block: 'center' });
       const r = av.getBoundingClientRect();
@@ -402,16 +415,26 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     return { ok: false, message: 'Profile image file not found' };
   }
 
-  const profileUrl = uid && /^\d+$/.test(String(uid))
-    ? `https://www.facebook.com/profile.php?id=${uid}`
-    : 'https://www.facebook.com/me';
-  log(`Opening Facebook Profile page (${profileUrl}) to set profile picture...`);
-  await page.goto(profileUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
-  await page.waitForTimeout(800);
+  const curBeforeNav = await page.evaluate(() => (document.body?.innerText || '').toLowerCase(), 2500).catch(() => '');
+  const alreadyOnSetUpPicNux = curBeforeNav.includes('update your profile picture') || curBeforeNav.includes('set up your profile');
+  if (!alreadyOnSetUpPicNux) {
+    const profileUrl = uid && /^\d+$/.test(String(uid))
+      ? `https://www.facebook.com/profile.php?id=${uid}`
+      : 'https://www.facebook.com/me';
+    log(`Opening Facebook Profile page (${profileUrl}) to set profile picture...`);
+    await page.goto(profileUrl, { waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(800);
+  } else {
+    log('📸 Already on "Set up your profile / Update your profile picture" screen — uploading photo directly...');
+  }
 
   if (signal?.aborted) throw new Error('Cancelled by user');
 
   const isProfilePicDialogOpen = async () => page.evaluate(`(() => {
+    const url = location.href;
+    if (/\\/profile\\/picture|\\/profile_picture|photo_chooser/i.test(url)) return true;
+    const bodyLower = (document.body?.innerText || '').toLowerCase();
+    if (bodyLower.includes('upload photo') && (bodyLower.includes('profile picture') || bodyLower.includes('set up your profile'))) return true;
     const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
     return dialogs.some(d => {
       const txt = (d.innerText || '').toLowerCase();
@@ -425,9 +448,10 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     });
   })()`, 3500).catch(() => false);
 
-  // Step 1: Wait up to 45s for profile header to hydrate (dismissing any onboarding popups) & click Avatar or Edit Profile
+  // Step 1: Wait up to 45s for profile header OR "Set up your profile -> Update your profile picture" screen & click "Choose photo" / Avatar
   let openedTrigger = null;
   let editOpened = false;
+  let onMobileSetupNux = false;
   const triggerDeadline = Date.now() + 45000;
   while (Date.now() < triggerDeadline) {
     if (signal?.aborted) throw new Error('Cancelled by user');
@@ -447,19 +471,55 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
 
     await dismissProfilePopups(page);
 
-    // Wait until profile UI elements appear (h1 or Edit profile)
+    // Limited / Mobile profile setup intro screen ("Keep setting up your profile" -> "Get Started")
+    if (urlAndText.lower.includes('keep setting up your profile') || (urlAndText.lower.includes('set up your profile') && urlAndText.lower.includes('get started') && !urlAndText.lower.includes('update your profile picture'))) {
+      const getStartedBtn = await clickFirstMatchingElement(page, {
+        exactTexts: ['get started'],
+        partialTexts: ['get started'],
+        selectors: '[role="button"], button, a, div[tabindex="0"]',
+        scopeDialog: false
+      });
+      if (getStartedBtn) {
+        log(`👆 Clicked "${getStartedBtn}" on "Keep setting up your profile" screen...`);
+        await page.waitForTimeout(1000);
+        continue;
+      }
+    }
+
+    // Limited / Mobile post-OTP "Set up your profile" -> "Update your profile picture" -> "Choose photo" button
+    if (urlAndText.lower.includes('update your profile picture') || urlAndText.lower.includes('upload photo')) {
+      onMobileSetupNux = true;
+      if (urlAndText.lower.includes('upload photo')) {
+        openedTrigger = 'Upload photo sheet';
+        break;
+      }
+      const chooseBtn = await clickFirstMatchingElement(page, {
+        exactTexts: ['choose photo', 'add photo', 'upload photo'],
+        partialTexts: ['choose photo'],
+        selectors: '[role="button"], button, a, div[tabindex="0"]',
+        scopeDialog: false
+      });
+      if (chooseBtn) {
+        openedTrigger = chooseBtn;
+        log(`Clicked "${chooseBtn}" on Set up your profile screen...`);
+        await page.waitForTimeout(900);
+        break;
+      }
+    }
+
+    // Wait until profile UI elements appear (Desktop h1/role=main OR mobile m.facebook.com profile controls)
     const pageReady = await page.evaluate(`(() => {
-      const main = document.querySelector('[role="main"]');
+      const main = document.querySelector('[role="main"]') || document.body;
       if (!main) return false;
       const txt = (main.innerText || '').toLowerCase();
-      return !!main.querySelector('h1') || txt.includes('edit profile') || txt.includes('add to story');
+      return !!main.querySelector('h1') || txt.includes('edit profile') || txt.includes('add to story') || txt.includes('update profile picture') || txt.includes('add profile picture');
     })()`, 3500).catch(() => false);
 
     if (pageReady) {
       openedTrigger = await findAndClickProfileAvatarTrigger(page);
       if (openedTrigger) {
         log(`Clicked "${openedTrigger}" on profile header...`);
-        await page.waitForTimeout(700);
+        await page.waitForTimeout(750);
         break;
       }
       const editRes = await openProfilePictureDialogViaEditProfile(page, log);
@@ -480,19 +540,19 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
     return { ok: false, message: 'Profile page did not finish loading or button not found' };
   }
 
-  // Step 1b: If avatar click opened an action menu ("Choose/Update profile picture"), poll briefly & click it
+  // Step 1b: If avatar click opened an action menu ("Choose/Update profile picture" or mobile "Upload photo"), poll briefly & click it
   if (!(await isProfilePicDialogOpen())) {
-    const menuDeadline = Date.now() + 2500;
+    const menuDeadline = Date.now() + 2800;
     while (Date.now() < menuDeadline) {
       const menuHit = await clickFirstMatchingElement(page, {
-        exactTexts: ['choose profile picture', 'select profile picture', 'update profile picture', 'add profile picture'],
-        partialTexts: ['choose profile picture', 'select profile picture', 'update profile picture'],
-        selectors: '[role="menuitem"], [role="menu"] [role="button"], [role="dialog"] [role="button"]',
+        exactTexts: ['choose profile picture', 'select profile picture', 'update profile picture', 'add profile picture', 'upload photo', 'select photo'],
+        partialTexts: ['choose profile picture', 'select profile picture', 'update profile picture', 'upload photo'],
+        selectors: '[role="menuitem"], [role="menu"] [role="button"], [role="dialog"] [role="button"], a[href*="profile/picture"], [tabindex="0"]',
         scopeDialog: false
       });
       if (menuHit) {
         log(`Selected "${menuHit}" from profile menu...`);
-        await page.waitForTimeout(650);
+        await page.waitForTimeout(700);
         break;
       }
       if (await isProfilePicDialogOpen()) break;
@@ -501,16 +561,65 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
   }
 
   // Step 1c: If clicking avatar still didn't open the dialog (e.g. brand-new empty avatar), use "Edit profile" -> "Profile picture" -> "Add/Edit"
-  if (!editOpened && !(await isProfilePicDialogOpen())) {
+  if (!editOpened && !onMobileSetupNux && !(await isProfilePicDialogOpen())) {
     const editRes = await openProfilePictureDialogViaEditProfile(page, log);
     if (editRes.opened) editOpened = true;
   }
 
-  // Step 2: Locate <input type="file"> INSIDE a verified Profile Picture dialog first; fallback after 4 tries to Edit Profile row before Cover photo
-  let inputMarked = false;
-  for (let waitTry = 0; waitTry < 16; waitTry++) {
+  // Step 2: Prefer real CDP FileChooser intercept when tapping "Upload photo" (prevents attaching to unrelated hidden feed file inputs); fallback to dialog DOM input
+  let attachedViaChooser = false;
+  if (onMobileSetupNux || (await isProfilePicDialogOpen())) {
+    const hasUploadPrompt = await page.evaluate(() => {
+      const t = (document.body?.innerText || '').toLowerCase();
+      return t.includes('upload photo') || t.includes('+ upload photo');
+    }, 2500).catch(() => false);
+
+    if (hasUploadPrompt && page?.session?.send && page?.session?.on) {
+      let unsubChooser = null;
+      try {
+        await page.session.send('Page.enable', {}, 3000).catch(() => {});
+        await page.session.send('DOM.enable', {}, 3000).catch(() => {});
+        await page.session.send('Page.setInterceptFileChooserDialog', { enabled: true }, 3000);
+
+        const chooserPromise = new Promise((resolve) => {
+          const t = setTimeout(() => resolve(null), 4000);
+          unsubChooser = page.session.on('Page.fileChooserOpened', (params) => {
+            clearTimeout(t);
+            resolve(params || null);
+          });
+        });
+
+        const upBtn = await clickFirstMatchingElement(page, {
+          exactTexts: ['upload photo', '+ upload photo', 'choose photo', 'add photo'],
+          partialTexts: ['upload photo'],
+          selectors: '[role="button"], button, a, div[tabindex="0"], span, div',
+          scopeDialog: false
+        });
+        if (upBtn) log(`👆 Tapped "${upBtn}" — waiting for file chooser...`);
+
+        const chooserEvent = await chooserPromise;
+        if (chooserEvent && chooserEvent.backendNodeId) {
+          await page.session.send('DOM.setFileInputFiles', {
+            backendNodeId: chooserEvent.backendNodeId,
+            files: [imagePath]
+          }, 5000);
+          attachedViaChooser = true;
+          log('📤 Attached profile photo cleanly via FileChooser!');
+        }
+      } catch (fcErr) {
+        log(`Note: FileChooser fallback check (${fcErr.message})`);
+      } finally {
+        try { unsubChooser?.(); } catch {}
+        await page.session.send('Page.setInterceptFileChooserDialog', { enabled: false }, 2500).catch(() => {});
+      }
+    }
+  }
+
+  let inputMarked = attachedViaChooser;
+  let uploadClickedCount = 0;
+  for (let waitTry = 0; !attachedViaChooser && waitTry < 16; waitTry++) {
     if (signal?.aborted) throw new Error('Cancelled by user');
-    if (waitTry === 7 && !editOpened && !(await isProfilePicDialogOpen())) {
+    if (waitTry === 7 && !editOpened && !onMobileSetupNux && !(await isProfilePicDialogOpen())) {
       const editRes = await openProfilePictureDialogViaEditProfile(page, log);
       if (editRes.opened) editOpened = true;
     }
@@ -518,12 +627,16 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
       const prev = document.querySelector('[data-fc-avatar-input="1"]');
       if (prev) prev.removeAttribute('data-fc-avatar-input');
 
+      const url = location.href;
       const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter(d => d.offsetWidth > 100 && d.offsetHeight > 100);
+      let verifiedPicDialogOpen = /\\/profile\\/picture|\\/profile_picture|photo_chooser/i.test(url);
+
       for (let i = dialogs.length - 1; i >= 0; i--) {
         const dlg = dialogs[i];
         const txt = (dlg.innerText || '').toLowerCase();
         const isChoosePicDlg = txt.includes('choose profile picture') || txt.includes('update profile picture') || txt.includes('select profile picture') || txt.includes('add profile picture') || txt.includes('upload photo');
         if (isChoosePicDlg && !txt.includes('edit cover photo')) {
+          verifiedPicDialogOpen = true;
           const inputs = Array.from(dlg.querySelectorAll('input[type="file"]'));
           const imgInput = inputs.find(el => (el.getAttribute('accept') || '').toLowerCase().includes('image')) || inputs[inputs.length - 1];
           if (imgInput) {
@@ -551,38 +664,93 @@ async function uploadFacebookProfilePicture(page, imagePath, { uid = '', log = (
           }
         }
       }
+
+      if (verifiedPicDialogOpen) {
+        const allInputs = Array.from(document.querySelectorAll('input[type="file"]')).filter(el => {
+          const lbl = (el.getAttribute('aria-label') || '').toLowerCase();
+          const containerTxt = (el.closest('form, [role="dialog"], [role="main"]')?.innerText || '').toLowerCase();
+          if (lbl.includes('cover') || containerTxt.includes('create post')) return false;
+          return true;
+        });
+        const imgInput = allInputs.find(el => /image/i.test(el.getAttribute('accept') || '')) || allInputs[allInputs.length - 1];
+        if (imgInput) {
+          imgInput.setAttribute('data-fc-avatar-input', '1');
+          return true;
+        }
+      }
       return false;
     })(${waitTry >= 4})`, 4000).catch(() => false);
 
     if (inputMarked) break;
+
+    if (uploadClickedCount < 2 && (await isProfilePicDialogOpen())) {
+      uploadClickedCount++;
+      await page.evaluate(`(() => {
+        if (!window.__fcOrigInputClick) window.__fcOrigInputClick = HTMLInputElement.prototype.click;
+        HTMLInputElement.prototype.click = function() {
+          if ((this.type || '').toLowerCase() === 'file') {
+            try {
+              const prev = document.querySelector('[data-fc-avatar-input="1"]');
+              if (prev) prev.removeAttribute('data-fc-avatar-input');
+              if (!this.isConnected && document.body) {
+                this.style.display = 'none';
+                document.body.appendChild(this);
+              }
+              this.setAttribute('data-fc-avatar-input', '1');
+              window.__fcCapturedFileInput = true;
+            } catch {}
+            return;
+          }
+          return window.__fcOrigInputClick.apply(this, arguments);
+        };
+        setTimeout(() => { if (window.__fcOrigInputClick) HTMLInputElement.prototype.click = window.__fcOrigInputClick; }, 1800);
+      })()`, 2000).catch(() => {});
+      const upBtn = await clickFirstMatchingElement(page, {
+        exactTexts: ['upload photo', '+ upload photo', 'choose photo', 'add photo'],
+        partialTexts: ['upload photo'],
+        selectors: '[role="button"], button, a, div[tabindex="0"], span, div',
+        scopeDialog: false
+      });
+      if (upBtn) log(`Tapped "${upBtn}" to reveal file input...`);
+    }
     await page.waitForTimeout(550);
   }
 
-  if (!inputMarked) {
-    log('⚠️ Profile Picture upload dialog did not open — aborted safely (cover photo untouched).');
-    return { ok: false, message: 'Profile picture dialog did not open' };
-  }
+  if (!attachedViaChooser) {
+    if (!inputMarked) {
+      log('⚠️ Profile Picture upload dialog did not open — aborted safely (cover photo untouched).');
+      return { ok: false, message: 'Profile picture dialog did not open' };
+    }
 
-  const attached = await page.setFileInputFiles('[data-fc-avatar-input="1"]', [imagePath]);
-  if (!attached) {
-    log('⚠️ Failed to attach photo file via CDP.');
-    return { ok: false, message: 'DOM.setFileInputFiles failed' };
+    const attached = await page.setFileInputFiles('[data-fc-avatar-input="1"]', [imagePath]);
+    if (!attached) {
+      log('⚠️ Failed to attach photo file via CDP.');
+      return { ok: false, message: 'DOM.setFileInputFiles failed' };
+    }
   }
 
   log('📤 Uploaded profile photo into Profile Picture dialog — waiting for Save button...');
   await page.waitForTimeout(700);
 
-  // Step 3: Wait up to 25s for enabled Save button inside Profile Picture dialog and click it
+  // Step 3: Wait up to 25s for enabled Save button inside Profile Picture dialog (or mobile page) and click it
   const saveDeadline = Date.now() + 25000;
   let savedClicked = null;
   while (Date.now() < saveDeadline) {
     if (signal?.aborted) throw new Error('Cancelled by user');
     savedClicked = await clickFirstMatchingElement(page, {
-      exactTexts: ['save', 'save changes', 'use this photo'],
-      partialTexts: [],
-      selectors: '[role="button"], button',
+      exactTexts: ['save', 'save changes', 'use this photo', 'set as profile picture', 'use photo', 'done', 'update'],
+      partialTexts: ['save', 'use this photo', 'set as profile picture'],
+      selectors: '[role="button"], button, input[type="submit"]',
       scopeDialog: true
     });
+    if (!savedClicked) {
+      savedClicked = await clickFirstMatchingElement(page, {
+        exactTexts: ['save', 'save changes', 'use this photo', 'set as profile picture', 'use photo', 'done', 'update'],
+        partialTexts: [],
+        selectors: '[role="button"], button, input[type="submit"]',
+        scopeDialog: false
+      });
+    }
     if (savedClicked) break;
     await page.waitForTimeout(450);
   }

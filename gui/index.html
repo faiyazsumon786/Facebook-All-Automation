@@ -1804,12 +1804,16 @@ if (window.fsApp?.integratedTitleBar) {
             </select>
           </div>
           <div style="min-width:0;">
-            <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Proxy String (<code>host:port:user:pass</code>)</label>
-            <div style="display:flex;gap:6px;min-width:0;">
-              <input type="text" id="fc-proxy-string" placeholder="host:port:username:password (or leave empty for direct)" autocomplete="off" style="flex:1;min-width:0;font-family:monospace;font-size:12.5px;">
-              <button type="button" id="fc-proxy-check" class="btn-secondary" style="font-size:12px;padding:0 10px;flex-shrink:0;" title="Check live Proxy Country & IP">🌍 Check IP</button>
-              <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:12px;padding:0 10px;flex-shrink:0;" title="Clear proxy">Clear</button>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;flex-wrap:wrap;">
+              <label style="font-weight:600;font-size:12.5px;">Proxy List (<code>host:port:user:pass</code> — ১টি বা প্রতি লাইনে ১টি)</label>
+              <div style="display:flex;align-items:center;gap:5px;">
+                <input type="file" id="fc-proxy-file" accept=".txt,text/plain" style="display:none;">
+                <button type="button" id="fc-proxy-load-txt" class="btn-secondary" style="font-size:11.5px;padding:2px 8px;" title="Load proxies from a .txt file (1 per line)">📂 Load .txt</button>
+                <button type="button" id="fc-proxy-check" class="btn-secondary" style="font-size:11.5px;padding:2px 8px;" title="Check live Proxy Country & IP">🌍 Check IP</button>
+                <button type="button" id="fc-proxy-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear proxy list">Clear</button>
+              </div>
             </div>
+            <textarea id="fc-proxy-string" rows="2" placeholder="host:port:username:password&#10;host2:port2:user2:pass2 (খালি রাখলে Direct, একাধিক দিলে পর্যায়ক্রমে ঘুরিয়ে ব্যবহার করবে)" autocomplete="off" style="width:100%;font-family:monospace;font-size:12px;line-height:1.5;resize:vertical;"></textarea>
           </div>
         </div>
         <div id="fc-proxy-preview" style="font-size:12px;padding:8px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
@@ -1819,6 +1823,59 @@ if (window.fsApp?.integratedTitleBar) {
           <input type="checkbox" id="fc-sticky-session" checked>
           <span>🔒 Auto Unique Sticky IP per Browser (<code>-session-xxx</code>) — প্রতিটি প্যারালাল ব্রাউজারে ও প্রতিটি অ্যাকাউন্টে সম্পূর্ণ নতুন আলাদা IP ব্যবহার করবে</span>
         </label>
+      </div>
+
+      <div class="card" style="padding:20px;">
+        <h3 style="margin-top:0;display:flex;align-items:center;gap:8px;">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-profiles"/></svg>
+          Name List &amp; Gender (কাস্টম নাম / Random ও Male/Female সিলেকশন)
+        </h3>
+
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+            <label style="font-weight:600;font-size:12.5px;">Custom Name List (প্রতি লাইনে ১টি নাম — খালি রাখলে অটো Random নেবে)</label>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input type="file" id="fc-names-file" accept=".txt,text/plain" style="display:none;">
+              <button type="button" id="fc-names-load-txt" class="btn-secondary" style="font-size:11.5px;padding:2px 9px;" title="Load names from a .txt file (1 name per line)">📂 Load .txt</button>
+              <button type="button" id="fc-names-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear custom names">Clear</button>
+            </div>
+          </div>
+          <textarea id="fc-custom-names" rows="3" placeholder="John Doe&#10;Sarah Smith&#10;(খালি রাখলে অটো Random নাম দিয়ে অ্যাকাউন্ট তৈরি করবে)" autocomplete="off" style="font-family:monospace;font-size:12.5px;line-height:1.55;"></textarea>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;flex-wrap:wrap;">
+            <label style="display:flex;align-items:center;gap:7px;cursor:pointer;font-size:12px;font-weight:600;color:#93c5fd;">
+              <input type="checkbox" id="fc-repeat-names" checked>
+              <span>♻️ নাম কম হলে আবার প্রথম থেকে Repeat করবে (যেমন: ৫০ নাম দিয়ে ২০০ আইডি)</span>
+            </label>
+          </div>
+          <div id="fc-names-preview" style="margin-top:6px;font-size:11.5px;padding:6px 10px;border-radius:var(--radius);background:var(--field);border:1px solid var(--line);color:var(--muted);">
+            Empty (0 names) — অটো Random নাম দিয়ে অ্যাকাউন্ট তৈরি হবে।
+          </div>
+        </div>
+
+        <div style="padding-top:10px;border-top:1px solid var(--line);">
+          <label style="display:block;font-weight:600;margin-bottom:6px;font-size:12.5px;">Gender Selection (কোন জেন্ডারের আইডি খুলবে)</label>
+          <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;">
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);font-size:11.5px;font-weight:600;">
+              <input type="radio" name="fc-gender-mode" id="fc-gender-auto" value="auto" checked>
+              <span>🎲 Auto</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);font-size:11.5px;font-weight:600;">
+              <input type="radio" name="fc-gender-mode" id="fc-gender-female" value="female">
+              <span>👩 Female</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);font-size:11.5px;font-weight:600;">
+              <input type="radio" name="fc-gender-mode" id="fc-gender-male" value="male">
+              <span>👨 Male</span>
+            </label>
+            <label style="display:flex;align-items:center;gap:6px;cursor:pointer;padding:6px 8px;border-radius:7px;border:1px solid var(--line);background:var(--field);font-size:11.5px;font-weight:600;">
+              <input type="radio" name="fc-gender-mode" id="fc-gender-random" value="random">
+              <span>🔀 Mix (M/F)</span>
+            </label>
+          </div>
+          <div id="fc-gender-hint" style="margin-top:6px;font-size:11px;color:var(--muted);">
+            <b>Auto</b>: মোড অনুযায়ী ডিফল্ট জেন্ডার (Limited: Male / Desktop: Female)। নির্দিষ্ট <b>Female</b> বা <b>Male</b> সিলেক্ট করলে সব আইডি ওই জেন্ডারেই খুলবে।
+          </div>
+        </div>
       </div>
 
       <div class="card" style="padding:20px;">
@@ -1862,9 +1919,11 @@ if (window.fsApp?.integratedTitleBar) {
         </div>
 
         <div style="margin-bottom:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
             <label style="font-weight:600;font-size:12.5px;">Number &amp; OTP List (প্রতি লাইনে ১টি: <code>Number OTP</code> বা <code>Number|OTP</code>)</label>
             <div style="display:flex;align-items:center;gap:6px;">
+              <input type="file" id="fc-phone-file" accept=".txt,text/plain" style="display:none;">
+              <button type="button" id="fc-phone-load-txt" class="btn-secondary" style="font-size:11.5px;padding:2px 8px;" title="Load Number|OTP list from a .txt file (also works while running!)">📂 Load .txt</button>
               <button type="button" id="fc-phone-filter" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Remove invalid, duplicate, and already-failed numbers">🧹 Filter Bad</button>
               <button type="button" id="fc-phone-clear" class="btn-ghost" style="border:1px solid var(--line);font-size:11.5px;padding:2px 8px;" title="Clear list">Clear</button>
             </div>

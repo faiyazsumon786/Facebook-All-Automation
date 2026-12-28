@@ -578,6 +578,7 @@ async function runSingleFbLiteAccount(job, item, device, helpers = {}) {
     stickySessionsEnabled = false,
     applyProxyStickySession,
     generateRandomPersonName,
+    resolveCreatorNameAndGender,
     generateRandomPassword,
     waitIfPaused,
     pauseFbCreatorJob,
@@ -608,13 +609,26 @@ async function runSingleFbLiteAccount(job, item, device, helpers = {}) {
   const phoneForLite = rawPhone.startsWith('+') ? rawPhone : `+${rawPhone}`;
   const cleanNumForSheet = phoneForLite.replace(/^\+/, '');
 
-  const person = generateRandomPersonName(job.payload?.customFirstName, job.payload?.customLastName);
+  const person = typeof resolveCreatorNameAndGender === 'function'
+    ? resolveCreatorNameAndGender({
+        itemIndex: item.index,
+        payload: job.payload,
+        defaultAutoGender: 'random',
+        prevName: String(item.femaleName || '').trim()
+      })
+    : (() => {
+        const g = Math.random() < 0.5 ? 'male' : 'female';
+        const p = generateRandomPersonName(g);
+        return { ...p, gender: g, genderLabel: g === 'male' ? 'Male' : 'Female', usedCustomName: false };
+      })();
   const fullName = person.fullName;
-  const genderLabel = person.gender === 'male' ? 'Male' : 'Female';
+  const genderLabel = person.genderLabel || (person.gender === 'male' ? 'Male' : 'Female');
+  item.gender = genderLabel;
   let password = (job.payload?.randomPassword && typeof generateRandomPassword === 'function')
     ? generateRandomPassword()
     : (String(job.payload?.password || '').trim() || 'Sumon@17');
 
+  item.password = password;
   item.femaleName = fullName;
   item.profileName = `fb-lite-${crypto.randomBytes(3).toString('hex')}`;
   item.state = 'running';
@@ -637,6 +651,7 @@ async function runSingleFbLiteAccount(job, item, device, helpers = {}) {
         femaleName: fullName,
         profileName: item.profileName,
         uid: uid || '',
+        pass: password,
         twoFactor: '',
         status: 'failed',
         stage,
@@ -1714,6 +1729,7 @@ async function extractFbLiteCookiesInBackground({
         femaleName: fullName,
         profileName: item.profileName,
         uid,
+        pass: String(password || item.password || '').trim(),
         cookies: cpCookies,
         twoFactor: '',
         status: 'failed',
@@ -1737,6 +1753,7 @@ async function extractFbLiteCookiesInBackground({
         femaleName: fullName,
         profileName: item.profileName,
         uid: '',
+        pass: String(password || item.password || '').trim(),
         twoFactor: '',
         status: 'failed',
         stage: 'BG Cookie Login',
@@ -1826,6 +1843,7 @@ async function extractFbLiteCookiesInBackground({
       femaleName: fullName,
       profileName: item.profileName,
       uid: '',
+      pass: String(password || item.password || '').trim(),
       twoFactor: '',
       status: 'failed',
       stage: 'BG Cookie Login',
