@@ -8,7 +8,7 @@ const { numberNewProfile } = require('./profile-numbers');
 const { startProfile, stopProfile, getSession, listSessions } = require('./manager');
 const { connectOverCDP } = require('./cdp');
 const { waitForLoggedInCookie, enableTwoFactorAndExport, extractFacebookCookiesAndUid, isCheckpointState, dismissSaveDeviceWithNotNow, dismissOnboardingNux } = require('./twofa-setup');
-const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, loadCreatorReports, saveSheetUrl, loadSheetUrl, loadAutoDelete24h, LOCAL_JSON } = require('./sheet-sync');
+const { saveAccountLocally, removeAccountLocally, pushToLiveSheet, pushReportToLiveSheet, removeFromLiveSheet, saveCreatorReportEntry, loadCreatorReports, saveSheetUrl, loadSheetUrl, loadAutoDelete24h, claimUniqueUidForNumber, releaseClaimedUidIfOwner, LOCAL_JSON } = require('./sheet-sync');
 const { forgetUidCheck } = require('./uid-checker');
 const { pickAndPrepareProfilePic, uploadFacebookProfilePicture, restoreUnusedLocalPic } = require('./profile-pic');
 const { createFacebookPageOnPage, generateRandomPageName } = require('./page-creator');
@@ -3114,7 +3114,11 @@ async function handleFatalFailureAndClose({ item, job, cleanPhone, finalName, ui
 
   log(`⛔ [${stage}] ${reason}${cleanUid ? ` (UID: ${cleanUid})` : ''} — closing browser "${finalName}" cleanly...`);
 
-  const sheetUrl = job?.payload?.sheetUrl;
+  const sheetUrl = job?.payload?.sheetUrl || loadSheetUrl();
+
+  if (stage !== 'Duplicate UID') {
+    releaseClaimedUidIfOwner(cleanUid, finalName);
+  }
 
   if (stage === 'Checkpoint') {
     try {
@@ -4737,6 +4741,27 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         auto2fa: shouldRun2fa
       });
       if (loginInfo.ok && loginInfo.uid) {
+        const dupUidCheck = claimUniqueUidForNumber(loginInfo.uid, cleanPhone, finalName);
+        if (dupUidCheck.duplicate) {
+          keepProfile = false;
+          await handleFatalFailureAndClose({
+            item,
+            job,
+            cleanPhone,
+            finalName,
+            uid: loginInfo.uid,
+            cookies: loginInfo.cookies || '',
+            stage: 'Duplicate UID',
+            reason: `Facebook logged into existing UID ${loginInfo.uid} (already used by ${dupUidCheck.existingNumber}) — no new account created on ${cleanPhone || 'this number'}.`,
+            page,
+            connection,
+            log
+          });
+          page = null;
+          connection = null;
+          reportEntrySaved = true;
+          return;
+        }
         keepProfile = true;
         item.failStage = null;
         item.failReason = null;
@@ -4907,8 +4932,8 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
           delete savedProfile.useGuestFlag;
           delete savedProfile.muteAudio;
           savedProfile.composerLogin = { state: 'logged_in', checkedAt: Date.now(), message: 'Created via FB Creator' };
-          savedProfile.sheetSync = (sheetUrl && sheetUrl.trim())
-            ? { status: 'pending', tab: '', error: 'Waiting for Google Sheet sync...', updatedAt: Date.now() }
+          savedProfile.sheetSync = effectiveSheetUrl
+            ? { status: 'in_progress', tab: '', error: 'Preparing Google Sheet sync...', updatedAt: Date.now() }
             : { status: 'none', tab: '', error: '', updatedAt: Date.now() };
           fs.writeFileSync(profileFile, JSON.stringify(savedProfile, null, 2));
         } catch {}
@@ -5730,6 +5755,28 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
           return;
         }
         throw new Error('Account session could not be confirmed after login.');
+      }
+
+      const dupLoginCheck = claimUniqueUidForNumber(loginInfo.uid, cleanPhone, finalName);
+      if (dupLoginCheck.duplicate) {
+        keepProfile = false;
+        await handleFatalFailureAndClose({
+          item,
+          job,
+          cleanPhone,
+          finalName,
+          uid: loginInfo.uid,
+          cookies: loginInfo.cookies || '',
+          stage: 'Duplicate UID',
+          reason: `Account UID ${loginInfo.uid} already exists on number ${dupLoginCheck.existingNumber} — skipped overwriting existing record.`,
+          page,
+          connection,
+          log
+        });
+        page = null;
+        connection = null;
+        reportEntrySaved = true;
+        return;
       }
 
       keepProfile = true;

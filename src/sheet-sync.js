@@ -12,9 +12,22 @@ const SHEET_CONFIG_JSON = path.join(DATA_DIR, 'sheet-config.json');
 
 function writeJsonAtomic(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const serialized = JSON.stringify(value, null, 2);
   const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(value, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  fs.writeFileSync(tmpPath, serialized, 'utf8');
+  for (let i = 0; i < 3; i++) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      if ((err?.code !== 'EPERM' && err?.code !== 'EBUSY' && err?.code !== 'EACCES') || i === 2) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+        fs.writeFileSync(filePath, serialized, 'utf8');
+        return;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60 * (i + 1));
+    }
+  }
 }
 
 function loadSheetConfig() {
@@ -74,6 +87,75 @@ function isTransientSheetNetworkError(msg) {
 
 let _sheetUploadQueue = Promise.resolve();
 const _inFlightAccountSyncKeys = new Set();
+const _claimedUidOwners = new Map();
+
+function normalizePhoneDigitsOnly(num) {
+  return String(num || '').replace(/[^\d]/g, '').trim();
+}
+
+function findExistingAccountByUid(uid) {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid.toUpperCase() === 'N/A' || !/^\d{6,22}$/.test(cleanUid)) return null;
+  const mem = _claimedUidOwners.get(cleanUid);
+  if (mem) return mem;
+  try {
+    if (fs.existsSync(LOCAL_JSON)) {
+      const parsed = JSON.parse(fs.readFileSync(LOCAL_JSON, 'utf8'));
+      if (Array.isArray(parsed)) {
+        const hit = parsed.find(item => String(item?.uid || '').trim() === cleanUid);
+        if (hit) {
+          return {
+            uid: cleanUid,
+            number: String(hit.number || '').trim(),
+            profileName: String(hit.profileName || '').trim(),
+            createdAt: hit.createdAt || '',
+            source: 'local'
+          };
+        }
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function claimUniqueUidForNumber(uid, number = '', profileName = '') {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid.toUpperCase() === 'N/A' || !/^\d{6,22}$/.test(cleanUid)) {
+    return { duplicate: false };
+  }
+  const curDigits = normalizePhoneDigitsOnly(number);
+  const existing = findExistingAccountByUid(cleanUid);
+  if (existing) {
+    const prevDigits = normalizePhoneDigitsOnly(existing.number);
+    const sameNumber = !!(curDigits && prevDigits && curDigits === prevDigits);
+    const sameProfile = !!(profileName && existing.profileName && profileName === existing.profileName);
+    if (!sameNumber && !sameProfile && prevDigits) {
+      return {
+        duplicate: true,
+        uid: cleanUid,
+        existingNumber: existing.number,
+        existingProfile: existing.profileName
+      };
+    }
+  }
+  _claimedUidOwners.set(cleanUid, {
+    uid: cleanUid,
+    number: String(number || '').replace(/^\+/, '').trim(),
+    profileName: String(profileName || '').trim(),
+    createdAt: formatLocalDateTime(),
+    source: 'memory'
+  });
+  return { duplicate: false };
+}
+
+function releaseClaimedUidIfOwner(uid, profileName = '') {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return;
+  const mem = _claimedUidOwners.get(cleanUid);
+  if (mem && (!profileName || mem.profileName === profileName) && mem.source === 'memory') {
+    _claimedUidOwners.delete(cleanUid);
+  }
+}
 
 function getAccountSyncKey(record) {
   const uid = String(record?.uid || '').trim();
@@ -325,12 +407,33 @@ function findRowByValue_(sheet, colIndex, targetVal) {
   var lastRow = sheet.getLastRow();
   if (lastRow < 2) return -1;
   var vals = sheet.getRange(2, colIndex, lastRow - 1, 1).getValues();
-  for (var i = vals.length - 1; i >= 0; i--) {
+  for (var i = 0; i < vals.length; i++) {
     if (String(vals[i][0] || "").trim() === clean) {
       return i + 2;
     }
   }
   return -1;
+}
+
+function deduplicateUidRows_(sheet, uidColIndex) {
+  if (!sheet || sheet.getLastRow() < 3) return 0;
+  var lastRow = sheet.getLastRow();
+  var vals = sheet.getRange(2, uidColIndex, lastRow - 1, 1).getValues();
+  var seen = {};
+  var dupRows = [];
+  for (var i = 0; i < vals.length; i++) {
+    var u = String(vals[i][0] || "").trim();
+    if (!u || u.toUpperCase() === "N/A") continue;
+    if (seen[u]) {
+      dupRows.push(i + 2);
+    } else {
+      seen[u] = true;
+    }
+  }
+  for (var d = dupRows.length - 1; d >= 0; d--) {
+    sheet.deleteRow(dupRows[d]);
+  }
+  return dupRows.length;
 }
 
 function upsertRow_(sheet, matchRow, rowValues) {
@@ -401,6 +504,16 @@ function doPost(e) {
       }
       return ContentService
         .createTextOutput(JSON.stringify({ ok: true, tab: upSheet.getName(), row: matchUpRow, page: nextPageVal, suspended: payload.suspended === true }))
+        .setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === "dedup_without_2fa" || action === "dedup") {
+      var dSheet = findSheetFlexible_(ss, ["Without 2FA", "Without 2fa", "No 2FA"]);
+      var dHdr = dSheet ? getHeaderMap_(dSheet) : { map: {} };
+      var dUidCol = dHdr.map.uid || 2;
+      var removed = dSheet ? deduplicateUidRows_(dSheet, dUidCol) : 0;
+      return ContentService
+        .createTextOutput(JSON.stringify({ ok: true, tab: dSheet ? dSheet.getName() : "Without 2FA", removed: removed }))
         .setMimeType(ContentService.MimeType.JSON);
     }
 
@@ -1432,6 +1545,9 @@ module.exports = {
   saveAutoDelete24h,
   updateProfileSheetStatus,
   loadLocalAccounts,
+  findExistingAccountByUid,
+  claimUniqueUidForNumber,
+  releaseClaimedUidIfOwner,
   saveAccountLocally,
   removeAccountLocally,
   pushToLiveSheet,

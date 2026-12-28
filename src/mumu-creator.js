@@ -3,7 +3,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execFile, execFileSync, spawn } = require('child_process');
-const { saveAccountLocally, pushToLiveSheet } = require('./sheet-sync');
+const { saveAccountLocally, pushToLiveSheet, claimUniqueUidForNumber } = require('./sheet-sync');
 const { isCheckpointState } = require('./twofa-setup');
 const { createProxyBridge } = require('./proxy-bridge');
 
@@ -1748,6 +1748,31 @@ async function runSingleMuMuAccount(job, item, device, deps) {
           ? 'Account blocked by Facebook Checkpoint (checkpoint cookie detected).'
           : 'No logged-in c_user cookie/UID received after verification (Checkpoint or rejected).'
       );
+    }
+
+    const dupMumuCheck = claimUniqueUidForNumber(detectedUid, cleanPhone, item.profileName);
+    if (dupMumuCheck.duplicate) {
+      item.failStage = 'Duplicate UID';
+      item.failReason = `Facebook logged into existing UID ${detectedUid} (already used by ${dupMumuCheck.existingNumber}) — no new account created on ${cleanPhone}.`;
+      log(`⛔ [Duplicate UID] ${item.failReason}`);
+      await saveAndSyncCreatorReport(sheetUrl, {
+        number: cleanPhone.replace(/^\+/, ''),
+        otp: item.otp,
+        femaleName: item.femaleName,
+        profileName: item.profileName,
+        uid: detectedUid,
+        pass: String(cleanPassword || item.password || '').trim(),
+        cookies: cookies || '',
+        twoFactor: '',
+        status: 'failed',
+        stage: 'Duplicate UID',
+        reason: item.failReason
+      }, log);
+      reportEntrySaved = true;
+      item.state = 'failed';
+      item.error = item.failReason;
+      job.failed++;
+      return 'failed';
     }
 
     const record = {

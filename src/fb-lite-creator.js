@@ -3,7 +3,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { storageRoot } = require('./storage');
 const { launchProfileObject } = require('./index');
-const { saveAccountLocally, pushToLiveSheet, loadSheetUrl, formatLocalDateTime } = require('./sheet-sync');
+const { saveAccountLocally, pushToLiveSheet, loadSheetUrl, formatLocalDateTime, claimUniqueUidForNumber } = require('./sheet-sync');
 const { isCheckpointState } = require('./twofa-setup');
 const { createProxyBridge } = require('./proxy-bridge');
 const {
@@ -1764,6 +1764,31 @@ async function extractFbLiteCookiesInBackground({
 
     const cookieStr = fbCookies.map(c => `${c.name}=${c.value}`).join('; ') + ';';
     const profileName = item.profileName || `fb-lite-${uid.slice(-6)}`;
+
+    const dupLiteCheck = claimUniqueUidForNumber(uid, cleanNumber, profileName);
+    if (dupLiteCheck.duplicate) {
+      item.state = 'failed';
+      item.uid = uid;
+      item.failStage = 'Duplicate UID';
+      item.failReason = `Facebook logged into existing UID ${uid} (already used by ${dupLiteCheck.existingNumber}) — no new account created on ${cleanNumber}.`;
+      item.error = item.failReason;
+      job.failed++;
+      log(`⛔ [Duplicate UID] ${item.failReason}`);
+      await saveAndSyncCreatorReport(effectiveSheetUrl, {
+        number: cleanNumber,
+        otp: item.otp,
+        femaleName: fullName,
+        profileName,
+        uid,
+        pass: String(password || item.password || '').trim(),
+        cookies: cookieStr,
+        twoFactor: '',
+        status: 'failed',
+        stage: 'Duplicate UID',
+        reason: item.failReason
+      }, log);
+      return 'failed';
+    }
 
     // Save profile JSON so it appears cleanly in Profiles tab too
     try {
