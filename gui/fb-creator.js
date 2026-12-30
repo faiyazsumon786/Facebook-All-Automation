@@ -1765,9 +1765,15 @@
       text.includes('expired');
   }
 
+  function isCreatedSuccessReport(r) {
+    if (!r) return false;
+    if (r.status === 'success') return true;
+    return r.status === 'partial' && /^\d{6,22}$/.test(String(r.uid || '').trim());
+  }
+
   function isReusableReport(r, settledDigits = null) {
     if (!r) return false;
-    if (r.status === 'success' || isCheckpointReport(r) || isNumberProblemReport(r)) return false;
+    if (isCreatedSuccessReport(r) || isCheckpointReport(r) || isNumberProblemReport(r)) return false;
     const d = normalizePhoneDigits(r.number);
     if (!d || d.length < 8) return false;
     const bad = settledDigits || getKnownSettledPhoneDigits();
@@ -1798,10 +1804,10 @@
       return cachedReports.filter(isNumberProblemReport);
     }
     if (filter === 'failed') {
-      return cachedReports.filter(r => r.status !== 'success' && !isValidNumberReport(r));
+      return cachedReports.filter(r => !isCreatedSuccessReport(r) && !isValidNumberReport(r));
     }
     if (filter === 'success') {
-      return cachedReports.filter(r => r.status === 'success');
+      return cachedReports.filter(isCreatedSuccessReport);
     }
     return cachedReports;
   }
@@ -1812,7 +1818,7 @@
     if (!listEl) return;
 
     const total = cachedReports.length;
-    const okCount = cachedReports.filter(r => r.status === 'success').length;
+    const okCount = cachedReports.filter(isCreatedSuccessReport).length;
     const validCount = cachedReports.filter(isValidNumberReport).length;
     const cpCount = cachedReports.filter(isCheckpointReport).length;
     const numProbCount = cachedReports.filter(isNumberProblemReport).length;

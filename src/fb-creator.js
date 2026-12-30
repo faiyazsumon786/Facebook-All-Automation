@@ -4895,6 +4895,7 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
               autoProfilePic,
               profilePicFolder,
               aiPicFallback,
+              limitedMode,
               log,
               signal: job.controller.signal
             });
@@ -5112,14 +5113,18 @@ async function runSingleAccountItem(job, item, parsedProxy, { slotIndex = 0, par
         });
         reportEntrySaved = true;
 
-        const onlyRestricted2fa = issueNotes.length === 1 && shouldRun2fa && twofaRes.restricted;
-        if (!issueNotes.length || onlyRestricted2fa) {
+        const twofaHandled = !shouldRun2fa || twofaRes.verified || twofaRes.restricted;
+        const onlyRestricted2fa = shouldRun2fa && twofaRes.restricted;
+        if (!issueNotes.length || twofaHandled) {
+          const picNote = (autoProfilePic && picRes && !picRes.skipped && !picRes.ok)
+            ? ` (${picRes.message || 'Profile pic skipped'})`
+            : '';
           const doneLabel = shouldRun2fa
             ? (onlyRestricted2fa
                 ? 'Account saved to Without 2FA (Meta blocked 2FA on new session)'
-                : (picRes?.skipped ? '2FA & Export (Profile Pic skipped)' : 'Profile pic & 2FA'))
-            : (picRes?.skipped ? 'Account & Export (No 2FA / No Profile Pic)' : 'Profile pic & Export (No 2FA)');
-          log(`🔒 ${doneLabel}${item.createdPageName ? ` + Page "${item.createdPageName}"` : ''} finished cleanly — closing browser "${finalName}"...`);
+                : (picRes?.skipped || !picRes?.ok ? '2FA & Export' : 'Profile pic & 2FA'))
+            : (picRes?.skipped || !picRes?.ok ? 'Account & Export (No 2FA)' : 'Profile pic & Export (No 2FA)');
+          log(`🔒 ${doneLabel}${picNote}${item.createdPageName ? ` + Page "${item.createdPageName}"` : ''} finished cleanly — closing browser "${finalName}"...`);
           await closeCreatorBrowser(page, connection, finalName);
           page = null;
           connection = null;
@@ -5880,6 +5885,7 @@ async function runSingleLoginConfirmItem(job, item, parsedProxy, {
             autoProfilePic,
             profilePicFolder,
             aiPicFallback,
+            limitedMode: !!profile?.limitedMode,
             log,
             signal: job.controller.signal
           });
@@ -6939,7 +6945,7 @@ function setFbCreatorOtp(jobId, otp) {
 /**
  * Optionally picks a random photo from user folder (or AI fallback) and uploads it as FB profile picture.
  */
-async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profilePicFolder, aiPicFallback = true, log = () => {}, signal = null } = {}) {
+async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profilePicFolder, aiPicFallback = true, limitedMode = false, log = () => {}, signal = null } = {}) {
   const hasFolder = !!(profilePicFolder && String(profilePicFolder).trim());
   if (!autoProfilePic && !hasFolder) return { ok: false, skipped: true };
   if (autoProfilePic === false) return { ok: false, skipped: true };
@@ -6956,7 +6962,7 @@ async function maybeUploadProfilePicture(page, { uid = '', autoProfilePic, profi
     if (!picked || !picked.filePath) {
       return { ok: false, skipped: true, message: 'No profile image available' };
     }
-    const res = await uploadFacebookProfilePicture(page, picked.filePath, { uid, log, signal });
+    const res = await uploadFacebookProfilePicture(page, picked.filePath, { uid, log, signal, limitedMode });
     if (!res?.ok && picked.source === 'local') {
       restoreUnusedLocalPic(picked);
     }
@@ -7038,6 +7044,7 @@ async function run2faAndExportForProfile(profileName, { sheetUrl = '', password 
       autoProfilePic,
       profilePicFolder,
       aiPicFallback,
+      limitedMode: !!profile?.limitedMode,
       log
     });
 
